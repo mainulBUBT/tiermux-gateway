@@ -2948,12 +2948,15 @@ export const CLIENT = String.raw`
         // model, ticked to join the chain, unticked remembered as off.
         if (state.fetchFor === a.alias && state.fetchMatches) {
           h += '<div class="rfetch" style="margin:0">' +
-            '<div class="rfetch-h">Same model in the catalog <span class="faint">— tick a pair to serve from it under this name; unticked pairs are remembered as off. A pair whose service has no key yet is skipped until you add one.</span>' +
+            '<div class="rfetch-h">Same model in the catalog <span class="faint">— every provider of this model is ticked for you; untick the ones to leave out, then Apply. A pair whose service has no key yet is skipped until you add one.</span>' +
               '<span style="margin-left:auto;white-space:nowrap"><button type="button" class="linkish" id="btnFetchAll">Tick all</button>' +
               ' · <button type="button" class="linkish" id="btnFetchNone">Untick all</button></span></div>' +
             '<div class="rfetch-list">' + state.fetchMatches.map(function (m) {
               return '<label class="rfetch-i">' +
-                '<input type="checkbox" class="fetch-pair" data-pair="' + esc(m.pair) + '"' + (m.state === 'on' ? ' checked' : '') + ' style="width:auto">' +
+                // New arrivals are ticked: the list is opened to say "every
+                // provider of this model, please". Only a pair the operator
+                // switched off before stays out until it is ticked back.
+                '<input type="checkbox" class="fetch-pair" data-pair="' + esc(m.pair) + '"' + (m.state !== 'off' ? ' checked' : '') + ' style="width:auto">' +
                 '<code>' + esc(m.pair) + '</code>' +
                 '<span class="faint">' + esc(m.provider_name) +
                 (m.tools ? ' · tools' : '') + (m.vision ? ' · vision' : '') + (m.reasoning ? ' · reasoning' : '') +
