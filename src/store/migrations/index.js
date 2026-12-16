@@ -1,0 +1,11 @@
+// Ordered migration list. Append new entries; never reorder or edit a shipped
+// one -- installs that already ran it will not run it again.
+import * as m0001 from './0001_init.js';
+import * as m0002 from './0002_routing_state.js';
+import * as m0003 from './0003_request_log_profile.js';
+import * as m0004 from './0004_request_log_usage.js';
+import * as m0005 from './0005_accounts.js';
+import * as m0006 from './0006_request_log_throughput.js';
+import * as m0007 from './0007_request_log_client.js';
+
+export const MIGRATIONS = [m0001, m0002, m0003, m0004, m0005, m0006, m0007];

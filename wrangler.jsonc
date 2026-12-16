@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tiermux-gateway",
+  "main": "worker-entry.js",
+  "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  // Every five minutes: a tiny health probe to each provider whose circuit is
+  // due (src/probe.js), plus the catalog auto-sync check (src/app.js), which
+  // fetches the catalog only when the operator's chosen cadence is due.
+  "triggers": { "crons": ["*/5 * * * *"] },
+  // The Deploy-to-Cloudflare button reads this file to provision resources, so
+  // the database_id must ship with a placeholder default -- the button fills in
+  // the real one. It does NOT run migrations; the app applies them itself on
+  // cold start (src/store/migrate.js), which is also what covers the Docker
+  // target and every later update.
+  "d1_databases": [
+    {
+      "binding": "GW_DB",
+      "database_name": "tiermux-gateway",
+      "database_id": "1a64cf3d-0cc2-4260-9366-d3934b4bd941"
+    }
+  ]
+}

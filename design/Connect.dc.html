@@ -1,0 +1,164 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+  <style>
+    body { margin: 0; background: #0c0c0d; }
+    a { color: #cdf24d; text-decoration: none; }
+    a:hover { color: #ddf87e; }
+    * { box-sizing: border-box; }
+  </style>
+</helmet>
+
+<div style="width: 1440px; height: 980px; display: flex; background: #0c0c0d; color: #ededf0; font-family: 'Space Grotesk', system-ui, sans-serif; font-size: 14px; overflow: hidden;">
+
+  <div style="width: 224px; flex: 0 0 auto; background: #0a0a0b; border-right: 1px solid #1e1e22; display: flex; flex-direction: column;">
+    <div style="padding: 22px 20px 18px; display: flex; flex-direction: column; gap: 3px;">
+      <div style="font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; letter-spacing: 0.16em; color: #5c5c66;">TIERMUX</div>
+      <div style="font-size: 17px; font-weight: 700; letter-spacing: -0.02em;">Gateway</div>
+    </div>
+    <div style="padding: 4px 12px; display: flex; flex-direction: column; gap: 1px;">
+      <div style="display: flex; align-items: center; gap: 11px; padding: 9px 12px; border-radius: 7px; color: #8a8a94;"><svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="5.5" height="5.5" rx="1"/><rect x="10" y="2.5" width="5.5" height="5.5" rx="1"/><rect x="2.5" y="10" width="5.5" height="5.5" rx="1"/><rect x="10" y="10" width="5.5" height="5.5" rx="1"/></svg><span>Overview</span></div>
+      <div style="display: flex; align-items: center; gap: 11px; padding: 9px 12px; border-radius: 7px; color: #8a8a94;"><svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3" width="13" height="4.6" rx="1.2"/><rect x="2.5" y="10.4" width="13" height="4.6" rx="1.2"/></svg><span>Services</span><span style="margin-left: auto; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #5c5c66;">27</span></div>
+      <div style="display: flex; align-items: center; gap: 11px; padding: 9px 12px; border-radius: 7px; color: #8a8a94;"><svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M9 2.5 2.8 5.6v6.8L9 15.5l6.2-3.1V5.6L9 2.5Z"/><path d="M2.8 5.6 9 8.7l6.2-3.1"/><path d="M9 8.7v6.8"/></svg><span>Models</span><span style="margin-left: auto; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #5c5c66;">336</span></div>
+      <div style="display: flex; align-items: center; gap: 11px; padding: 9px 12px; border-radius: 7px; background: #17171a; font-weight: 500;"><svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="#cdf24d" stroke-width="1.5" stroke-linecap="round"><path d="M7.4 10.6 5 13a2.4 2.4 0 0 1-3.4-3.4l2.4-2.4"/><path d="M10.6 7.4 13 5a2.4 2.4 0 0 1 3.4 3.4L14 10.8"/><path d="M6.8 11.2l4.4-4.4"/></svg><span>Connect</span></div>
+      <div style="display: flex; align-items: center; gap: 11px; padding: 9px 12px; border-radius: 7px; color: #8a8a94;"><svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 10h2.8l2-5.2L10.5 13l2-3h3"/></svg><span>Activity</span></div>
+      <div style="display: flex; align-items: center; gap: 11px; padding: 9px 12px; border-radius: 7px; color: #8a8a94;"><svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 5.5h13"/><circle cx="6.5" cy="5.5" r="1.6" fill="#0a0a0b"/><path d="M2.5 12.5h13"/><circle cx="11.5" cy="12.5" r="1.6" fill="#0a0a0b"/></svg><span>Settings</span></div>
+    </div>
+    <div style="margin-top: auto; padding: 16px 20px 20px; border-top: 1px solid #1e1e22; display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; align-items: center; gap: 8px;"><div style="width: 26px; height: 26px; border-radius: 7px; background: #cdf24d; color: #0c0c0d; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px;">M</div><div style="font-size: 13px; font-weight: 500;">mainul</div></div>
+      <div style="display: flex; align-items: center; gap: 7px; font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; letter-spacing: 0.08em; color: #5c5c66;"><span style="width: 6px; height: 6px; border-radius: 50%; background: #cdf24d;"></span><span>LIVE · SSE</span></div>
+    </div>
+  </div>
+
+  <div style="flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; overflow: hidden;">
+
+    <div style="padding: 26px 34px 20px; border-bottom: 1px solid #1e1e22;">
+      <div style="font-size: 22px; font-weight: 700; letter-spacing: -0.02em;">Connect</div>
+      <div style="margin-top: 6px; font-size: 13px; color: #8a8a94;">Endpoint, key and the exact setting for each client — in the order you use them.</div>
+    </div>
+
+    <div style="flex: 1 1 auto; padding: 24px 34px; display: grid; grid-template-columns: 1fr 424px; gap: 26px; overflow: hidden;">
+
+      <div style="display: flex; flex-direction: column; gap: 18px; min-width: 0;">
+
+        <!-- the mistake that costs an hour, stated before the snippets -->
+        <div style="border: 1px solid #4a3a10; background: #1a1508; border-radius: 12px; padding: 15px 18px; display: flex; gap: 13px;">
+          <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="#f2c14d" stroke-width="1.6" stroke-linecap="round" style="flex: 0 0 auto; margin-top: 1px;"><path d="M9 2.5 1.8 15.5h14.4L9 2.5Z"/><path d="M9 7v3.6"/><circle cx="9" cy="12.8" r="0.7" fill="#f2c14d" stroke="none"/></svg>
+          <div style="font-size: 13px; line-height: 1.6; color: #e8dcb8;">
+            <strong style="color: #f2c14d;">The two SDKs take different base URLs.</strong>
+            OpenAI clients append <span style="font-family: 'IBM Plex Mono', monospace;">/chat/completions</span>, so theirs ends in <span style="font-family: 'IBM Plex Mono', monospace;">/v1</span>.
+            Claude Code appends <span style="font-family: 'IBM Plex Mono', monospace;">/v1/messages</span> itself — give it a URL ending in <span style="font-family: 'IBM Plex Mono', monospace;">/v1</span> and every call goes to <span style="font-family: 'IBM Plex Mono', monospace;">/v1/v1/messages</span> and 404s.
+          </div>
+        </div>
+
+        <div>
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+            <div style="font-size: 14px; font-weight: 500;">Claude Code</div>
+            <div style="padding: 5px 11px; border: 1px solid #232327; border-radius: 7px; font-size: 12px; color: #8a8a94;">Copy</div>
+          </div>
+          <div style="background: #0a0a0b; border: 1px solid #1e1e22; border-radius: 10px; padding: 15px 17px; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; line-height: 1.85;">
+            <div><span style="color: #5c5c66;">export</span> ANTHROPIC_BASE_URL=<span style="color: #cdf24d;">https://gw.tiermux.dev</span></div>
+            <div><span style="color: #5c5c66;">export</span> ANTHROPIC_AUTH_TOKEN=<span style="color: #cdf24d;">tmx_838b635e…28dd961</span></div>
+            <div><span style="color: #5c5c66;">export</span> CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=<span style="color: #cdf24d;">1</span></div>
+            <div><span style="color: #5c5c66;">export</span> CLAUDE_CODE_ATTRIBUTION_HEADER=<span style="color: #cdf24d;">0</span></div>
+            <div style="margin-top: 6px;">claude</div>
+          </div>
+        </div>
+
+        <div>
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+            <div style="font-size: 14px; font-weight: 500;">Cursor · Cline · Zed <span style="color: #5c5c66; font-weight: 400;">— OpenAI-compatible</span></div>
+            <div style="padding: 5px 11px; border: 1px solid #232327; border-radius: 7px; font-size: 12px; color: #8a8a94;">Copy</div>
+          </div>
+          <div style="background: #0a0a0b; border: 1px solid #1e1e22; border-radius: 10px; padding: 15px 17px; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; line-height: 1.85;">
+            <div><span style="color: #5c5c66;">Base URL</span>  <span style="color: #cdf24d;">https://gw.tiermux.dev/v1</span></div>
+            <div><span style="color: #5c5c66;">API key</span>   <span style="color: #cdf24d;">tmx_838b635e…28dd961</span></div>
+          </div>
+        </div>
+
+        <div>
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+            <div style="font-size: 14px; font-weight: 500;">Verify it works</div>
+            <div style="padding: 5px 11px; border: 1px solid #232327; border-radius: 7px; font-size: 12px; color: #8a8a94;">Copy</div>
+          </div>
+          <div style="background: #0a0a0b; border: 1px solid #1e1e22; border-radius: 10px; padding: 15px 17px; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; line-height: 1.85; color: #8a8a94;">
+            <div>curl -X POST <span style="color: #ededf0;">"$ANTHROPIC_BASE_URL/v1/messages"</span> \</div>
+            <div>&nbsp;&nbsp;-H <span style="color: #ededf0;">"Authorization: Bearer $ANTHROPIC_AUTH_TOKEN"</span> \</div>
+            <div>&nbsp;&nbsp;-H <span style="color: #ededf0;">"anthropic-version: 2023-06-01"</span> \</div>
+            <div>&nbsp;&nbsp;-d <span style="color: #ededf0;">'{"model":"claude-fast","max_tokens":16, …}'</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- right column: endpoint and keys, the two things you paste -->
+      <div style="display: flex; flex-direction: column; gap: 18px; min-width: 0;">
+
+        <div style="background: #131315; border: 1px solid #1e1e22; border-radius: 12px; padding: 18px;">
+          <div style="font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.14em; color: #5c5c66; margin-bottom: 11px;">ENDPOINT</div>
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 15px; flex: 1 1 auto; word-break: break-all;">https://gw.tiermux.dev</span>
+            <span style="padding: 6px 11px; border: 1px solid #232327; border-radius: 7px; font-size: 12px; color: #8a8a94; flex: 0 0 auto;">Copy</span>
+          </div>
+        </div>
+
+        <div style="background: #131315; border: 1px solid #1e1e22; border-radius: 12px; overflow: hidden;">
+          <div style="display: flex; align-items: baseline; justify-content: space-between; padding: 17px 18px 13px;">
+            <div style="font-size: 14px; font-weight: 500;">API keys</div>
+            <div style="font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #5c5c66;">3 ACTIVE</div>
+          </div>
+
+          <!-- shown exactly once, at creation -->
+          <div style="margin: 0 18px 14px; border: 1px solid #3a4a1e; background: #161c0c; border-radius: 10px; padding: 13px 15px;">
+            <div style="font-size: 12.5px; color: #cdf24d; font-weight: 500; margin-bottom: 9px;">Copy this now — it is stored as a hash and never shown again.</div>
+            <div style="display: flex; align-items: center; gap: 9px;">
+              <span style="flex: 1 1 auto; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; background: #0a0a0b; border: 1px solid #232327; border-radius: 7px; padding: 8px 10px; word-break: break-all;">tmx_838b635eeac229def3a07ea831bc4c12</span>
+              <span style="padding: 8px 12px; background: #cdf24d; color: #0c0c0d; border-radius: 7px; font-size: 12px; font-weight: 500; flex: 0 0 auto;">Copy</span>
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 88px 74px; padding: 8px 18px; border-top: 1px solid #1e1e22; font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.12em; color: #5c5c66;">
+            <span>NAME</span><span>CALLS</span><span style="text-align: right;">USED</span>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 88px 74px; align-items: center; padding: 12px 18px; border-top: 1px solid #1e1e22;">
+            <span><span style="font-size: 13.5px;">Claude Code — laptop</span><br><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #5c5c66;">tmx_••••d961 · 60/min</span></span>
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; color: #8a8a94;">2,904</span>
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #8a8a94; text-align: right;">2m ago</span>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 88px 74px; align-items: center; padding: 12px 18px; border-top: 1px solid #1e1e22;">
+            <span><span style="font-size: 13.5px;">Cline — work desktop</span><br><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #5c5c66;">tmx_••••7a03 · unlimited</span></span>
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; color: #8a8a94;">1,184</span>
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #8a8a94; text-align: right;">1h ago</span>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 88px 74px; align-items: center; padding: 12px 18px; border-top: 1px solid #1e1e22;">
+            <span><span style="font-size: 13.5px;">CI smoke test</span><br><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #5c5c66;">tmx_••••2f18 · 5/min</span></span>
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; color: #8a8a94;">40</span>
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #8a8a94; text-align: right;">3d ago</span>
+          </div>
+
+          <div style="padding: 14px 18px; border-top: 1px solid #1e1e22; display: flex; gap: 9px; align-items: center;">
+            <span style="flex: 1 1 auto; padding: 9px 12px; border: 1px solid #232327; border-radius: 8px; background: #0a0a0b; font-size: 13px; color: #5c5c66;">Name a new key…</span>
+            <span style="padding: 9px 15px; background: #cdf24d; color: #0c0c0d; border-radius: 8px; font-size: 13px; font-weight: 500;">Create</span>
+          </div>
+        </div>
+
+        <div style="font-size: 12.5px; color: #5c5c66; line-height: 1.65;">
+          A per-key rate limit is the only thing that catches one leaked key burning your quota — the circuit breaker never will, because the service looks perfectly healthy.
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

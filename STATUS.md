@@ -1,0 +1,351 @@
+# TierMux Gateway — build status
+
+Written 2026-08-30. Covers what exists, what is verified, and what is not done.
+Read the "Not done" section before promising anything to a user.
+
+---
+
+## What this is
+
+A self-hostable gateway that speaks both the **OpenAI** and **Anthropic** APIs
+over one endpoint, routes across many providers with key rotation and automatic
+fallback, and runs on either **Cloudflare Workers + D1** or **Docker/Node +
+SQLite** from a single source tree.
+
+It is a separate product from the TierMux control plane (which owns a
+provider/model directory). The gateway **ships empty** and carries no catalog of
+its own: the services it routes are the ones the installer adds under Services,
+stored in its own database, and all inference runs on the installer's provider
+keys. Nothing is fetched to build the list; no telemetry, no heartbeat, no usage
+reporting.
+
+---
+
+## Done and verified
+
+### Core
+
+- **Two deploy targets, one source tree.** D1's engine is SQLite, so the schema
+  is genuinely shared; only the driver differs (`d1-store.js` /
+  `sqlite-store.js`). Workers build: 245 KB, 63 KB gzipped.
+- **Migrations apply themselves** on cold start. No CLI step on either target,
+  which is also what makes the Deploy-to-Cloudflare path viable.
+- **Auth.** Single admin, install locks after first use, PBKDF2 (210k) for the
+  password, SHA-256 for API keys (they are 32 bytes of CSPRNG, so a slow hash
+  buys nothing and would cost ~100 ms per inference call). Stateless HMAC
+  session cookie; rotating the salt on a password change revokes every session.
+- **Catalog.** Stored in the deployment's own database, seeded empty on first
+  boot and cached per isolate so the request path reads no storage. The remote
+  fetch and the control-plane kill switch this section used to describe were
+  removed on 2026-12-10: nothing is polled and nothing can pause the gateway
+  from outside.
+
+### Routing
+
+- Precedence: exact alias → exact `model_id` → normalized key → wildcard →
+  fallback → 404. Deterministic.
+- **A mapped name fails over only among its own pairs.** When nothing behind it
+  can take the request the request fails and names the service, instead of
+  being served by an unmapped model (`router.resolve` + `inference.execute`,
+  `o.chainOnly`; covered by a test). A fresh install ships *no* gateway-wide
+  fallback, so an unknown name is a plain 404.
+- **`auto`** ranks the whole catalog on facts we can observe — reachable, healthy
+  circuit, free, tools, log-scaled context — then shares the head by fair use:
+  every servable, healthy candidate of the best tier (plus the next tier when
+  fewer than 3) takes turns, least-used-today first (`usageShare`). Vision and
+  tools filter before ranking. Accepts `auto`, `default`, `openrouter/auto`,
+  `tiermux/auto`.
+- **Session affinity** (`src/lib/affinity.js`): a session's model leads its later
+  turns while healthy, unhedged; it moves only on failure. Keyed by
+  `prompt_cache_key` / `metadata.user_id` / `user`, else system + first message;
+  in memory, 2 h idle TTL, 5000 entries. `x-tiermux-sticky: 1`.
+- A stream with only a finish reason and no content is not a commit point: it
+  fails over instead of relaying an empty "done" to the agent.
+- **Unknown model → `auto`** by default (seeded at install). Every coding agent
+  asks for a model this catalog does not carry; a literal 404 makes the gateway
+  look broken on the agent's first request. The substitution is never hidden —
+  `x-tiermux-model` and the response body both name the model that ran.
+- **Unreachable matches fall through.** A model that resolves only to providers
+  with no key continues down the chain instead of dead-ending.
+- Key pool round-robin or **least-used-first** (`key_rotation` setting): the
+  pointer's order, or the credential that has spent the smallest share of its
+  day first. Per-key `rpm`/`rpd` counters (slots on the key row, flushed with
+  the routing state) let the pool skip a spent account before it earns a 429,
+  and when every attempt of a request was a 429 the caller gets a **429 with
+  `Retry-After`** naming the soonest key's return rather than a 502.
+- Circuit breaker (5 consecutive failures → open 60 s, doubling on each
+  consecutive re-open up to 30 min, one success resets).
+- HALF-OPEN admits one probe at a time; concurrent requests skip the provider
+  without blame while the probe is out.
+- Per-(service, model) circuit: 3 consecutive 5xx sidelines that pair for
+  5 min without touching its siblings or the provider circuit.
+- Quota headroom: the catalog's per-key `rpm`/`rpd` are counted per pair
+  (× pool size) and a spent budget goes to the back before it costs a 429.
+- 429 parking honours `Retry-After` / `x-ratelimit-reset*` (5 s – 1 h), and a
+  body that says the daily quota is gone parks the key until midnight UTC.
+- Hedged requests: a service silent for longer than it usually takes (3× its
+  observed TTFB, 1.5–8 s, 4 s unseen; pinnable or off via `hedge_after_ms`)
+  gets the next service raced against it; first answer wins, the loser is
+  cancelled, never a third in flight, never the same service twice. Rationed
+  to ≤10 % of a minute's requests (floor 2), only onto a service with ≥25 %
+  of its quota left; the loser's elapsed time is recorded as its latency so a
+  slow service is demoted rather than hedged again and again.
+- Hot path reads nothing from storage: settings, key pools and API keys are
+  memoised per store for 10 s and dropped by every write that touches them.
+- A named model on several services demotes a markedly slower one (>2× and
+  >1 s behind the fastest observed) to the back.
+- Sticky key pool: an account that has a name and a switch. A 429 or 401 on
+  one key moves the *same request* to the next key in the pool before the next
+  provider. Two 401/403 on one credential at least a minute apart write `off`
+  into its `provider_keys` entry — it then survives a restart and a *clear
+  health state*, is never carried by a user request again, stops counting
+  toward the pool's quota shares, and makes the provider unreachable once every
+  key in it is off. The background probe rechecks a gateway-switched-off key
+  with one cheap request on a 1h→24h backoff and switches it back on when the
+  service accepts it; the panel can switch it on at any time; a key the
+  installer switched off is never rechecked.
+- Observed per-pair success rate and time-to-first-byte (EWMA) feed the `auto`
+  score; `lowest_latency` is a real strategy now.
+- `auto:coding` / `auto:fast` / `auto:free` / `auto:quality` / `auto:reasoning`
+  profiles; `/v1/models` lists models in `auto`'s current order plus the
+  profiles.
+- Context fit: a prompt is steered away from models whose window cannot hold
+  it (soft — when nothing fits, largest windows are kept).
+- Routing state is flushed to `routing_state` (migration 0002) every 30 s and
+  on SIGTERM, hydrated once per cold start. *Clear health state* also clears
+  the row.
+- Attempt budget: 3 for a named model, 8 for `auto`.
+- Active health probe (`src/probe.js`): Workers cron `*/5 * * * *` +
+  Node interval; one `max_tokens: 1` request to each provider whose circuit
+  is due, never to a healthy one. Flushes state after.
+- `POST /v1/embeddings` (+ bare `/embeddings`): named model only, relayed
+  to the provider's `/embeddings`, same failover.
+- Backup: `GET /panel/api/export` / `POST /panel/api/import` (Settings →
+  Backup). Provider keys in full, API keys as stored hashes, never the admin.
+- Per-key rate limit is a sliding window (two-counter approximation).
+- Activity log records the auto profile (migration 0003).
+- **Usage and cost per request** (migration 0004, 2026-10-19): every streamed
+  upstream call asks for `stream_options.include_usage`; the three stream
+  translators report usage when the stream ends and the log row is written
+  then, stamped with the request's start. `cost_usd` is the provider's usage
+  at the catalog's list price for the pair (0 on a free pair), `list_usd` the
+  same tokens as if nothing were free. JSON answers carry the four
+  `x-tiermux-*-tokens` / `-cost-usd` headers. The usage-only chunk reaches a
+  streaming client only when it asked for it. Overview: 24h tokens, spend,
+  savings, and a per-pair table (`usageSince` / `usageByPair`, summed in SQL).
+- **Ordered chains** (2026-10-19): an alias match may be a comma-separated
+  list; `ordered` (the old `first`, still accepted) tries patterns in the
+  order written, `round_robin` / `lowest_latency` treat the list as one set.
+  A pair named twice keeps its first position. `matchPatterns` in router.js.
+- **Custom services** (2026-10-19, `src/custom.js`): the installer's own
+  OpenAI-compatible endpoints, stored in `settings.custom_providers` and
+  merged in front of the catalog in `routableConfig` (same id: the
+  installer's row wins). Validated on save (id, http(s) URL without
+  credentials, at least one model), band and capability flags per service,
+  `/models` discovery on a click, key joins the normal pool, probes and
+  rechecks cover it, export/import carry it, delete drops its keys.
+
+### Failure policy
+
+Split by *whose fault it is*, not by 4xx-vs-5xx:
+
+| Upstream | Verdict | Behaviour |
+| --- | --- | --- |
+| 400, 413, 415, 422 | caller | returned verbatim, not retried |
+| 401, 403 | our key is dead | key parked 15 min, next key in the pool; a second rejection (≥1 min later) switches it off — rechecked in the background on a 1h→24h backoff and switched back on when accepted |
+| 402, 404, 405, 501 | provider cannot serve | fail over, key not blamed |
+| 408, 409, 425 | transient | fail over |
+| 429 | rate limit | that key parked 60 s, fail over |
+| 5xx, 529 | provider sick | circuit + fail over |
+
+### API surfaces
+
+- `POST /v1/chat/completions`, `GET /v1/models`, `POST /v1/messages`,
+  `POST /v1/messages/count_tokens`, `POST /v1/responses`, `HEAD /api/hello`.
+- Bare paths (`/models`, `/chat/completions`, `/messages`, `/responses`) also
+  served, because the ecosystem never agreed on whether `/v1` belongs in the
+  base URL and several clients report the resulting 404 as "authentication
+  failed".
+- Anthropic ↔ OpenAI translation including SSE, with **gateway-synthesised
+  `ping` events** (Claude Code aborts a stream silent for 300 s; OpenAI-shaped
+  upstreams send no pings).
+- Responses ↔ OpenAI translation including SSE, for **Codex CLI** and the
+  OpenAI Agents SDK. Codex dropped `wire_api = "chat"`, so this is the only
+  protocol it speaks. Every turn ends in `response.completed` or
+  `response.failed` — Codex ends a turn on nothing else, and a stream that just
+  stops hangs it until its idle timeout.
+- Commit point: HTTP 200 is not commitment. A stream that dies before its first
+  meaningful event still fails over; one that has produced a token never does.
+- Upstream error bodies relayed unmodified, so Claude Code's capability-rejection
+  retry still works.
+- Per-key rate limits with a real `Retry-After`; short-TTL dedup cache.
+
+### Panel
+
+Dark-first, near-black neutrals, TierMux admin's indigo accent. Six tabs:
+Overview (endpoint, throughput histogram, latency percentiles, service health),
+Services (collapsible, on/off, chip-based key pool: each key named, parked and
+switched-off states shown, off/on per key),
+Models (search + capability filters + dense table + aliases), Connect
+(endpoint, keys, per-client snippets), Activity, Settings. SSE live updates with
+10 s polling fallback. No framework, no build step, no webfont.
+
+### Distribution
+
+- `npm run package` → `dist/tiermux-gateway-<version>.zip` (187 KB) with a
+  **pre-built Worker bundle**, so deploying needs no wrangler and no build step
+  on the far end.
+- `start.command` / `start.bat` launchers; `npm run setup` opens a local wizard
+  that checks the machine, then either runs the gateway here or deploys to
+  Cloudflare over the REST API (create D1 → upload script with the D1 binding →
+  enable the workers.dev URL), with real byte-level upload progress.
+- `npm run deploy:cloudflare` for the terminal path.
+- `npm run probe` checks which keyless services actually answer.
+
+### Verified live
+
+- Catalog: none by default; a fresh install seeds an empty one and every
+  service in it is added from the panel.
+- Real inference through 4 keyless services (kilo, opencode, ovh, pollinations).
+- `auto`, `claude-sonnet-4-5`, `gpt-4o`, `claude-opus-4-1` all served.
+- Full fresh-user path: zip → `npm ci` → `npm start` → install → catalog loads →
+  create key → first inference, with **zero provider keys configured**.
+- 44 tests pass.
+
+---
+
+## Bugs found while building, and fixed
+
+Recorded because several were only visible by running the thing, not by reading it.
+
+1. **Nested interactive elements** — `<span role="switch">` inside
+   `<button class="svc-head">`. Invalid HTML; browsers reflow it unpredictably.
+   This was the "providers not showing perfectly" report. Guarded by a test.
+2. **`c.executionCtx` throws on Node** rather than returning undefined. Cost two
+   separate 500s (bookkeeping, then the aliased routes). Now behind one helper.
+3. **Catalog field mapping** — the public API nests `pricing.free` and
+   `capabilities.tools`; reading them flat silently reported every model as paid
+   and tool-less, breaking capability routing in a way that looked like a router
+   bug.
+4. **Only successful requests were logged** — the Activity tab and the failure
+   series in the chart could never show a problem.
+5. **Auth failures were never logged at all** — the throw happened before any
+   logging, so the one failure most needing debugging was invisible. This is why
+   the Kilo Code report took as long as it did to diagnose.
+6. **`Retry-After` was computed and never sent.**
+7. **The control plane's kill switch was ignored** — `/api/service-status` was
+   built for this gateway and never polled. (Moot since 2026-12-10: the kill
+   switch and the remote catalog were removed entirely.)
+8. **Masked keys overwrote real ones** — the panel only holds `••••••••abcd`, so
+   adding a second key saved the dots over the first. Server now resolves masks
+   back by suffix.
+9. **Every 4xx was treated as the caller's fault** — a 402 from Pollinations was
+   handed straight to the client, who cannot top up our account.
+10. **`auto` gave up after 3 candidates** out of 336.
+11. **A streamed `auto` response announced `"model":"auto"`** while the header
+    named the real model.
+12. **Reasoning-only streams were not counted as alive** at the commit point, so
+    a long thinking phase risked an unnecessary fail-over — abandoning a good
+    answer and paying for a second generation.
+13. **An unreachable match dead-ended** instead of falling through: `gpt-4o`
+    (matched an unkeyed provider) 502'd while `claude-sonnet-4-5` (matched
+    nothing) was served.
+14. **Base URL without `/v1` 404'd everything**, which clients report as
+    "Authentication failed".
+15. **Theme toggle's first click did nothing** after the switch to dark-first.
+16. **Wizard text ran together** — `check-name` and `check-detail` were both
+    inline spans.
+
+---
+
+## Not done
+
+### Blocking a fresh user
+
+- **`gateway/` is untracked.** Not committed anywhere.
+- **No public repo.** The README's Deploy-to-Cloudflare button points at
+  `github.com/YOUR-ORG/tiermux-gateway`, which 404s. Cloudflare's button needs a
+  **public repo at the repo root** — a subdirectory of a private repo satisfies
+  neither. Splitting it out is the single highest-value remaining task.
+- **README placeholders**: `YOUR-ORG`, `YOUR-DEPLOYMENT`, and
+  `ghcr.io/OWNER/tiermux-gateway` in docker-compose — the last is a commented
+  line that would fail if uncommented, because no image was ever published.
+
+### Untested
+
+- **The Cloudflare deploy has never run against a live account.** Every step is
+  unit-tested against a stubbed API, and the multipart body is asserted
+  byte-for-byte, but nobody has watched it produce a real Worker. Do this once
+  before shipping.
+- Workers runtime behaviour generally — the build is verified, a live request is
+  not. In particular the SSE keep-alive timer under a Workers isolate.
+
+### Known gaps
+
+- **No catalog ships with the gateway, by decision.** A provider directory is
+  a separate product; the gateway ships empty and every service in it is one
+  the installer added. No control-plane link remains at all: no
+  `/api/gateway-config`, no `gateway_enabled` gate, no central routes, no
+  `TIERMUX_CONFIG_URL` — the env variable of the same name is simply ignored
+  now. Every routing decision — which services are on, which aliases exist —
+  is made on the install itself, in its own panel. Aliases: Settings →
+  Aliases, stored in `settings.routes`, merged ahead of the stored catalog's
+  (normally empty) aliases.
+- **Chat and embeddings only.** No images, audio or web search (9Router
+  serves those).
+- **Native Anthropic upstream now exists** (`provider.api: 'anthropic'`,
+  `src/providers/anthropic-up.js`, added 2026-12-09): the panel's picker and
+  form carry an API-shape field, /v1/messages is served from the caller's own
+  body with only the model rewritten (thinking blocks, `cache_control` and
+  beta headers survive; prompt caching works), and every other surface is
+  translated both ways. On OpenAI-shaped upstreams the old limits still hold:
+  thinking and `cache_control` are dropped by the translation, as before.
+- A service with `api: 'anthropic'` is skipped for embeddings (no such
+  endpoint) and probed in its own protocol (`probe.sendPing`).
+- **Cost is an estimate.** Catalog list prices times the provider's usage
+  numbers; no provider is billed through the gateway and nothing reconciles
+  against an invoice.
+- **Anthropic `thinking` blocks are dropped** in translation. Reasoning text
+  from an OpenAI-shaped upstream has nowhere correct to go, and inventing
+  thinking blocks without valid signatures would break multi-turn.
+- **Prompt caching and the attribution block cannot survive** the conversion to
+  OpenAI `messages` (block-form `system` has to be flattened). Documented; the
+  README tells installers to set `CLAUDE_CODE_ATTRIBUTION_HEADER=0`.
+- **The panel identifies a key by its last four characters.** That is what a
+  masked round-trip matches on when it resolves a chip back to the credential it
+  stands for, so two keys of one service that share a tail are ambiguous in a
+  save. Naming them is the workaround and the chip makes it visible; matching on
+  position instead would silently re-point a switch at the wrong account.
+- **No SSO/OIDC.** Single admin per install, by design for v1.
+- **The wizard cannot install Node or Docker.** It detects and links; a browser
+  cannot do more, and a local server silently running an OS installer would be
+  worse than the problem.
+
+### Elsewhere
+
+- `design/` holds the five design artboards. The published canvas was deleted;
+  the source is intact and still shows the lime accent from Direction A rather
+  than the indigo that shipped.
+- `tiermux-gateway-plan.md` in the parent repo was corrected during this work
+  (base URL, deploy-button migrations, the Claude Code protocol contract). Those
+  edits are also uncommitted.
+
+---
+
+## Next, in order
+
+1. Split `gateway/` into its own public repo; fix the README placeholders. This
+   unblocks the one-click install, Workers Builds auto-redeploy, and `git clone`.
+2. Run the wizard's Cloudflare deploy against a real account once, end to end.
+3. ~~Ship `/api/gateway-config` on the control plane.~~ Dropped: the gateway
+   is managed on the install, the control plane stays a catalog.
+4. ~~Publish a Docker image, or delete the `image:` line.~~ Line removed;
+   compose always builds from the directory.
+5. ~~`/v1/embeddings`, export/import, sliding-window rate limits.~~ Done.
+6. ~~Active health probe.~~ Done.
+7. ~~Anthropic `thinking` block passthrough for a native-Anthropic upstream.~~
+   Done (2026-12-09): `provider.api: 'anthropic'` + native /v1/messages
+   passthrough; still dropped on OpenAI-shaped upstreams, as documented.
+8. ~~Pool scheduling beyond round-robin.~~ Done (2026-12-09): per-key quota
+   counters, a `least_used` rotation setting, and a 429 back-pressure
+   response when every attempted key is parked.

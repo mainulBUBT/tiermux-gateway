@@ -1,0 +1,35 @@
+{
+  "name": "tiermux-gateway",
+  "version": "0.2.0",
+  "private": false,
+  "type": "module",
+  "description": "Self-hostable OpenAI (chat completions + Responses), Anthropic and Gemini compatible LLM gateway. Runs on Cloudflare Workers + D1 or Docker/Node + SQLite. Ships empty: the operator adds its services, and inference runs on their own provider keys.",
+  "license": "MIT",
+  "bin": {
+    "tiermux": "scripts/cli.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:node": "node node-entry.js",
+    "deploy": "wrangler deploy",
+    "start": "node node-entry.js",
+    "test": "node --test test/*.test.js",
+    "deploy:cloudflare": "node scripts/deploy-cloudflare.mjs",
+    "probe": "node scripts/probe-keyless.mjs",
+    "cli": "node scripts/cli.mjs",
+    "subdomain": "node scripts/rename-subdomain.mjs",
+    "package": "node scripts/package.mjs",
+    "known:update": "node scripts/fetch-known.mjs",
+    "setup": "node setup.mjs"
+  },
+  "dependencies": {
+    "hono": "^4.6.14",
+    "@hono/node-server": "^1.13.7"
+  },
+  "devDependencies": {
+    "wrangler": "^4.124.0"
+  }
+}

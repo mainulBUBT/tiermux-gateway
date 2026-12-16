@@ -1,0 +1,123 @@
+// What a plan allows, in one place.
+//
+// Every number here is overridable from the admin panel (Settings → Access) and
+// the prices and limits a visitor sees on the pricing page are rendered from the
+// same object that enforces them, so the page cannot drift out of date with the
+// code -- or, worse, advertise something the gateway does not do.
+
+// The defaults are deliberately conservative, because they ration a shared free
+// tier rather than a paid allowance: one caller spending the budget everyone
+// else is using is the failure mode being prevented.
+export const ACCESS_DEFAULTS = {
+  // The name the public site carries. Set it to the brand this gateway is sold
+  // under; the panel keeps calling itself TierMux Gateway.
+  site_name: 'TierMux Gateway',
+  // PRIVATE BY DEFAULT. A gateway is a router first: unless the operator
+  // opens signups (Settings → Access), the storefront -- pricing, signup, the
+  // sell-side nav -- does not exist, and keys are issued by the operator.
+  // Flipping this to '1' turns the public site into a storefront.
+  public_signup: '0',
+  free_requests_per_day: 5000,
+  free_tokens_per_day: 500000,
+  // Per IP address, across every account that address uses. Stops one machine
+  // from crowding the endpoint without punishing shared offices.
+  burst_rpm: 100,
+  max_input_tokens: 32000,
+  max_output_tokens: 8192,
+  keys_per_account: 5,
+  // Minor units, the way the payment provider counts money: 900 = $9.00,
+  // 500000 = ₦5,000.
+  pro_price_minor: 900,
+  pro_currency: 'USD',
+  pro_days: 30,
+  pro_tokens: 30000000,
+  signups_per_hour: 12
+};
+
+const NUMBERS = {
+  free_requests_per_day: [0, 10000000],
+  free_tokens_per_day: [0, 1000000000],
+  burst_rpm: [0, 100000],
+  max_input_tokens: [0, 20000000],
+  max_output_tokens: [0, 1000000],
+  keys_per_account: [1, 100],
+  pro_price_minor: [0, 100000000],
+  pro_days: [1, 3650],
+  pro_tokens: [0, 100000000000],
+  signups_per_hour: [0, 10000]
+};
+
+// Window each plan's budget is measured over. A rolling window rather than a
+// calendar day: capacity returns through the day instead of all at once at
+// midnight, and a caller who spends their budget at 23:50 is not handed a fresh
+// one ten minutes later.
+export const FREE_WINDOW_HOURS = 24;
+export const PRO_WINDOW_HOURS = 24 * 30;
+
+function num(raw, fallback, min, max) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+// Settings arrive as strings from a flat key/value table; this is the single
+// place they become the numbers the quota engine uses.
+export function accessSettings(settings = {}) {
+  const out = {};
+  for (const [key, [min, max]] of Object.entries(NUMBERS)) {
+    out[key] = num(settings[key], ACCESS_DEFAULTS[key], min, max);
+  }
+  out.public_signup = settings.public_signup === undefined ? ACCESS_DEFAULTS.public_signup : String(settings.public_signup);
+  out.site_name = String(settings.site_name || ACCESS_DEFAULTS.site_name).slice(0, 48);
+  // Write-only: it is never sent back to the panel, only read here.
+  out.paystack_secret = String(settings.paystack_secret || '');
+  return out;
+}
+
+// The plan actually in effect. A lapsed Pro is Free, and says so everywhere --
+// no job demotes it, so nothing can forget to.
+export function planOf(user, nowMs = Date.now()) {
+  if (!user) return 'free';
+  if (String(user.plan || 'free') !== 'pro') return 'free';
+  const expires = Date.parse(user.plan_expires_at || '');
+  return Number.isFinite(expires) && expires > nowMs ? 'pro' : 'free';
+}
+
+export function limitsFor(plan, access) {
+  if (plan === 'pro') {
+    return {
+      window_hours: PRO_WINDOW_HOURS,
+      // 0 means unlimited: Pro has no daily request quota, only the fair-use
+      // token ceiling over its 30-day window.
+      requests_per_window: 0,
+      tokens_per_window: access.pro_tokens,
+      max_input_tokens: access.max_input_tokens,
+      max_output_tokens: access.max_output_tokens
+    };
+  }
+  return {
+    window_hours: FREE_WINDOW_HOURS,
+    requests_per_window: access.free_requests_per_day,
+    tokens_per_window: access.free_tokens_per_day,
+    max_input_tokens: access.max_input_tokens,
+    max_output_tokens: access.max_output_tokens
+  };
+}
+
+// Money as a human reads it, from minor units.
+export function priceLabel(minor, currency) {
+  const n = (Number(minor) || 0) / 100;
+  const c = String(currency || 'USD').toUpperCase();
+  const sym = { USD: '$', EUR: '€', GBP: '£', NGN: '₦', KES: 'KSh ', GHS: 'GH₵ ', ZAR: 'R ' }[c];
+  if (sym) return sym + (c === 'KES' || c === 'GHS' ? n.toLocaleString(undefined, { maximumFractionDigits: 0 }) : n.toFixed(n % 1 ? 2 : 0));
+  return n.toFixed(n % 1 ? 2 : 0) + ' ' + c;
+}
+
+export function compact(n) {
+  const v = Number(n) || 0;
+  if (v >= 1e9) return (Math.round(v / 1e7) / 100) + 'B';
+  if (v >= 1e6) return (Math.round(v / 1e5) / 10) + 'M';
+  if (v >= 1e4) return Math.round(v / 1e3) + 'k';
+  if (v >= 1e3) return (Math.round(v / 100) / 10) + 'k';
+  return String(v);
+}

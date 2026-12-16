@@ -1,0 +1,19 @@
+services:
+  gateway:
+    # Built from this directory. No image is published, so `docker compose up`
+    # always builds -- which is also what makes an update `git pull` +
+    # `docker compose up --build`, with the named volume below untouched.
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8788:8788"
+    environment:
+      PORT: "8788"
+      DATA_DIR: "/data"
+    volumes:
+      # Named volume, so the admin account, provider keys, issued API keys and
+      # usage counters survive `docker compose down` and every image update.
+      - gateway-data:/data
+
+volumes:
+  gateway-data:

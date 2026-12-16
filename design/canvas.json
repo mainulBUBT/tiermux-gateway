@@ -1,0 +1,33 @@
+{
+  "artboards": [
+    { "file": "Main.dc.html", "x": 0, "y": 0, "w": 1440, "h": 980, "title": "Overview — Direction A" },
+    { "file": "Services.dc.html", "x": 1560, "y": 0, "w": 1440, "h": 980, "title": "Services — Direction A" },
+    { "file": "Models.dc.html", "x": 0, "y": 1140, "w": 1440, "h": 980, "title": "Models — Direction A" },
+    { "file": "Connect.dc.html", "x": 1560, "y": 1140, "w": 1440, "h": 980, "title": "Connect — Direction A" },
+    { "file": "DirectionB.dc.html", "x": 780, "y": 2280, "w": 1440, "h": 980, "title": "Overview — Direction B" }
+  ],
+  "annotations": [
+    {
+      "id": "dir-a",
+      "x": 0,
+      "y": -180,
+      "w": 520,
+      "text": "DIRECTION A — Instrument\n\nDark, dense, monospace-forward. Space Grotesk + IBM Plex Mono, one acid-lime accent used only for state.\n\nTradeoff: reads as a tool, not a product. Great for you at 2am, less impressive in a screenshot on a landing page."
+    },
+    {
+      "id": "dir-b",
+      "x": 780,
+      "y": 2100,
+      "w": 520,
+      "text": "DIRECTION B — Editorial\n\nLight, spacious, typographic. Instrument Serif states the system's condition as a sentence; figures sit on hairlines instead of in cards.\n\nTradeoff: lower density — fewer services visible without scrolling. Distinctive, but it fights you once the catalog grows."
+    },
+    {
+      "id": "bugfix",
+      "x": 1560,
+      "y": -180,
+      "w": 520,
+      "text": "FIXES THE RENDER BUG\n\nThe live panel nests <span role=\"switch\"> inside <button class=\"svc-head\">. Interactive-inside-interactive is invalid HTML and browsers reflow it unpredictably — that is the \"not showing perfectly\".\n\nHere the row is a plain div: caret, name and switch are each their own control."
+    }
+  ],
+  "launch": { "view": "canvas" }
+}

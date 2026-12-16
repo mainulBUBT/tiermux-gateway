@@ -1,0 +1,142 @@
+// Panel HTML. Three pages: install (first run only), login, and the dashboard.
+import { STYLES } from './styles.js';
+import { CLIENT } from './client.js';
+
+// Applied before first paint so a dark-theme user never sees a white flash.
+const THEME_BOOT = `
+try {
+  var t = localStorage.getItem('tmxg-theme');
+  if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+} catch (e) {}
+`;
+
+const THEME_TOGGLE = `
+(function () {
+  var btn = document.getElementById('btnTheme');
+  if (!btn) return;
+  function current() {
+    // Dark-first: with no explicit choice the page is dark unless the OS asks
+    // for light. Asking about prefers-color-scheme: dark here would report
+    // 'light' on a no-preference machine while the page renders dark, and the
+    // toggle's first click would then appear to do nothing.
+    return document.documentElement.getAttribute('data-theme') ||
+      (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  }
+  function paint() { btn.textContent = current() === 'dark' ? '\\u2600' : '\\u263D'; }
+  btn.onclick = function () {
+    var next = current() === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('tmxg-theme', next); } catch (e) {}
+    paint();
+  };
+  paint();
+})();
+`;
+
+function shell(title, body, scripts) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<script>${THEME_BOOT}</script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex, nofollow">
+<title>${title}</title>
+<style>${STYLES}</style>
+</head>
+<body>
+${body}
+<script>${scripts || ''}</script>
+</body>
+</html>`;
+}
+
+export function installPage() {
+  return shell('Install · TierMux Gateway', `
+<div class="auth-wrap">
+  <form class="auth-card" method="POST" action="/panel/install">
+    <div class="auth-brand"><div class="brand-eyebrow">TIERMUX</div><div class="brand-name">Gateway</div></div>
+    <h1>Install this gateway</h1>
+    <p class="sub">One admin account per install. This page stops working the moment the account exists, so nobody can claim it after you.</p>
+    <p class="sub">Nothing to point it at: every service starts empty and you fill it under Services with the endpoints you subscribe to. The catalog reference refreshes on its own schedule when you want new models discovered automatically.</p>
+    <label class="field">Admin username<input name="username" required minlength="3" autocomplete="username" autofocus></label>
+    <label class="field">Password<input name="password" type="password" required minlength="10" autocomplete="new-password" placeholder="at least 10 characters"></label>
+    <button class="primary" type="submit">Create admin and sign in</button>
+    <div class="auth-note">
+      Your provider keys, API keys, prompts and responses stay on this deployment. The only request the
+      gateway makes on its own is the optional catalog reference refresh (every 6 hours by default);
+      inference only talks to the services you add under Services.
+    </div>
+  </form>
+</div>`, THEME_TOGGLE);
+}
+
+export function loginPage(error) {
+  return shell('Sign in · TierMux Gateway', `
+<div class="auth-wrap">
+  <form class="auth-card" method="POST" action="/panel/login">
+    <div class="auth-brand"><div class="brand-eyebrow">TIERMUX</div><div class="brand-name">Gateway</div></div>
+    <h1>Sign in</h1>
+    <p class="sub">Sign in to manage provider keys, API keys and routing.</p>
+    ${error ? '<div class="auth-error" role="alert">Invalid username or password.</div>' : ''}
+    <label class="field">Username<input name="username" required autocomplete="username" autofocus></label>
+    <label class="field">Password<input name="password" type="password" required autocomplete="current-password"></label>
+    <button class="primary" type="submit">Sign in</button>
+  </form>
+</div>`, THEME_TOGGLE);
+}
+
+const NAV = [
+  ['overview', 'Overview', '<rect x="2" y="2" width="6" height="6" rx="1.2"/><rect x="10" y="2" width="6" height="6" rx="1.2"/><rect x="2" y="10" width="6" height="6" rx="1.2"/><rect x="10" y="10" width="6" height="6" rx="1.2"/>'],
+  ['services', 'Services', '<rect x="2" y="2.5" width="14" height="5.5" rx="1.4"/><rect x="2" y="10" width="14" height="5.5" rx="1.4"/><circle cx="5" cy="5.25" r=".9" fill="currentColor" stroke="none"/><circle cx="5" cy="12.75" r=".9" fill="currentColor" stroke="none"/>'],
+  ['models', 'Models', '<path d="M9 2 2 5.5v7L9 16l7-3.5v-7L9 2Z"/><path d="M2 5.5 9 9l7-3.5"/><path d="M9 9v7"/>'],
+  ['mapping', 'My models', '<path d="M2.5 5h5.2"/><path d="M10.3 13h5.2"/><circle cx="9.4" cy="5" r="2"/><circle cx="8.6" cy="13" r="2"/><path d="M9.4 7v4"/>'],
+  ['playground', 'Playground', '<path d="M7 2.5 3.5 10h3.6L6 15.5 12.5 7.5H9L10.2 2.5Z"/>'],
+  ['connect', 'Connect', '<path d="M7.5 10.5 4.8 13.2a2.6 2.6 0 0 1-3.7-3.7l2.7-2.7"/><path d="M10.5 7.5l2.7-2.7a2.6 2.6 0 0 1 3.7 3.7l-2.7 2.7"/><path d="M6.8 11.2l4.4-4.4"/>'],
+  ['users', 'Users', '<circle cx="6.8" cy="6" r="2.5"/><path d="M2.2 15.2c.5-2.6 2.3-4 4.6-4s4.1 1.4 4.6 4"/><circle cx="13.4" cy="6.6" r="2"/><path d="M13.6 11.2c1.9.2 3.2 1.5 3.6 3.7"/>'],
+  ['activity', 'Activity', '<path d="M2 10h3l2.2-5.5L10.8 13 13 10h3"/>'],
+  ['reports', 'Reports', '<path d="M3 3v14h14"/><path d="m6 12 3-3 3 2 4-6"/>'],
+  ['settings', 'Settings', '<line x1="2" y1="5" x2="16" y2="5"/><circle cx="6" cy="5" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="9" x2="16" y2="9"/><circle cx="12" cy="9" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="13" x2="16" y2="13"/><circle cx="8" cy="13" r="1.6" fill="currentColor" stroke="none"/>']
+];
+
+function navButtons() {
+  return NAV.map(([tab, label, path], i) =>
+    `<button data-tab="${tab}"${i === 0 ? ' class="active"' : ''}>` +
+    `<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${path}</svg>` +
+    `<span>${label}</span><span class="tally"></span></button>`
+  ).join('');
+}
+
+export function dashboardPage() {
+  return shell('TierMux Gateway', `
+<div class="shell">
+  <div class="backdrop" id="backdrop"></div>
+  <aside class="rail" id="rail">
+    <div class="brand">
+      <div class="brand-eyebrow">TIERMUX</div>
+      <div class="brand-name">Gateway</div>
+    </div>
+    <nav class="nav">${navButtons()}</nav>
+    <div class="rail-foot">
+      <div class="rail-user">
+        <span class="rail-avatar" id="railAvatar">A</span>
+        <span class="rail-name" id="railName">admin</span>
+      </div>
+      <span class="conn poll" id="connDot" title="Live updates unavailable — polling every 10s"><span class="dot"></span><span>POLLING</span></span>
+      <div class="rail-actions">
+        <button class="ghost icon-btn" id="btnTheme" type="button" aria-label="Toggle colour theme" title="Toggle colour theme">&#9789;</button>
+        <button class="ghost" id="btnLogout" type="button">Sign out</button>
+      </div>
+    </div>
+  </aside>
+  <div class="content">
+    <div class="topbar">
+      <button class="ghost icon-btn" id="btnMenu" type="button" aria-label="Toggle menu">&#9776;</button>
+      <span class="topbar-title">TierMux Gateway</span>
+    </div>
+    <div id="view"></div>
+  </div>
+</div>
+<div id="toasts"></div>`, THEME_TOGGLE + CLIENT);
+}
