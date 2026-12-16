@@ -13067,9 +13067,15 @@ var CLIENT = String.raw`
       if (state.modelBand && (r.tier || 'mid') !== state.modelBand) return false;
       return true;
     });
-    // Sorts leave the routing order alone unless one is picked, and break
-    // ties by id so a re-render never shuffles rows. Unmeasured rows go last
-    // in the observed sorts — unknown is not fast, and unknown is not reliable.
+    // What can answer right now: a service holding a key, or one that needs
+    // none. The figure strip counts these rows, and the default order puts
+    // them first -- someone adding keys wants the models that already serve
+    // at the top, not spread through the catalog's order.
+    var keyed = {};
+    d.providers.forEach(function (p) { if (p.key_count || p.keyless) keyed[p.provider_id] = 1; });
+    // Sorts break ties by id so a re-render never shuffles rows. Unmeasured
+    // rows go last in the observed sorts — unknown is not fast, and unknown
+    // is not reliable.
     if (state.modelSort) {
       var byId = function (a, b) { return a.model_id.localeCompare(b.model_id); };
       shown = shown.slice().sort(function (a, b) {
@@ -13086,13 +13092,16 @@ var CLIENT = String.raw`
         if (state.modelSort === 'tokps') return (ta && tb ? tb - ta : (ta ? -1 : (tb ? 1 : 0))) || byId(a, b);
         return (sa !== null && sb !== null ? sb - sa : (sa !== null ? -1 : (sb !== null ? 1 : 0))) || byId(a, b);
       });
+    } else {
+      // Ready to serve first. Stable on purpose: inside each half the
+      // catalog's own order stands.
+      shown = shown.filter(function (r) { return keyed[r.provider.provider_id]; })
+        .concat(shown.filter(function (r) { return !keyed[r.provider.provider_id]; }));
     }
 
     var anyFilter = state.modelProvider || state.modelCtx || state.modelCost || state.modelBand || state.modelSort ||
       Object.keys(state.modelFlags || {}).some(function (k) { return state.modelFlags[k]; });
     var yours = rows.filter(function (r) { return r.custom; }).length;
-    var keyed = {};
-    d.providers.forEach(function (p) { if (p.key_count || p.keyless) keyed[p.provider_id] = 1; });
     var serve = rows.filter(function (r) { return keyed[r.provider.provider_id]; }).length;
 
     // A slim figure strip, not five cards floating apart: the numbers are a
@@ -13116,7 +13125,7 @@ var CLIENT = String.raw`
       '<div class="search">' + svg('search', 14) +
       '<input id="modelSearch" placeholder="Search model or provider" value="' + esc(state.modelSearch) + '" autocomplete="off"></div>' +
       selectHtml('modelProvider', 'Provider', 'All providers · ' + d.providers.length, provOpts, pv) +
-      selectHtml('modelSort', 'Sort order', 'Sort: routing order',
+      selectHtml('modelSort', 'Sort order', 'Sort: ready to serve first',
         [['price', 'cheapest first'], ['ctx', 'largest context'], ['ttfb', 'fastest first byte'], ['tokps', 'fastest generation'], ['success', 'most reliable']], state.modelSort) +
       '<span class="eyebrow tally">' + fmt(shown.length) + ' of ' + fmt(rows.length) + '</span></div>';
 
@@ -14232,7 +14241,10 @@ var CLIENT = String.raw`
         return r || a.pair.localeCompare(b.pair);
       });
     }
-    var CAP = 120;
+    // The whole catalog is meant to be seen here, not searched for first: a
+    // chain is built by ticking what a model is carried by, and a few hundred
+    // rows of checkbox cost a browser nothing. Only a list beyond this is cut.
+    var CAP = 1000;
     var shown = rows.slice(0, CAP);
     var modelGroups = [];
     var groupByKey = Object.create(null);
@@ -14408,7 +14420,9 @@ var CLIENT = String.raw`
         // model, ticked to join the chain, unticked remembered as off.
         if (state.fetchFor === a.alias && state.fetchMatches) {
           h += '<div class="rfetch" style="margin:0">' +
-            '<div class="rfetch-h">Same model in the catalog <span class="faint">— tick a pair to serve from it under this name; unticked pairs are remembered as off.</span></div>' +
+            '<div class="rfetch-h">Same model in the catalog <span class="faint">— tick a pair to serve from it under this name; unticked pairs are remembered as off. A pair whose service has no key yet is skipped until you add one.</span>' +
+              '<span style="margin-left:auto;white-space:nowrap"><button type="button" class="linkish" id="btnFetchAll">Tick all</button>' +
+              ' · <button type="button" class="linkish" id="btnFetchNone">Untick all</button></span></div>' +
             '<div class="rfetch-list">' + state.fetchMatches.map(function (m) {
               return '<label class="rfetch-i">' +
                 '<input type="checkbox" class="fetch-pair" data-pair="' + esc(m.pair) + '"' + (m.state === 'on' ? ' checked' : '') + ' style="width:auto">' +
@@ -16351,6 +16365,12 @@ var CLIENT = String.raw`
       });
     });
     on('btnFetchClose', 'click', function () { state.fetchFor = ''; state.fetchMatches = null; render(); });
+    // The list usually exists to answer "every provider of this model", and
+    // ticking them one by one is a chore. A pair whose service has no key yet
+    // is no reason to leave one out: it is skipped until the key arrives and
+    // rejoins the chain on its own.
+    on('btnFetchAll', 'click', function () { each('.fetch-pair', function (b) { b.checked = true; }); });
+    on('btnFetchNone', 'click', function () { each('.fetch-pair', function (b) { b.checked = false; }); });
     on('btnFetchApply', 'click', function () {
       var alias = state.fetchFor;
       var r = (state.data.routes || []).filter(function (x) { return x.alias === alias; })[0];
