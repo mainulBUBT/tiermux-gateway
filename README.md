@@ -444,8 +444,13 @@ bands — **Strong**, **Mid**, **Small** — attached and detached freely, and a
 model may carry several tags at once (the same GLM can perform in small and
 in strong). Prism's pipeline is then: pick a band for the task → serve from
 the My models tagged for that band, through their chains → fall back to the
-catalog's own ranking inside the band. Tagging is how the operator says
-"these are my models for this kind of work" without clients ever naming them.
+catalog's own ranking inside the band. Each tagged model is ordered the way
+a request for it by name would be — its own strategy, so a `round_robin`
+model spreads its turns under prism too — fails over inside its own chain,
+and only when that whole chain has refused does the next tagged model's
+chain start; the catalog's ranking comes after all of them. Tagging is how
+the operator says "these are my models for this kind of work" without
+clients ever naming them.
 
 **Chains.** An alias's pattern can be a comma-separated list, and with the
 `ordered` strategy that list is a fallback chain you wrote by hand:

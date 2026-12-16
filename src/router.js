@@ -447,7 +447,7 @@ function fairHead(scored, o, stable) {
   });
   if (!eligible.length) {
     const top = scored.filter((x) => x.floor === lead.floor && x.score >= lead.score - 1).map((x) => x.c);
-    return stable ? top : rotate(top);
+    return stable ? top : rotate(top, 'head');
   }
   const rank = (x) => TIERS.indexOf(tierOf(x.c.model));
   const best = Math.min(...eligible.map(rank));
@@ -455,7 +455,7 @@ function fairHead(scored, o, stable) {
   if (members.length < HEAD_MIN) members = eligible.filter((x) => rank(x) <= best + 1);
   // Score order first, so the pointer and the tiebreak are reproducible.
   let list = members.map((x) => x.c);
-  if (!stable) list = rotate(list);
+  if (!stable) list = rotate(list, 'head');
   return list
     .map((c, i) => ({ c, i, u: usageShare(pid(c), c.model.model_id, c.model, keyCount(c, o.providerKeys)) }))
     .sort((a, b) => (a.u - b.u) || (a.i - b.i))
@@ -513,6 +513,7 @@ export function resolve(index, requested, opts = {}) {
   let explicitOrder = false;
 
   let profile = null;
+  let tagged = null;
   let taggedSet = null;
   const named = autoProfile(name);
   if (named) {
@@ -533,17 +534,19 @@ export function resolve(index, requested, opts = {}) {
       (bare || opts.ownOnly ? inferBand(opts) : null);
     // The operator's own models, tagged for this band, lead the pool: prism
     // connects tag-wise to My models, and only through them to providers.
-    // Their chains keep their written order and fail over inside themselves;
-    // the catalog's band ranking follows behind as the safety net, so a band
-    // whose tagged models cannot answer right now still answers.
-    const tagged = band ? taggedBandCandidates(index, band, opts) : [];
+    // Each chain fails over inside itself, one My model's whole chain goes
+    // before the next one's, and the catalog's band ranking follows behind
+    // them all as the safety net, so a band whose tagged models cannot
+    // answer right now still answers.
+    tagged = band ? taggedBandCandidates(index, band, opts) : [];
+    const mine = tagged.flatMap((g) => g.cands);
     let ranked;
     if (opts.ownOnly) {
       // prism_own_only: the tags are the whole pool. The catalog's safety net
       // is skipped entirely — an empty tagged pool is a 404 that says so, not
       // a quiet answer from a model the operator never mapped.
       ranked = [];
-      if (!tagged.length) {
+      if (!mine.length) {
         throw new NoRouteError(requested,
           'no model tagged for the "' + band + '" band can answer right now — prism serves your own models only');
       }
@@ -559,12 +562,12 @@ export function resolve(index, requested, opts = {}) {
     }
     const seenCand = new Set();
     candidates = [];
-    for (const c of tagged.concat(ranked)) {
+    for (const c of mine.concat(ranked)) {
       if (seenCand.has(c)) continue;
       seenCand.add(c);
       candidates.push(c);
     }
-    taggedSet = new Set(tagged);
+    taggedSet = new Set(mine);
     via = 'auto';
   }
 
@@ -704,9 +707,11 @@ export function resolve(index, requested, opts = {}) {
     (ok ? healthy : sick).push(c);
   }
 
-  let ordered = explicitOrder
-    ? healthy.concat(sick)
-    : spreadByProvider(healthy).concat(spreadByProvider(sick));
+  let ordered = tagged && tagged.length
+    ? orderTaggedLayer(healthy, sick, tagged)
+    : explicitOrder
+      ? healthy.concat(sick)
+      : spreadByProvider(healthy).concat(spreadByProvider(sick));
 
   // Session affinity (src/lib/affinity.js): the pair that took this session
   // leads it again while it is healthy, reachable and still a fit for the
@@ -751,26 +756,72 @@ function capableFirst(list, opts) {
 // This is the middle of the prism pipeline: prism picks a band, the tag
 // finds the operator's models for that band, and their chains find the
 // providers. One model may carry several tags, so the same chain can lead
-// two bands. Only reachable pairs survive when any can answer — a tagged
-// model whose every backend is parked must not starve the band, the
-// catalog ranking behind it still serves.
+// two bands.
+//
+// One group per My model, so the whole of one chain can take its turn before
+// the next model's does (see orderTaggedLayer). And a chain is ordered
+// exactly as a request for that model BY NAME would order it: its own
+// strategy and weights decide, on the same rotation pointer. What the
+// strategy means for the model's name is what it means under prism -- a
+// `round_robin` model spreads its turns across its providers either way,
+// and an `ordered` one starts every request at the top of its written chain.
+//
+// Only reachable pairs survive when any can answer — a tagged model whose
+// every backend is parked must not starve the band, the catalog ranking
+// behind it still serves.
 function taggedBandCandidates(index, band, opts) {
   const seen = new Set();
-  const out = [];
+  const groups = [];
   for (const alias of index.aliases.values()) {
     if (!alias || alias.source !== 'local') continue;
     if (!Array.isArray(alias.bands) || !alias.bands.includes(band)) continue;
-    for (const c of capableFirst(matchPatterns(index, alias.match), opts)) {
+    const own = [];
+    const chain = applyStrategy(capableFirst(matchPatterns(index, alias.match), opts), alias.strategy, opts, alias.weights);
+    for (const c of chain) {
       if (seen.has(c)) continue;
       seen.add(c);
-      out.push(c);
+      own.push(c);
+    }
+    if (own.length) groups.push({ keepOrder: isOrdered(alias.strategy), cands: own });
+  }
+  if (groups.length && opts && opts.providerKeys) {
+    const reachable = groups.flatMap((g) => g.cands).filter((c) => isReachable(c, opts.providerKeys));
+    if (reachable.length) {
+      const live = new Set(reachable);
+      for (const g of groups) g.cands = g.cands.filter((c) => live.has(c));
     }
   }
-  if (out.length && opts && opts.providerKeys) {
-    const reachable = out.filter((c) => isReachable(c, opts.providerKeys));
-    if (reachable.length) return reachable;
-  }
-  return out;
+  return groups.filter((g) => g.cands.length);
+}
+
+// The final order of a prism request's pool: healthy before sick, as for
+// every other request, and inside each class the operator's My models lead in
+// route order with the catalog's ranking behind them.
+//
+// Each My model is a group that is never interleaved with anything outside
+// itself. Spreading the whole pool across services -- the rule everywhere
+// else, so one service's dead account cannot burn every attempt -- pushes the
+// second My model's backends behind the catalog's whenever the two models
+// share a service: that service already had its turn in the first round. The
+// operator tagged the model to serve this band; the catalog is the safety net
+// behind ALL the tagged models, not a peer of the second one. A service whose
+// credential is refused is skipped for the rest of the request anyway
+// (execute()'s deadProviders), which is the case spreading was written for.
+//
+// Deterministic (hard invariant 14): route order and the rotation pointer,
+// no dice.
+function orderTaggedLayer(healthy, sick, groups) {
+  const groupOf = new Map();
+  groups.forEach((g, i) => { for (const c of g.cands) groupOf.set(c, i); });
+  // A group keeps its written order when that is its instruction, and is
+  // spread across its own services otherwise -- the same rule a request for
+  // the model by name gets, applied inside the group.
+  const mine = (list) => groups.flatMap((g, i) => {
+    const inGroup = list.filter((c) => groupOf.get(c) === i);
+    return g.keepOrder ? inGroup : spreadByProvider(inGroup);
+  });
+  const catalog = (list) => spreadByProvider(list.filter((c) => !groupOf.has(c)));
+  return mine(healthy).concat(catalog(healthy), mine(sick), catalog(sick));
 }
 
 // Only requires what the request actually needs. A tools-capable model is not
@@ -916,9 +967,13 @@ function dedupe(list) {
 // one alias, which is the price of not growing without limit.
 const POINTER_CAP = 512;
 const pointers = new Map();
-function rotate(list) {
+// `scope` keeps the turns apart: an alias chain's pointer and the fair head's
+// are both keyed by the pairs they list, and a tagged chain is often exactly
+// the band's head -- one prism request then turned both through the same
+// pointer, and a chain of an even length led from every other position only.
+function rotate(list, scope = 'chain') {
   if (list.length < 2) return list;
-  const sig = list.map((c) => c.provider.provider_id + '/' + c.model.model_id).join(',');
+  const sig = scope + ':' + list.map((c) => c.provider.provider_id + '/' + c.model.model_id).join(',');
   const at = (pointers.get(sig) || 0) % list.length;
   if (pointers.has(sig)) pointers.delete(sig);
   else if (pointers.size >= POINTER_CAP) pointers.delete(pointers.keys().next().value);

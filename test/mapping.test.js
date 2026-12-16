@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 
 import { buildIndex, resolve, matchPatterns, inferBand } from '../src/router.js';
 import { attemptBudget, MAX_ATTEMPTS, MAX_ATTEMPTS_AUTO } from '../src/inference.js';
+import { recordFailure, resetState } from '../src/state.js';
 
 const PROVIDERS = [
   { provider_id: 'alpha', display_name: 'Alpha', base_url: 'https://alpha.test', models: [{ model_id: 'deepseek/chat', free: true }] },
@@ -188,6 +189,76 @@ test('a My model tagged for a band leads that band\'s pool, ahead of the catalog
   // A band with no tagged models is the catalog ranking alone.
   const mid = ids(resolve(index, 'prism', { promptTokens: 5000 }));
   assert.equal(mid[0], 'svc-d/delta-1', 'mid band: the catalog mid model leads, no tagged model jumped ahead');
+});
+
+// Under prism the tagged models are a layer of their own: one whole My model,
+// then the next. The helpers are local, and every case gets service ids of its
+// own -- the rotation pointer is keyed by the chain, so one case must not
+// start where another left off.
+const banded = (provider_id, models) => ({ provider_id, display_name: provider_id, base_url: 'https://' + provider_id + '.test', keyless: true, models });
+const midModel = (model_id) => ({ model_id, tags: ['mid'], free: true });
+const myModel = (alias, match, strategy) => ({ alias, match, strategy, source: 'local', bands: ['mid'] });
+const MID = { promptTokens: 5000 };
+
+test('under prism one tagged My model\'s whole chain goes before the next one\'s, shared services and all', () => {
+  // Everything else in the router is spread across services, which would push
+  // the second model's backends behind the catalog's: their services already
+  // had a turn in the first round. The tag says otherwise -- these models
+  // serve this band, one whole chain after another, and the catalog is the
+  // safety net behind both.
+  const index = buildIndex({
+    providers: [
+      banded('lay-a', [midModel('lead-1'), midModel('next-1')]),
+      banded('lay-b', [midModel('lead-1'), midModel('next-1')]),
+      banded('lay-c', [midModel('lead-1')]),
+      banded('lay-x', [midModel('cat-1')]),
+      banded('lay-y', [midModel('cat-2')])
+    ],
+    aliases: [
+      myModel('layer-lead', 'lay-a/lead-1, lay-b/lead-1, lay-c/lead-1', 'ordered'),
+      myModel('layer-next', 'lay-a/next-1, lay-b/next-1', 'ordered')
+    ]
+  });
+  const res = resolve(index, 'prism', MID);
+  assert.deepEqual(pairs(res.candidates).slice(0, 5), ['lay-a/lead-1', 'lay-b/lead-1', 'lay-c/lead-1', 'lay-a/next-1', 'lay-b/next-1']);
+  assert.equal(res.taggedCount, 5, 'both chains are whole and in the pool');
+});
+
+test('a tagged My model orders itself under prism by its own strategy, exactly as it does by name', () => {
+  // round_robin turns between requests; ordered starts every request at the
+  // top of the written chain. Under prism the strategy means what it means
+  // for the model's own name.
+  const wheel = buildIndex({
+    providers: [banded('spin-a', [midModel('wheel-1')]), banded('spin-b', [midModel('wheel-1')]), banded('spin-c', [midModel('wheel-1')])],
+    aliases: [myModel('spinner', 'spin-a/wheel-1, spin-b/wheel-1, spin-c/wheel-1', 'round_robin')]
+  });
+  const head = (index) => pairs(resolve(index, 'prism', MID).candidates).slice(0, 3);
+  assert.deepEqual(head(wheel), ['spin-a/wheel-1', 'spin-b/wheel-1', 'spin-c/wheel-1']);
+  assert.deepEqual(head(wheel), ['spin-b/wheel-1', 'spin-c/wheel-1', 'spin-a/wheel-1'], 'the chain turns between requests');
+  assert.deepEqual(head(wheel), ['spin-c/wheel-1', 'spin-a/wheel-1', 'spin-b/wheel-1']);
+
+  const fixed = buildIndex({
+    providers: [banded('pin-a', [midModel('fixed-1')]), banded('pin-b', [midModel('fixed-1')]), banded('pin-c', [midModel('fixed-1')])],
+    aliases: [myModel('pinned', 'pin-a/fixed-1, pin-b/fixed-1, pin-c/fixed-1', 'ordered')]
+  });
+  assert.deepEqual(head(fixed), ['pin-a/fixed-1', 'pin-b/fixed-1', 'pin-c/fixed-1']);
+  assert.deepEqual(head(fixed), ['pin-a/fixed-1', 'pin-b/fixed-1', 'pin-c/fixed-1'], 'the written chain does not turn');
+});
+
+test('a tagged backend the gateway distrusts waits behind the healthy catalog instead of vanishing', () => {
+  // A benched pair is least-bad, not gone: the rest of its My model still
+  // leads, then the catalog, and only then the benched backend.
+  const index = buildIndex({
+    providers: [banded('hurt-a', [midModel('hurt-1')]), banded('hurt-b', [midModel('hurt-1')]), banded('hurt-x', [midModel('cat-1')])],
+    aliases: [myModel('hurting', 'hurt-a/hurt-1, hurt-b/hurt-1', 'ordered')]
+  });
+  try {
+    // The first backend answered 404 for this model: the pair is benched.
+    recordFailure('hurt-a', 0, 'unavailable', 'model not found', { modelId: 'hurt-1' });
+    assert.deepEqual(pairs(resolve(index, 'prism', MID).candidates), ['hurt-b/hurt-1', 'hurt-x/cat-1', 'hurt-a/hurt-1']);
+  } finally {
+    resetState();
+  }
 });
 
 test('bare auto falls back to the whole pool when its band has nothing servable', () => {

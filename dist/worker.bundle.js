@@ -5110,14 +5110,14 @@ function fairHead(scored, o, stable) {
   });
   if (!eligible.length) {
     const top = scored.filter((x) => x.floor === lead.floor && x.score >= lead.score - 1).map((x) => x.c);
-    return stable ? top : rotate(top);
+    return stable ? top : rotate(top, "head");
   }
   const rank = /* @__PURE__ */ __name((x) => TIERS.indexOf(tierOf(x.c.model)), "rank");
   const best = Math.min(...eligible.map(rank));
   let members = eligible.filter((x) => rank(x) === best);
   if (members.length < HEAD_MIN) members = eligible.filter((x) => rank(x) <= best + 1);
   let list = members.map((x) => x.c);
-  if (!stable) list = rotate(list);
+  if (!stable) list = rotate(list, "head");
   return list.map((c, i) => ({ c, i, u: usageShare(pid2(c), c.model.model_id, c.model, keyCount(c, o.providerKeys)) })).sort((a, b) => a.u - b.u || a.i - b.i).map((x) => x.c);
 }
 __name(fairHead, "fairHead");
@@ -5155,17 +5155,19 @@ function resolve(index, requested, opts = {}) {
   let via = "";
   let explicitOrder = false;
   let profile3 = null;
+  let tagged = null;
   let taggedSet = null;
   const named = autoProfile(name);
   if (named) {
     const bare = named === "balanced" && !/:/.test(name);
     profile3 = bare ? inferProfile(opts) : named;
     const band = PROFILES[profile3] && PROFILES[profile3].tierOnly || (bare || opts.ownOnly ? inferBand(opts) : null);
-    const tagged = band ? taggedBandCandidates(index, band, opts) : [];
+    tagged = band ? taggedBandCandidates(index, band, opts) : [];
+    const mine = tagged.flatMap((g) => g.cands);
     let ranked;
     if (opts.ownOnly) {
       ranked = [];
-      if (!tagged.length) {
+      if (!mine.length) {
         throw new NoRouteError(
           requested,
           'no model tagged for the "' + band + '" band can answer right now \u2014 prism serves your own models only'
@@ -5180,12 +5182,12 @@ function resolve(index, requested, opts = {}) {
     }
     const seenCand = /* @__PURE__ */ new Set();
     candidates = [];
-    for (const c of tagged.concat(ranked)) {
+    for (const c of mine.concat(ranked)) {
       if (seenCand.has(c)) continue;
       seenCand.add(c);
       candidates.push(c);
     }
-    taggedSet = new Set(tagged);
+    taggedSet = new Set(mine);
     via = "auto";
   }
   const alias = !candidates && index.aliases.get(name);
@@ -5270,7 +5272,7 @@ function resolve(index, requested, opts = {}) {
     const ok = circuitAllows(pid2) && modelAllows(pid2, c.model.model_id) && quotaAllows(pid2, c.model.model_id, c.model, keyCount(c, opts.providerKeys));
     (ok ? healthy : sick).push(c);
   }
-  let ordered = explicitOrder ? healthy.concat(sick) : spreadByProvider(healthy).concat(spreadByProvider(sick));
+  let ordered = tagged && tagged.length ? orderTaggedLayer(healthy, sick, tagged) : explicitOrder ? healthy.concat(sick) : spreadByProvider(healthy).concat(spreadByProvider(sick));
   let sticky = false;
   const pin = opts.sticky && !explicitOrder && healthy.find((c) => c.provider.provider_id === opts.sticky.provider_id && c.model.model_id === opts.sticky.model_id);
   if (pin && keepsSession(pin, opts)) {
@@ -5297,23 +5299,42 @@ function capableFirst(list, opts) {
 __name(capableFirst, "capableFirst");
 function taggedBandCandidates(index, band, opts) {
   const seen = /* @__PURE__ */ new Set();
-  const out = [];
+  const groups = [];
   for (const alias of index.aliases.values()) {
     if (!alias || alias.source !== "local") continue;
     if (!Array.isArray(alias.bands) || !alias.bands.includes(band)) continue;
-    for (const c of capableFirst(matchPatterns(index, alias.match), opts)) {
+    const own = [];
+    const chain = applyStrategy(capableFirst(matchPatterns(index, alias.match), opts), alias.strategy, opts, alias.weights);
+    for (const c of chain) {
       if (seen.has(c)) continue;
       seen.add(c);
-      out.push(c);
+      own.push(c);
+    }
+    if (own.length) groups.push({ keepOrder: isOrdered(alias.strategy), cands: own });
+  }
+  if (groups.length && opts && opts.providerKeys) {
+    const reachable = groups.flatMap((g) => g.cands).filter((c) => isReachable(c, opts.providerKeys));
+    if (reachable.length) {
+      const live = new Set(reachable);
+      for (const g of groups) g.cands = g.cands.filter((c) => live.has(c));
     }
   }
-  if (out.length && opts && opts.providerKeys) {
-    const reachable = out.filter((c) => isReachable(c, opts.providerKeys));
-    if (reachable.length) return reachable;
-  }
-  return out;
+  return groups.filter((g) => g.cands.length);
 }
 __name(taggedBandCandidates, "taggedBandCandidates");
+function orderTaggedLayer(healthy, sick, groups) {
+  const groupOf = /* @__PURE__ */ new Map();
+  groups.forEach((g, i) => {
+    for (const c of g.cands) groupOf.set(c, i);
+  });
+  const mine = /* @__PURE__ */ __name((list) => groups.flatMap((g, i) => {
+    const inGroup = list.filter((c) => groupOf.get(c) === i);
+    return g.keepOrder ? inGroup : spreadByProvider(inGroup);
+  }), "mine");
+  const catalog = /* @__PURE__ */ __name((list) => spreadByProvider(list.filter((c) => !groupOf.has(c))), "catalog");
+  return mine(healthy).concat(catalog(healthy), mine(sick), catalog(sick));
+}
+__name(orderTaggedLayer, "orderTaggedLayer");
 var CONTEXT_FIT = 0.9;
 function applyCapabilityFilter(candidates, opts) {
   const base = candidates.filter((c) => {
@@ -5401,9 +5422,9 @@ function dedupe(list) {
 __name(dedupe, "dedupe");
 var POINTER_CAP = 512;
 var pointers = /* @__PURE__ */ new Map();
-function rotate(list) {
+function rotate(list, scope = "chain") {
   if (list.length < 2) return list;
-  const sig = list.map((c) => c.provider.provider_id + "/" + c.model.model_id).join(",");
+  const sig = scope + ":" + list.map((c) => c.provider.provider_id + "/" + c.model.model_id).join(",");
   const at = (pointers.get(sig) || 0) % list.length;
   if (pointers.has(sig)) pointers.delete(sig);
   else if (pointers.size >= POINTER_CAP) pointers.delete(pointers.keys().next().value);
