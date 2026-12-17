@@ -12,6 +12,7 @@ export const CLIENT = String.raw`
     openSvc: {}, modelSearch: '', modelFlags: {}, modelCtx: '', modelCost: '', modelBand: '', modelSort: '',
     modelProvider: '', svcSearch: '', svcFilter: '',
     logQuery: '', logStatus: '', logFormat: '', logStream: false, logBusy: false, logOpen: {},
+    logRequested: '', logNames: [],
     reports: null, reportBusy: false, reportError: '', reportQuery: '', reportSection: 'models',
     // Settings is one page per concern: general (catalog + routing), access
     // (the site, plans, payments), behaviour (read-only) and maintenance.
@@ -573,15 +574,40 @@ export const CLIENT = String.raw`
   }
 
   // The status line is the whole point of a collapsed row: it has to say
-  // whether this service can serve right now, without opening anything.
+  // whether this service can serve right now, without opening anything. A
+  // closed circuit is not proof the upstream accepts us -- the last refusal and
+  // the keys it parked are the evidence, so they are shown here too.
   function serviceState(p) {
     if (!p.enabled) return { tone: '', text: 'Paused — switched off here' };
     if (p.circuit === 'OPEN') {
-      return { tone: 'bad', text: 'Circuit open' + (p.cooldown_until ? ' · retry ' + relTime(p.cooldown_until) : '') };
+      return { tone: 'bad', text: 'Circuit open' + (p.cooldown_until ? ' · retry ' + relTime(p.cooldown_until) : '') + (p.last_error ? ' · ' + p.last_error : '') };
     }
     if (p.circuit === 'HALF-OPEN') return { tone: 'warn', text: 'Recovering' };
     if (!p.keyless && !p.key_count) return { tone: 'warn', text: 'No key yet' };
+    var parked = (p.keys || []).filter(function (k) { return k.parked_until; }).length;
+    if (parked) return { tone: 'warn', text: parked + ' key' + (parked === 1 ? '' : 's') + ' parked' + (p.last_error ? ' · ' + p.last_error : '') };
+    if (p.last_error) return { tone: 'warn', text: 'Last error: ' + p.last_error };
     return { tone: 'ok', text: 'Working' };
+  }
+
+  // Declared quota spend for a service, from the same per-key counters the
+  // pool skips a spent credential on. A service with no rpm/rpd shows no badge
+  // rather than a made-up denominator. Day is the headline when both exist.
+  function quotaBadge(p) {
+    var q = p.quota;
+    if (!q) return '';
+    var useDay = q.day_limit != null;
+    var used = useDay ? q.day_used : q.minute_used;
+    var limit = useDay ? q.day_limit : q.minute_limit;
+    if (!limit) return '';
+    var pct = Math.min(100, (used / limit) * 100);
+    var tone = pct >= 100 ? ' bad' : pct >= 85 ? ' warn' : '';
+    var parts = [];
+    if (q.rpm) parts.push(q.minute_used + ' / ' + q.minute_limit + ' this minute');
+    if (q.rpd) parts.push(q.day_used + ' / ' + q.day_limit + ' today');
+    var title = 'Declared quota across ' + q.shares + ' key' + (q.shares === 1 ? '' : 's') + ': ' + parts.join(' · ');
+    return '<span class="quota-badge' + tone + '" title="' + esc(title) + '">' +
+      fmt(used) + ' / ' + fmt(limit) + (useDay ? ' today' : '/min') + '</span>';
   }
 
   // 24-hour histogram. Failures stack on top of successes in the same column,
@@ -710,6 +736,7 @@ export const CLIENT = String.raw`
         '<span class="svc-count">' + p.model_count + ' models' + (p.free_count ? ' · ' + p.free_count + ' free' : '') +
         (p.rpm || p.rpd ? ' · ' + [p.rpm ? p.rpm + '/min' : '', p.rpd ? p.rpd + '/day' : ''].filter(Boolean).join(' ') + ' per key' : '') +
         (offNow ? ' · <span class="keyoff">' + offNow + ' key' + (offNow === 1 ? '' : 's') + ' off</span>' : '') + '</span>' +
+        quotaBadge(p) +
         // Refetch sits on the row, not behind the caret: a provider that adds
         // or renames a model is the one thing that silently stops working
         // here, and the fix should not need the row opened first. An account
@@ -830,6 +857,7 @@ export const CLIENT = String.raw`
     { id: 'deepseek', name: 'DeepSeek', url: 'https://api.deepseek.com/v1', tier: 'strong', key: 'https://platform.deepseek.com/api_keys', free: false, tools: true, reasoning: true },
     { id: 'groq', name: 'Groq', url: 'https://api.groq.com/openai/v1', tier: 'mid', key: 'https://console.groq.com/keys', free: true, tools: true },
     { id: 'openrouter', name: 'OpenRouter', url: 'https://openrouter.ai/api/v1', tier: 'frontier', key: 'https://openrouter.ai/settings/keys', free: true, tools: true, vision: true },
+    { id: 'opencode-zen', name: 'OpenCode Zen', url: 'https://opencode.ai/zen/v1', tier: 'mid', key: 'https://opencode.ai/auth', free: true, tools: true, vision: true, reasoning: true },
     { id: 'gemini', name: 'Google Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai', tier: 'frontier', key: 'https://aistudio.google.com/apikey', free: true, tools: true, vision: true, reasoning: true },
     { id: 'mistral', name: 'Mistral', url: 'https://api.mistral.ai/v1', tier: 'strong', key: 'https://console.mistral.ai/api-keys', free: true, tools: true },
     { id: 'together', name: 'Together AI', url: 'https://api.together.xyz/v1', tier: 'strong', key: 'https://api.together.ai/settings/api-keys', free: true, tools: true },
@@ -2168,6 +2196,13 @@ export const CLIENT = String.raw`
     h += '<div class="toolbar">' +
       '<div class="search">' + svg('search', 14) +
       '<input id="logSearch" placeholder="Search model, service, name, address or agent" value="' + esc(state.logQuery) + '" autocomplete="off"></div>' +
+      '<select id="logRequested" class="filter" aria-label="Filter by requested name" title="Show only requests that asked for this name">' +
+        '<option value="">Requested name: any</option>' +
+        (state.logNames || []).concat(state.logRequested && (state.logNames || []).indexOf(state.logRequested) === -1 ? [state.logRequested] : [])
+          .map(function (n) {
+            return '<option value="' + esc(n) + '"' + (state.logRequested === n ? ' selected' : '') + '>' + esc(n) + '</option>';
+          }).join('') +
+      '</select>' +
       '<button class="filter" data-logfilter="ok" aria-pressed="' + (state.logStatus === 'ok') + '">Succeeded</button>' +
       '<button class="filter" data-logfilter="failed" aria-pressed="' + (state.logStatus === 'failed') + '">Failed</button>' +
       '<button class="filter" data-logstream="1" aria-pressed="' + (state.logStream ? 'true' : 'false') + '">Streaming</button>' +
@@ -2324,6 +2359,10 @@ export const CLIENT = String.raw`
       return activePairs.indexOf(pair) === -1;
     });
     var pairs = activePairs.concat(offPairs);
+    var pairStats = Object.create(null);
+    (reportAlias.pairs || []).forEach(function (ps) {
+      pairStats[ps.provider_id + '/' + ps.model_id] = ps;
+    });
     var hasOwn = Object.prototype.hasOwnProperty;
     function badge(text, tone, title) {
       return '<span class="report-config-badge ' + tone + '"' +
@@ -2384,8 +2423,12 @@ export const CLIENT = String.raw`
         runtimeTone = observedRate >= 99 ? 'ready' : observedRate >= 90 ? 'unknown' : 'off';
         runtimeNote = observedSamples + ' observed requests · ' + Number(observedRate).toFixed(1) + '% success';
       }
+      var ps = pairStats[pair];
+      var statLine = ps && ps.requests ? '<div class="report-config-stats">' + fmt(ps.requests) + ' requests · ' +
+        (ps.success_rate == null ? '—' : ps.success_rate.toFixed(1) + '% ok') + ' · ' +
+        fmtTokens(ps.tokens || 0) + ' tokens · ' + fmtUsd(ps.cost_usd) + '</div>' : '';
       return '<li class="report-config-item"><div class="report-config-model"><span class="report-config-order">' + (index + 1) +
-        '</span><div><strong>' + esc(modelName) + '</strong><code>' + esc(pair) + '</code></div></div>' +
+        '</span><div><strong>' + esc(modelName) + '</strong><code>' + esc(pair) + '</code>' + statLine + '</div></div>' +
         '<div class="report-config-states">' + badge(enabled ? 'In chain' : 'Excluded', enabled ? 'ready' : 'off') +
         badge(serviceText, serviceTone) + badge(modelText, modelTone) + badge(keyText, keyTone) +
         badge(runtimeText, runtimeTone, runtimeNote) + '</div></li>';
@@ -2491,17 +2534,18 @@ export const CLIENT = String.raw`
         '<span class="mono muted" data-label="Requests">' + fmt(row.requests || 0) + '</span>' +
         '<span class="mono muted" data-label="Success · 24h">' + (row.success_rate == null ? '—' : row.success_rate.toFixed(1) + '%') + '</span>' +
         '<span class="mono muted" data-label="Median TTFT">' + (row.ttft_median_ms == null ? '—' : fmt(row.ttft_median_ms) + ' ms') + '</span>' +
+        '<span class="mono muted" data-label="Tokens">' + (row.requests ? fmtTokens(row.tokens || ((row.prompt_tokens || 0) + (row.completion_tokens || 0))) : '—') + '</span>' +
         '<span class="mono muted" data-label="Est. cost">' + (row.requests ? fmtUsd(row.cost_usd) : '—') + '</span>' +
         '<span data-label="Status"><span class="report-status ' + status.tone +
         '" title="Needs at least 5 requests; operational at 99%+, degraded at 90%+, otherwise down.">' + status.text + '</span></span>';
     }
     function reliabilityPanel(title, note, rows, target, emptyText) {
-      var columns = target ? 'minmax(120px,1.1fr) minmax(160px,1.4fr) 78px 110px 110px 90px 130px'
-        : 'minmax(160px,1.6fr) 78px 110px 110px 90px 130px';
+      var columns = target ? 'minmax(120px,1.1fr) minmax(160px,1.4fr) 78px 100px 100px 92px 90px 120px'
+        : 'minmax(160px,1.6fr) 78px 100px 100px 92px 90px 120px';
       var headers = '<span class="eyebrow">' + (target ? 'Alias' : 'Model') + '</span>' +
         (target ? '<span class="eyebrow">Mapped to</span>' : '') +
         '<span class="eyebrow">Requests</span><span class="eyebrow">Success · 24h</span>' +
-        '<span class="eyebrow">Median TTFT</span><span class="eyebrow">Est. cost</span><span class="eyebrow">Status</span>';
+        '<span class="eyebrow">Median TTFT</span><span class="eyebrow">Tokens</span><span class="eyebrow">Est. cost</span><span class="eyebrow">Status</span>';
       return '<div class="panel report-panel"><div class="panel-head"><div><h3>' + title + '</h3><p class="hint">' + note + '</p></div>' +
         '<span class="eyebrow">' + rows.length + ' shown</span></div>' +
         (rows.length ? '<div class="report-table-scroll"><div class="rows"><div class="row-head report-table-head" style="grid-template-columns:' + columns + '">' + headers + '</div>' +
@@ -2548,7 +2592,7 @@ export const CLIENT = String.raw`
   }
 
   function logFiltered() {
-    return !!(state.logQuery || state.logStatus || state.logFormat || state.logStream);
+    return !!(state.logQuery || state.logStatus || state.logFormat || state.logStream || state.logRequested);
   }
 
   function refreshLogs() {
@@ -2557,9 +2601,11 @@ export const CLIENT = String.raw`
     if (state.logStatus) qs.push('status=' + state.logStatus);
     if (state.logFormat) qs.push('format=' + state.logFormat);
     if (state.logStream) qs.push('stream=1');
+    if (state.logRequested) qs.push('requested=' + encodeURIComponent(state.logRequested));
     state.logBusy = true;
     return api('/panel/api/logs?' + qs.join('&')).then(function (r) {
       state.logs = r.entries || [];
+      state.logNames = r.requested_names || [];
       state.logBusy = false;
       render();
     }).catch(function (e) { state.logBusy = false; toast(e.message, true); });
@@ -3645,6 +3691,7 @@ export const CLIENT = String.raw`
           '<button class="secondary" data-user-plan="' + esc(u.id) + '" data-days="' + fmt(access.pro_days || 30) + '">' + (pro ? 'Extend' : 'Pro') + '</button>' +
           (pro ? '<button class="secondary" data-user-free="' + esc(u.id) + '">Free</button>' : '') +
           '<button class="secondary" data-user-keys="' + esc(u.id) + '">New key</button>' +
+          '<button class="secondary" data-user-credits="' + esc(u.id) + '">Credits</button>' +
           '<button class="secondary" data-user-revoke="' + esc(u.id) + '">Revoke keys</button>' +
           '</div>';
         h += '<div class="row" style="grid-template-columns:1.5fr 100px 80px 90px 60px 1.5fr">' +
@@ -3654,7 +3701,10 @@ export const CLIENT = String.raw`
           '<div class="faint" style="font-size:12px">joined ' + esc(relTime(u.created_at)) +
           (u.last_login_at ? ' · last seen ' + esc(relTime(u.last_login_at)) : '') + '</div></span>' +
           '<span data-label="Plan"><span class="chip' + (pro ? '' : ' off') + '">' + (pro ? 'pro' : 'free') + '</span>' +
-          (pro && u.plan_expires_at ? '<div class="faint" style="font-size:12px">until ' + esc(new Date(u.plan_expires_at).toLocaleDateString()) + '</div>' : '') + '</span>' +
+          (pro && u.plan_expires_at ? '<div class="faint" style="font-size:12px">until ' + esc(new Date(u.plan_expires_at).toLocaleDateString()) + '</div>' : '') +
+          '<div class="faint" style="font-size:12px">' + fmt(u.credits ? u.credits.available : 0) + ' credits' +
+          (u.credits && u.credits.held ? ' · ' + fmt(u.credits.held) + ' held' : '') +
+          (u.credits && u.credits.overdraft ? ' · ' + fmt(u.credits.overdraft) + ' owed' : '') + '</div></span>' +
           '<span class="mono muted" data-label="Requests">' + fmt(u.usage ? u.usage.requests : 0) + '</span>' +
           '<span class="mono muted" data-label="Tokens">' + fmtTokens(u.usage ? u.usage.tokens : 0) + '</span>' +
           '<span class="mono muted" data-label="Keys">' + fmt(u.keys || 0) + '</span>' +
@@ -3678,7 +3728,7 @@ export const CLIENT = String.raw`
     h += '<div class="body">';
 
     var st = state.settingsTab || 'general';
-    var tabs = [['general', 'General'], ['access', 'Access'], ['behaviour', 'Behaviour'], ['maintenance', 'Maintenance']];
+    var tabs = [['general', 'General'], ['access', 'Access'], ['behaviour', 'Behaviour'], ['capacity', 'Capacity'], ['maintenance', 'Maintenance']];
     h += '<div class="toolbar" style="margin-bottom:14px">' + tabs.map(function (t) {
       return '<button class="filter" data-settingstab="' + t[0] + '" aria-pressed="' + (st === t[0]) + '">' + t[1] + '</button>';
     }).join('') + '</div>';
@@ -3734,8 +3784,14 @@ export const CLIENT = String.raw`
         '<label class="field" style="flex:0 0 auto;max-width:420px">Site name<input id="siteName" value="' + esc(a.site_name || '') + '" placeholder="TierMux Gateway"></label>' +
         '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;color:var(--text);flex:0 0 auto">' +
         '<input type="checkbox" id="publicSignup" style="width:auto;flex:0 0 auto"' + (a.public_signup === '1' ? ' checked' : '') + '> Public signups — anyone with the URL can create an account' +
+        '</label>' +
+        '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;color:var(--text);flex:0 0 auto">' +
+        '<input type="checkbox" id="hostedMode" style="width:auto;flex:0 0 auto"' + (a.hosted_mode === '1' ? ' checked' : '') + '> Hosted service mode — customers see one model, <code class="inline">prism</code>' +
+        '</label>' +
+        '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;color:var(--text);flex:0 0 auto">' +
+        '<input type="checkbox" id="publicAliases" style="width:auto;flex:0 0 auto"' + (a.public_model_aliases === '1' ? ' checked' : '') + '> Also accept <code class="inline">prism:&lt;profile&gt;</code> spellings from customers' +
         '</label></div>' +
-        '<p class="hint tight">The landing page, pricing page, docs and account page live at the root of this gateway; the panel stays at <code class="inline">/panel</code> and no customer cookie opens it. With public signups off, keys are issued only from Connect, or per account on the Users tab.</p></div></div>';
+        '<p class="hint tight">Hosted mode is never turned on by an upgrade: an existing install keeps its setting until you tick it. A fresh hosted deployment usually wants it on together with public signups and hidden upstream names.</p></div></div>';
 
       h += '<div class="panel"><div class="panel-head"><h3>Free plan</h3><span class="eyebrow">rolling 24 hours</span></div><div class="panel-pad" style="padding-top:0">' +
         '<div class="row-form">' +
@@ -3799,6 +3855,53 @@ export const CLIENT = String.raw`
         kv('Identical requests de-duplicated within', b.dedup_ttl_seconds + 's') +
         kv('Services and models', 'stored in this deployment, added by you — never fetched') +
         '</div><div class="panel-pad" style="border-top:1px solid var(--hairline)"><p class="hint">Read from the running code, so this panel and the gateway cannot quietly disagree about what it does.</p></div></div>';
+    }
+
+    if (st === 'capacity') {
+      var cap = d.capacity || { rows: [], free_pool: {}, paid: {}, alerts: [] };
+      var fp = cap.free_pool || {};
+      var pd = cap.paid || {};
+      var alerts = cap.alerts || [];
+      var label = {
+        zero_free_band: 'No free capacity in a band',
+        unpriced_paid: 'Paid models with no price (never charged)',
+        parked_keys: 'Parked keys',
+        paid_disabled: 'Paid reserve is off (cap 0)',
+        paid_cap_reached: 'Paid cap reached today',
+        free_reserve_exhausted: 'Free reserve exhausted',
+        learned_mismatch: 'Learned limit differs from declared'
+      };
+      h += '<div class="panel"><div class="panel-head"><h3>Capacity</h3><span class="eyebrow">today, UTC</span></div><div class="rows">' +
+        kv('Free pool', fmt(fp.used || 0) + ' used of ' + fmt(fp.capacity || 0) + ' (reserve ' + fmt(fp.reserve_pct || 0) + '% = ' + fmt(fp.withheld || 0) + ' withheld from Free)') +
+        kv('Paid reserve', pd.cap && pd.cap !== '0'
+          ? '$' + Number(pd.spent_usd || 0).toFixed(4) + ' spent + $' + Number(pd.reserved_usd || 0).toFixed(4) + ' held, cap $' + esc(pd.cap)
+          : 'off — set a daily cap under Access') +
+        kv('Alerts', alerts.length ? alerts.map(function (a) { return '<span class="chip off">' + esc(label[a.kind] || a.kind) + '</span>'; }).join(' ') : 'none') +
+        '</div><div class="panel-pad" style="border-top:1px solid var(--hairline)"><p class="hint tight">Free/paid is per model, from its price and variant, not the service preset. Learned limits come from upstream rate-limit headers and reset times, persisted so a restart does not forget them. The Free reserve keeps part of the pool for Pro and you.</p></div></div>';
+
+      h += '<div class="panel"><div class="panel-head"><h3>Per model</h3><span class="eyebrow">' + fmt((cap.rows || []).length) + ' pairs</span></div>';
+      if (!(cap.rows || []).length) h += '<div class="panel-pad">' + empty('Nothing in the catalog yet', 'Add a service under Services.') + '</div>';
+      else {
+        h += '<div class="rows"><div class="row-head" style="grid-template-columns:1.6fr 90px 70px 70px 90px 90px 90px 80px">' +
+          '<span class="eyebrow">Model</span><span class="eyebrow">Band</span><span class="eyebrow">Free</span>' +
+          '<span class="eyebrow">Headroom</span><span class="eyebrow">Learned / declared</span><span class="eyebrow">Reset</span>' +
+          '<span class="eyebrow">Served today</span><span class="eyebrow">Saved</span></div>';
+        cap.rows.slice(0, 100).forEach(function (r) {
+          h += '<div class="row" style="grid-template-columns:1.6fr 90px 70px 70px 90px 90px 90px 80px">' +
+            '<span data-label="Model"><span class="mono">' + esc(r.provider_id) + '/' + esc(r.model_id) + '</span>' +
+            (r.parked_keys ? ' <span class="chip off">' + fmt(r.parked_keys) + ' parked</span>' : '') + '</span>' +
+            '<span data-label="Band">' + esc(r.band) + (r.band_source ? ' <span class="faint">(' + esc(r.band_source) + ')</span>' : '') + '</span>' +
+            '<span data-label="Free"><span class="chip' + (r.free ? '' : ' off') + '">' + (r.free ? esc(r.free_source || 'free') : esc(r.free_source || 'paid')) + '</span></span>' +
+            '<span class="mono" data-label="Headroom">' + Math.round((r.headroom || 0) * 100) + '%</span>' +
+            '<span class="mono muted" data-label="Limits">' + (r.learned_limit_requests == null ? '—' : fmt(r.learned_limit_requests) + ' left ' + fmt(r.learned_remaining_requests)) + ' / ' + fmt((r.declared_rpd || 0) * (r.keys || 1)) + '</span>' +
+            '<span class="mono muted" data-label="Reset">' + (r.reset_at ? esc(relTime(r.reset_at)) : '—') + '</span>' +
+            '<span class="mono muted" data-label="Served">' + fmt(r.free_requests) + ' free · ' + fmt(r.paid_requests) + ' paid' +
+            (r.rate_limited ? ' · ' + fmt(r.rate_limited) + '×429' : '') + '</span>' +
+            '<span class="mono muted" data-label="Saved">$' + Number(r.savings_usd || 0).toFixed(4) + '</span></div>';
+        });
+        h += '</div>';
+      }
+      h += '</div>';
     }
 
     if (st === 'maintenance') {
@@ -4244,6 +4347,13 @@ export const CLIENT = String.raw`
         refreshLogsSoon();
       });
     }
+    var logRequested = document.getElementById('logRequested');
+    if (logRequested) {
+      logRequested.addEventListener('change', function () {
+        state.logRequested = logRequested.value;
+        refreshLogs();
+      });
+    }
     each('[data-logfilter]', function (b) {
       b.addEventListener('click', function () {
         var k = b.getAttribute('data-logfilter');
@@ -4289,6 +4399,7 @@ export const CLIENT = String.raw`
       state.logStatus = '';
       state.logFormat = '';
       state.logStream = false;
+      state.logRequested = '';
       refreshLogs();
     });
 
@@ -4931,6 +5042,21 @@ export const CLIENT = String.raw`
         }).then(function () { toast(status === 'blocked' ? 'Account blocked' : 'Account unblocked'); return load(); }));
       });
     });
+    each('[data-user-credits]', function (b) {
+      b.addEventListener('click', function () {
+        var id = b.getAttribute('data-user-credits');
+        var raw = window.prompt('How many credits to grant? (whole number, positive)');
+        if (raw === null) return;
+        var amount = Math.round(Number(raw));
+        if (!Number.isFinite(amount) || amount <= 0) { toast('Enter a positive whole number'); return; }
+        var note = window.prompt('Note for the ledger (optional)') || '';
+        run(b, api('/panel/api/users/' + encodeURIComponent(id) + '/credits', {
+          method: 'POST',
+          // A key per click: a retried request cannot grant twice.
+          body: { amount: amount, note: note, idempotency_key: 'ui:' + id + ':' + amount + ':' + Date.now() }
+        }).then(function (r) { toast(r.granted + ' credits granted'); return load(); }));
+      });
+    });
     each('[data-user-keys]', function (b) {
       b.addEventListener('click', function () {
         run(b, api('/panel/api/users/' + encodeURIComponent(b.getAttribute('data-user-keys')) + '/keys', {
@@ -4976,10 +5102,14 @@ export const CLIENT = String.raw`
     });
     on('btnSaveAccess', 'click', function () {
       var pub = document.getElementById('publicSignup');
+      var hosted = document.getElementById('hostedMode');
+      var aliases = document.getElementById('publicAliases');
       run(document.getElementById('btnSaveAccess'),
         api('/panel/api/settings', { method: 'POST', body: {
           site_name: val('siteName'),
           public_signup: pub && pub.checked ? '1' : '0',
+          hosted_mode: hosted && hosted.checked ? '1' : '0',
+          public_model_aliases: aliases && aliases.checked ? '1' : '0',
           free_requests_per_day: val('freeRequests'),
           free_tokens_per_day: val('freeTokens'),
           burst_rpm: val('burstRpm'),

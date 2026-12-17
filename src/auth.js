@@ -1,4 +1,5 @@
 // Admin session auth for /panel/*, and API-key auth for /v1/*.
+import { clockNow } from "./lib/clock.js";
 import { hashPassword, verifyPassword, hashApiKey, generateApiKey, signSession, verifySession, randomHex } from './lib/crypto.js';
 import { getAdmin, createAdmin, updateAdminPassword, findApiKeyByHash, insertApiKey, getSettings } from './store/repo.js';
 
@@ -27,7 +28,7 @@ export async function install(store, username, password, secure = true) {
   if (String(password || '').length < 10) throw new HttpError(400, 'password must be at least 10 characters');
   const salt = randomHex(32);
   await createAdmin(store, u, await hashPassword(password), salt);
-  return sessionCookie(await signSession({ u, exp: Date.now() + SESSION_TTL_MS }, salt), undefined, secure);
+  return sessionCookie(await signSession({ u, exp: clockNow() + SESSION_TTL_MS }, salt), undefined, secure);
 }
 
 /* ---------- login ---------- */
@@ -42,7 +43,7 @@ export async function login(store, username, password, secure = true) {
   }
   const ok = admin.username === String(username || '').trim() && await verifyPassword(password, admin.password_hash);
   if (!ok) throw new HttpError(401, 'invalid username or password');
-  return sessionCookie(await signSession({ u: admin.username, exp: Date.now() + SESSION_TTL_MS }, admin.session_salt), undefined, secure);
+  return sessionCookie(await signSession({ u: admin.username, exp: clockNow() + SESSION_TTL_MS }, admin.session_salt), undefined, secure);
 }
 
 export async function changePassword(store, currentPassword, newPassword, secure = true) {
@@ -56,7 +57,7 @@ export async function changePassword(store, currentPassword, newPassword, secure
   // revocation mechanism for a stateless session.
   const salt = randomHex(32);
   await updateAdminPassword(store, await hashPassword(newPassword), salt);
-  return sessionCookie(await signSession({ u: admin.username, exp: Date.now() + SESSION_TTL_MS }, salt), undefined, secure);
+  return sessionCookie(await signSession({ u: admin.username, exp: clockNow() + SESSION_TTL_MS }, salt), undefined, secure);
 }
 
 export async function currentAdmin(store, request) {

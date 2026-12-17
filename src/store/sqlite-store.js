@@ -13,6 +13,17 @@ export function createSqliteStore(filePath) {
   db.exec('PRAGMA foreign_keys = ON');
   db.exec('PRAGMA busy_timeout = 5000');
 
+  // node:sqlite is synchronous, but a batch spans several statements and other
+  // async callers in this process can interleave between them. Serialising on
+  // one promise chain gives each batch the database alone, which is what makes
+  // BEGIN IMMEDIATE ... COMMIT safe here.
+  let tail = Promise.resolve();
+  const serialized = (fn) => {
+    const run = tail.then(fn, fn);
+    tail = run.catch(() => {});
+    return run;
+  };
+
   const store = assertStore({
     async all(sql, params = []) {
       return db.prepare(sql).all(...normalize(params));
@@ -27,6 +38,33 @@ export function createSqliteStore(filePath) {
     },
     async exec(sqlText) {
       db.exec(sqlText);
+    },
+    // Atomic: a failing statement rolls the whole list back. SELECT-shaped
+    // statements return their rows, so a conditional reserve can read back
+    // what it wrote inside the same transaction.
+    async batch(statements = []) {
+      if (!statements.length) return [];
+      return serialized(() => {
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const out = [];
+          for (const s of statements) {
+            const stmt = db.prepare(s.sql);
+            const params = normalize(s.params || []);
+            if (/^\s*(?:select|with|pragma)\b/i.test(s.sql)) {
+              out.push({ results: stmt.all(...params), changes: 0 });
+            } else {
+              const r = stmt.run(...params);
+              out.push({ results: [], changes: Number(r.changes || 0) });
+            }
+          }
+          db.exec('COMMIT');
+          return out;
+        } catch (err) {
+          try { db.exec('ROLLBACK'); } catch (_) {}
+          throw err;
+        }
+      });
     }
   });
   store.close = () => db.close();

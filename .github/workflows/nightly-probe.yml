@@ -1,0 +1,42 @@
+name: Nightly surface probe
+
+# One real, tiny provider call per API surface (OpenAI chat, Anthropic
+# messages, OpenAI Responses, Gemini generateContent) against a running
+# deployment. Catches a broken translator or adapter before a client does.
+#
+# Configure repository secrets:
+#   GATEWAY_URL   e.g. https://tiermux-gateway.example.workers.dev
+#   GATEWAY_KEY   a gateway API key with access to the model below
+# And either a repository variable or secret named SURFACE_MODEL, or leave it
+# unset and run the workflow with SURFACE_MODEL in the dispatch input.
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      surface_model:
+        description: Model id to probe (overrides SURFACE_MODEL variable/secret)
+        required: false
+        type: string
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Probe every API surface once
+        env:
+          GATEWAY_URL: ${{ secrets.GATEWAY_URL }}
+          GATEWAY_KEY: ${{ secrets.GATEWAY_KEY }}
+          SURFACE_MODEL: ${{ inputs.surface_model || vars.SURFACE_MODEL || secrets.SURFACE_MODEL }}
+        run: |
+          if [ -z "$GATEWAY_URL" ] || [ -z "$GATEWAY_KEY" ] || [ -z "$SURFACE_MODEL" ]; then
+            echo "::notice::Nightly probe skipped: set GATEWAY_URL and GATEWAY_KEY secrets and SURFACE_MODEL."
+            exit 0
+          fi
+          node scripts/probe-keyless.mjs --surfaces-only --strict

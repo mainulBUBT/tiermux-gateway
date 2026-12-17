@@ -2,17 +2,20 @@
 //
 // Deliberately thin and SQL-shaped: because D1 runs SQLite, the same statements
 // work on both targets and every query in the app lives in repo.js exactly
-// once. A backend only has to translate four calls into its driver's API.
+// once. A backend only has to translate five calls into its driver's API.
 //
 //   all(sql, params)   -> Promise<object[]>
 //   first(sql, params) -> Promise<object|null>
 //   run(sql, params)   -> Promise<{ changes: number }>
 //   exec(sqlText)      -> Promise<void>   // multi-statement, migrations only
+//   batch(statements)  -> Promise<Array<{ results: object[], changes: number }>>
 //
-// Nothing else may be assumed about a store. In particular, no transactions:
-// D1's binding API exposes batching rather than interactive transactions, and
-// nothing in v1 needs one.
-export const STORE_METHODS = ['all', 'first', 'run', 'exec'];
+// `batch` is the one atomic primitive: every statement in the list commits
+// together or none does. D1 maps it to the binding's own batch (one implicit
+// transaction); SQLite wraps it in BEGIN IMMEDIATE with per-process
+// serialisation. It is what money, daily caps and credit holds are written
+// through -- never a read followed by a separate write.
+export const STORE_METHODS = ['all', 'first', 'run', 'exec', 'batch'];
 
 export function assertStore(store) {
   for (const m of STORE_METHODS) {

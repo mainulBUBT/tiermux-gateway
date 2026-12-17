@@ -109,15 +109,19 @@ badge per service.
 
 - `request_log` already stores `requested_model`, `provider_id`, `model_id`, `status`,
   `latency_ms`, tokens and `cost_usd`, so this is read-only feature work.
-- Add a `Requested name` filter to Activity (server-side, like the existing status filter).
-- Add a per-alias table on My models: requests, success %, p50, tokens, spend, and a
-  per-pair split.
-- Add a spend badge per service against its `rpm`/`rpd`.
+- ~~Add a `Requested name` filter to Activity (server-side, like the existing status filter).~~
+  Done 2026-12-17: `GET /panel/api/logs?requested=` plus the names the log holds.
+- ~~Add a per-alias table on My models: requests, success %, p50, tokens, spend, and a
+  per-pair split.~~ Done 2026-12-17: Reports' *My model aliases* section carries tokens, and
+  the alias dialog lists each pair with its own requests, success, tokens and spend.
+- ~~Add a spend badge per service against its `rpm`/`rpd`.~~ Done 2026-12-17: a quota badge
+  on the Services row, from the per-key counters x the pool size.
 
 ### E. Phase 4 - hardening before it faces other people
 
-- Run one real provider call per surface as a nightly job (`scripts/probe-keyless.mjs`
-  already exists).
+- ~~Run one real provider call per surface as a nightly job (`scripts/probe-keyless.mjs`
+  already exists).~~ Done 2026-12-17: `--surfaces` / `--surfaces-only --strict` and
+  `.github/workflows/nightly-probe.yml`; still to be proven on GitHub once a repo exists.
 - Run the Cloudflare deploy path once against a real account; STATUS says it has never
   produced a real Worker.
 - Anthropic-native upstream support (thinking blocks and `cache_control` survive only if

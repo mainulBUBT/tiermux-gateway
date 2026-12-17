@@ -6,16 +6,18 @@
 // Written once and mounted by both entrypoints -- worker-entry.js binds the D1
 // store, node-entry.js binds the SQLite store, and nothing below this line
 // knows which one it got (hard invariant 17).
+import { clockNow } from "./lib/clock.js";
 import { Hono } from 'hono';
 
 import { migrate } from './store/migrate.js';
 import * as repo from './store/repo.js';
 import { loadConfig, normalizeModelKey } from './config.js';
-import { buildIndex, matchPatterns, rankAuto, resolve as resolveRoute, isReachable, tierOf, isOrdered } from './router.js';
+import { buildIndex, matchPatterns, rankAuto, resolve as resolveRoute, isReachable, tierOf, isOrdered, autoProfile, TIERS, isFreeModel, freeSourceOf } from './router.js';
+import { parseBandRules, parseQualityMap, effectiveBand, suggestBandFor } from './bands.js';
 import { execute, UpstreamError, AllCandidatesFailedError } from './inference.js';
 import { sessionKey } from './lib/affinity.js';
 import { NoRouteError } from './router.js';
-import { sanitizeOpenAIBody } from './providers/openai.js';
+import { sanitizeOpenAIBody, normalizeChatCompletion, normalizeChatChunk } from './providers/openai.js';
 import * as anthropic from './providers/anthropic.js';
 import * as anthropicUp from './providers/anthropic-up.js';
 import * as responses from './providers/responses.js';
@@ -24,6 +26,8 @@ import { translateToAnthropicStream, translateToResponsesStream, finalizeOpenAIS
 import {
   snapshot as stateSnapshot, resetState, hydrate as hydrateState, serialize as serializeState, isDirty as stateDirty,
   recordThroughput, drainPendingDisables,
+  hydrateQuotaLearned, pendingLearnedQuota, clearPendingLearnedQuota,
+  quotaHeadroom, aggregateLearnedQuota,
   FAIL_THRESHOLD, OPEN_MS, OPEN_MAX_MS, KEY_COOLDOWN_MS, BAD_KEY_COOLDOWN_MS, BAD_KEY_DISABLE_AFTER,
   MODEL_OPEN_MS, MODEL_OPEN_MAX_MS, PROBE_MS, TOOL_DEMOTION_MS
 } from './state.js';
@@ -36,6 +40,7 @@ import { HOT_TTL_MS } from './store/repo.js';
 import { recordSuccess, recordFailure, claimAttempt, noteRequest } from './state.js';
 import { dedupKey, getCached, putCached } from './lib/dedup.js';
 import { priceUsage } from './lib/cost.js';
+import { createWalletAuthorizer } from './lib/credits.js';
 import { withCustomProviders, parseCustomProviders, normalizeCustomProvider, discoverModelInfo, splitModelIds, normalizeDeclined, MAX_CUSTOM_PROVIDERS, parseCustomModels, normalizeCustomModel, pickedModelRow, MAX_CUSTOM_MODELS } from './custom.js';
 import { knownProviders, knownModelRows, enrichWithKnown, applyKnownSnapshot, buildKnownSnapshot, knownCounts, sameModelPairsFor, DEFAULT_CATALOG_URL } from './known.js';
 import * as kiroUp from './providers/kiro.js';
@@ -52,7 +57,7 @@ import { installPage, loginPage, dashboardPage } from './panel/pages.js';
 import * as site from './site/pages.js';
 import * as accounts from './accounts.js';
 import * as billing from './billing.js';
-import { accessSettings, planOf, limitsFor } from './plans.js';
+import { accessSettings, planOf, limitsFor, allowedBandsFor } from './plans.js';
 
 export const VERSION = '0.2.0';
 
@@ -71,7 +76,11 @@ const CODEX_INSTRUCTIONS = `You are Codex, a coding agent running in a terminal-
 - Ask the user when a requirement is genuinely ambiguous or a choice would be hard to undo; otherwise proceed with sensible defaults.
 - Never run destructive commands, expose secrets, or commit credentials. Stop and explain if a requested action could damage data or systems.`;
 
-export function createApp({ createStore }) {
+// `deferTo` is the test seam for background work: when given, every deferred
+// promise is handed to it instead of being fire-and-forget (Node) or parked on
+// ctx.waitUntil (Workers), so a test can collect and await them deterministically.
+// Production passes nothing and keeps the existing behaviour.
+export function createApp({ createStore, deferTo, paidAuthorizer }) {
   const app = new Hono();
 
   // Browser-based API clients (Hopscotch, a web playground on another
@@ -99,7 +108,13 @@ export function createApp({ createStore }) {
     app.use(path, async (c, next) => {
       if (c.req.method === 'OPTIONS') return c.body(null, 204, CORS);
       await next();
-      for (const name in CORS) c.header(name, CORS[name]);
+      // A hosted customer may read its own token counts, never the model, the
+      // provider or the cost behind them -- so the exposed names narrow with
+      // the same rule the response headers follow.
+      const cors = c.get('hostedCustomer')
+        ? { ...CORS, 'access-control-expose-headers': 'x-tiermux-prompt-tokens, x-tiermux-completion-tokens, x-tiermux-dedup, x-request-id' }
+        : CORS;
+      for (const name in cors) c.header(name, cors[name]);
     });
   }
 
@@ -143,6 +158,8 @@ export function createApp({ createStore }) {
 
   // One store per runtime binding, migrated once per cold start.
   app.use('*', async (c, next) => {
+    if (typeof deferTo === 'function') c.set('deferTo', deferTo);
+    if (paidAuthorizer) c.set('paidAuthorizer', paidAuthorizer);
     const store = createStore(c.env);
     await migrate(store);
     await warmState(store);
@@ -195,6 +212,10 @@ export function createApp({ createStore }) {
     // answer: `owned_by`, a catalog id or a mapped id would each name a
     // provider, and a caller must not learn any of them.
     const hide = settings.hide_upstream === '1';
+    // Hosted mode: discovery is the single public model, unconditionally --
+    // there is no credential to branch on here, and the operator's catalog is
+    // a panel concern, not a customer one.
+    const hosted = settings.hosted_mode === '1';
     const data = [];
     // The dynamic entry point under the name a coding agent is configured
     // with: `prism` resolves exactly like bare `auto` (the gateway picks
@@ -204,7 +225,9 @@ export function createApp({ createStore }) {
     // out: small, mid and strong underneath. `auto` is no longer advertised:
     // the one name a client is ever told to configure is `prism` (the
     // spelling still resolves for older clients).
-    data.push({ id: 'prism', object: 'model', created: 0, owned_by: 'tiermux-gateway', display_name: 'Prism — dynamic, gateway picks', description: 'One dynamic model: the gateway routes each request to the best model for the task — small for simple work, strongest for hard work.' });
+    data.push(hosted
+      ? { id: 'prism', object: 'model', created: 0, owned_by: 'tiermux-gateway' }
+      : { id: 'prism', object: 'model', created: 0, owned_by: 'tiermux-gateway', display_name: 'Prism — dynamic, gateway picks', description: 'One dynamic model: the gateway routes each request to the best model for the task — small for simple work, strongest for hard work.' });
     // No effort variants are listed: clients send the one name (`prism`)
     // and put their effort in the request's reasoning_effort parameter,
     // which steers the same band choice server-side (see inferBand). The
@@ -223,7 +246,7 @@ export function createApp({ createStore }) {
     // Hidden: the catalog itself is not listed. Its ids are the upstreams' own
     // spellings (`deepseek-ai/DeepSeek-V4.1-Flash` is how one service writes
     // it), so a list of them is a list of the providers behind the names.
-    if (settings.own_models_only !== '1' && !hide) {
+    if (!hosted && settings.own_models_only !== '1' && !hide) {
       for (const c of rankAuto(servable, { providerKeys }, 'balanced', { stable: true })) {
         data.push({
           id: c.model.model_id,
@@ -310,6 +333,7 @@ export function createApp({ createStore }) {
     const apiKey = await authOrThrow(c, store);
     const raw = await c.req.text();
     const body = parseJsonOrThrow(raw);
+    assertHostedModel(apiKey, body.model);
 
     const cached = await dedupLookup(apiKey.id, raw, body.stream);
     if (cached) return c.json(cached.body, cached.status, { 'x-tiermux-dedup': 'hit' });
@@ -323,6 +347,8 @@ export function createApp({ createStore }) {
     applyAccountLimits(apiKey, body, 'openai', promptTokens);
 
     const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context(store);
+    const hostedKey = isHostedCustomer(apiKey);
+    const shown = shownModel(apiKey, body.model, hide);
     let result;
     try {
       result = await execute({
@@ -343,7 +369,8 @@ export function createApp({ createStore }) {
           reasoningEffort: String(body.reasoning_effort || (body.reasoning && body.reasoning.effort) || '').toLowerCase() || null,
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
-          ownOnly: cfg.ownOnly
+          ownOnly: cfg.ownOnly,
+          ...planRouteOpts(apiKey, c, { promptTokens })
         }
       });
     } catch (err) {
@@ -360,18 +387,23 @@ export function createApp({ createStore }) {
       // the client asked for it.
       const finalized = finalizeOpenAIStream(result.body, {
         forwardUsage: wantsStreamUsage(body),
+        // The upstream's superset is trimmed to the standard chunk shape before
+        // the client sees it (see normalizeChatChunk). Cost stays for the
+        // operator and is dropped for a hosted customer.
+        normalize: (chunk) => normalizeChatChunk(chunk, { includeCost: !hostedKey }),
         // Every chunk names the model that answered. When this install does not
         // publish which provider serves a name, the name the caller asked for is
         // what it sees here too -- the stream must not disclose it either.
-        model: hide ? { from: result.meta.model_id, to: body.model } : null,
+        model: shown ? { from: result.meta.model_id, to: shown } : null,
         onEnd: (u) => {
+          settlePaidStream(result, u);
           accountUsage(c, store, apiKey, u);
           logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: 'openai', usage: u });
         }
       });
       // SSE comments are ignored by every conformant parser, so they are the
       // safe shape of keep-alive to inject into a passthrough.
-      return sseResponse(withKeepAlive(finalized, () => sseRaw(': keep-alive\n\n')), servedHeaders(result, undefined, hide));
+      return sseResponse(withKeepAlive(finalized, () => sseRaw(': keep-alive\n\n')), servedHeaders(result, undefined, hide, hostedKey));
     }
 
     accountUsage(c, store, apiKey, result.json.usage);
@@ -380,10 +412,11 @@ export function createApp({ createStore }) {
     // "auto" or used an alias, the honest answer is which model actually ran --
     // unless this install keeps that to itself, in which case the answer is the
     // name that was asked for, which is the whole point of the name.
-    if (hide) result.json.model = body.model;
+    if (shown) result.json.model = shown;
     else if (substituted(result.via)) result.json.model = result.meta.model_id;
-    if (!body.stream) await dedupStore(apiKey.id, raw, 200, result.json);
-    return c.json(result.json, 200, servedHeaders(result, result.json.usage, hide));
+    const clean = normalizeChatCompletion(result.json, { includeCost: !hostedKey });
+    if (!body.stream) await dedupStore(apiKey.id, raw, 200, clean);
+    return c.json(clean, 200, servedHeaders(result, result.json.usage, hide, hostedKey));
   });
 
   // Claude Code posts to `/v1/messages?beta=true`, so this must match on the
@@ -394,6 +427,7 @@ export function createApp({ createStore }) {
     const apiKey = await authOrThrow(c, store);
     const raw = await c.req.text();
     const body = parseJsonOrThrow(raw);
+    assertHostedModel(apiKey, body.model);
 
     const cached = await dedupLookup(apiKey.id, raw, body.stream);
     if (cached) return c.json(cached.body, cached.status, { 'x-tiermux-dedup': 'hit' });
@@ -402,6 +436,8 @@ export function createApp({ createStore }) {
     applyAccountLimits(apiKey, body, 'anthropic', promptTokens);
 
     const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context(store);
+    const hostedKey = isHostedCustomer(apiKey);
+    const shown = shownModel(apiKey, body.model, hide);
 
     let result;
     try {
@@ -436,7 +472,8 @@ export function createApp({ createStore }) {
           reasoningEffort: (body.thinking && body.thinking.type === 'enabled') ? 'high' : null,
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
-          ownOnly: cfg.ownOnly
+          ownOnly: cfg.ownOnly,
+          ...planRouteOpts(apiKey, c, { promptTokens })
         }
       });
     } catch (err) {
@@ -451,32 +488,32 @@ export function createApp({ createStore }) {
         // tap reads the frames in passing for the usage row and, when this
         // install hides the upstream, rewrites the one model announcement.
         const relayed = anthropicUp.tapAnthropicStream(result.body, {
-          model: hide ? body.model : (substituted(result.via) ? result.meta.model_id : body.model),
+          model: shown || (substituted(result.via) ? result.meta.model_id : body.model),
           onUsage: (u) => {
             accountUsage(c, store, apiKey, { prompt_tokens: u.input_tokens, completion_tokens: u.output_tokens });
           },
-          onEnd: (u) => logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: 'anthropic', usage: u })
+          onEnd: (u) => { settlePaidStream(result, u); logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: 'anthropic', usage: u }); }
         });
         // A real `ping` event, injected only BETWEEN frames -- the tap above
         // emits whole frames, so the injection cannot land inside one.
-        return sseResponse(withKeepAlive(relayed, () => sseFrame('ping', { type: 'ping' })), servedHeaders(result, undefined, hide));
+        return sseResponse(withKeepAlive(relayed, () => sseFrame('ping', { type: 'ping' })), servedHeaders(result, undefined, hide, hostedKey));
       }
       const translated = translateToAnthropicStream(result.body, {
         // The model the stream announces must be the one that actually ran.
         // Saying "auto" in message_start while the response header names a real
         // model leaves the two disagreeing, and only the header is right.
-        requestedModel: hide ? body.model : (substituted(result.via) ? result.meta.model_id : body.model),
+        requestedModel: shown || (substituted(result.via) ? result.meta.model_id : body.model),
         onUsage: (u) => {
           // Fired at the end of the stream, after the response has already been
           // handed to the client -- so the counter update never delays a token.
           accountUsage(c, store, apiKey, { prompt_tokens: u.input_tokens, completion_tokens: u.output_tokens });
         },
-        onEnd: (u) => logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: 'anthropic', usage: u })
+        onEnd: (u) => { settlePaidStream(result, u); logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: 'anthropic', usage: u }) }
       });
-      return sseResponse(translated, servedHeaders(result, undefined, hide));
+      return sseResponse(translated, servedHeaders(result, undefined, hide, hostedKey));
     }
 
-    const answered = hide ? body.model : (substituted(result.via) ? result.meta.model_id : body.model);
+    const answered = shown || (substituted(result.via) ? result.meta.model_id : body.model);
     if (result.native === 'anthropic') {
       // A native answer is already in the caller's protocol; only the model
       // name is ours to set. Its usage object is Anthropic-shaped, so the
@@ -488,13 +525,13 @@ export function createApp({ createStore }) {
       accountUsage(c, store, apiKey, counted);
       logRequest(c, store, apiKey, body.model, result.meta, { stream: false, format: 'anthropic', usage: counted });
       if (!body.stream) await dedupStore(apiKey.id, raw, 200, native);
-      return c.json(native, 200, servedHeaders(result, counted, hide));
+      return c.json(native, 200, servedHeaders(result, counted, hide, hostedKey));
     }
     const converted = anthropic.toAnthropicResponse(result.json, answered);
     accountUsage(c, store, apiKey, result.json.usage);
     logRequest(c, store, apiKey, body.model, result.meta, { stream: false, format: 'anthropic', usage: result.json.usage });
     if (!body.stream) await dedupStore(apiKey.id, raw, 200, converted);
-    return c.json(converted, 200, servedHeaders(result, result.json.usage, hide));
+    return c.json(converted, 200, servedHeaders(result, result.json.usage, hide, hostedKey));
   });
 
   // Optional in the protocol, but serving it stops Claude Code from burning a
@@ -509,16 +546,19 @@ export function createApp({ createStore }) {
     const body = parseJsonOrThrow(await c.req.text());
     if (!body.model) throw new HttpError(400, 'model is required', 'invalid_request');
     if (body.input == null) throw new HttpError(400, 'input is required', 'invalid_request');
+    assertHostedModel(apiKey, body.model);
     const { index, providerKeys, hide } = await context(store);
+    const hostedKey = isHostedCustomer(apiKey);
+    const shown = shownModel(apiKey, body.model, hide);
 
     let resolved;
     try {
-      resolved = resolveRoute(index, body.model, { providerKeys });
+      resolved = resolveRoute(index, body.model, { providerKeys, kind: 'embedding', ...planRouteOpts(apiKey, c, { promptTokens: Math.max(1, Math.ceil(JSON.stringify(body.input || '').length / 4)) }) });
     } catch (err) {
       logFailure(c, store, apiKey, body.model, err, { stream: false, format: 'embeddings' });
       throw err;
     }
-    if (resolved.via === 'auto') throw new HttpError(400, 'embeddings need a named model: `auto` cannot pick an embedding space for you', 'invalid_request');
+    if (resolved.via === 'auto' && !isHostedCustomer(apiKey)) throw new HttpError(400, 'embeddings need a named model: `auto` cannot pick an embedding space for you', 'invalid_request');
 
     // Anthropic has no embeddings endpoint -- its adapter speaks /v1/messages
     // and nothing else -- so a service of that shape is dropped from the chain
@@ -538,12 +578,12 @@ export function createApp({ createStore }) {
       const providerId = cand.provider.provider_id;
       const keys = providerKeys.get(providerId) || [];
       if (!keys.length && !cand.provider.keyless) { attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: 'no provider key configured' }); continue; }
-      const picked = pickKey(providerId, keys, Date.now(), 'round_robin', cand.model);
+      const picked = pickKey(providerId, keys, clockNow(), 'round_robin', cand.model);
       if (picked.none) { attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: 'every key for this service is switched off' }); continue; }
       if (hop > 0 && picked.exhausted) { attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: 'no other key in the pool is ready' }); continue; }
       if (hop === 0 && !claimAttempt(providerId)) { attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: 'circuit half-open, another request is probing' }); continue; }
       const modelId = cand.model.model_id;
-      const started = Date.now();
+      const started = clockNow();
       noteRequest(providerId, modelId);
       let res;
       try {
@@ -554,7 +594,7 @@ export function createApp({ createStore }) {
         } finally { clearTimeout(timer); }
       } catch (err) {
         recordFailure(providerId, picked.index, 'transport', err.message, { modelId });
-        attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, reason: 'transport: ' + err.message, latency_ms: Date.now() - started });
+        attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, reason: 'transport: ' + err.message, latency_ms: clockNow() - started });
         continue;
       }
       const kind = classify(res.status);
@@ -565,7 +605,7 @@ export function createApp({ createStore }) {
       }
       if (kind !== VERDICT.OK) {
         recordFailure(providerId, picked.index, kind, 'HTTP ' + res.status, { modelId });
-        attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, status: res.status, reason: 'HTTP ' + res.status, latency_ms: Date.now() - started });
+        attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, status: res.status, reason: 'HTTP ' + res.status, latency_ms: clockNow() - started });
         if (nextKeyHop(kind, cand.provider, keys, hop)) queue.splice(qi + 1, 0, { cand, hop: hop + 1 });
         await discardBody(res);
         continue;
@@ -573,17 +613,17 @@ export function createApp({ createStore }) {
       let json;
       try { json = await res.json(); } catch (_) {
         recordFailure(providerId, picked.index, VERDICT.SERVER, 'malformed JSON', { modelId });
-        attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, status: 200, reason: 'upstream returned malformed JSON', latency_ms: Date.now() - started });
+        attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, status: 200, reason: 'upstream returned malformed JSON', latency_ms: clockNow() - started });
         continue;
       }
-      recordSuccess(providerId, picked.index, { modelId, latencyMs: Date.now() - started });
-      const result = { via: resolved.via, meta: { provider_id: providerId, model_id: modelId, key_index: picked.index, attempt: attempts.length + 1, latency_ms: Date.now() - started, status: 200 } };
+      recordSuccess(providerId, picked.index, { modelId, latencyMs: clockNow() - started });
+      const result = { via: resolved.via, meta: { provider_id: providerId, model_id: modelId, key_index: picked.index, attempt: attempts.length + 1, latency_ms: clockNow() - started, status: 200 } };
       if (json && json.usage) accountUsage(c, store, apiKey, { prompt_tokens: json.usage.prompt_tokens, completion_tokens: 0 });
       result.meta.model = cand.model;
       logRequest(c, store, apiKey, body.model, result.meta, { stream: false, format: 'embeddings', usage: json && json.usage ? { prompt_tokens: json.usage.prompt_tokens, completion_tokens: 0 } : null });
-      if (hide && json) json.model = body.model;
+      if (shown && json) json.model = shown;
       else if (substituted(result.via) && json) json.model = modelId;
-      return c.json(json, 200, servedHeaders(result, undefined, hide));
+      return c.json(json, 200, servedHeaders(result, undefined, hide, hostedKey));
     }
     const err = new AllCandidatesFailedError(attempts);
     logFailure(c, store, apiKey, body.model, err, { stream: false, format: 'embeddings' });
@@ -592,8 +632,9 @@ export function createApp({ createStore }) {
 
   app.post('/v1/messages/count_tokens', async (c) => {
     const store = c.get('store');
-    await authOrThrow(c, store, { quota: false });
+    const apiKey = await authOrThrow(c, store, { quota: false });
     const body = parseJsonOrThrow(await c.req.text());
+    assertHostedModel(apiKey, body.model);
     return c.json({ input_tokens: estimateTokens(body) });
   });
 
@@ -637,6 +678,7 @@ export function createApp({ createStore }) {
     const apiKey = await authOrThrow(c, store);
     const raw = await c.req.text();
     const body = parseJsonOrThrow(raw);
+    assertHostedModel(apiKey, body.model);
 
     const cached = await dedupLookup(apiKey.id, raw, body.stream);
     if (cached) return c.json(cached.body, cached.status, { 'x-tiermux-dedup': 'hit' });
@@ -645,6 +687,8 @@ export function createApp({ createStore }) {
     applyAccountLimits(apiKey, body, 'responses', promptTokens);
 
     const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context(store);
+    const hostedKey = isHostedCustomer(apiKey);
+    const shown = shownModel(apiKey, body.model, hide);
     // Which tools were declared freeform decides how a tool call is shaped on
     // the way back, so it is taken from the request rather than guessed from
     // the answer.
@@ -670,7 +714,8 @@ export function createApp({ createStore }) {
           reasoningEffort: String((body.reasoning && body.reasoning.effort) || '').toLowerCase() || null,
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
-          ownOnly: cfg.ownOnly
+          ownOnly: cfg.ownOnly,
+          ...planRouteOpts(apiKey, c, { promptTokens })
         }
       });
     } catch (err) {
@@ -681,7 +726,7 @@ export function createApp({ createStore }) {
     // As on the other surfaces: when the caller named a model, echo it back;
     // when the gateway chose one, say which, or the caller can never reproduce
     // the turn.
-    const answered = hide ? body.model : (substituted(result.via) ? result.meta.model_id : body.model);
+    const answered = shown || (substituted(result.via) ? result.meta.model_id : body.model);
 
     if (result.kind === 'stream') {
       return sseResponse(translateToResponsesStream(result.body, {
@@ -689,15 +734,15 @@ export function createApp({ createStore }) {
         model: answered,
         freeform,
         onUsage: (u) => accountUsage(c, store, apiKey, u),
-        onEnd: (u) => logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: 'responses', usage: u })
-      }), servedHeaders(result, undefined, hide));
+        onEnd: (u) => { settlePaidStream(result, u); logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: 'responses', usage: u }) }
+      }), servedHeaders(result, undefined, hide, hostedKey));
     }
 
     const converted = responses.toResponsesResponse(result.json, body, answered, freeform);
     accountUsage(c, store, apiKey, result.json.usage);
     logRequest(c, store, apiKey, body.model, result.meta, { stream: false, format: 'responses', usage: result.json.usage });
     if (!body.stream) await dedupStore(apiKey.id, raw, 200, converted);
-    return c.json(converted, 200, servedHeaders(result, result.json.usage, hide));
+    return c.json(converted, 200, servedHeaders(result, result.json.usage, hide, hostedKey));
   });
 
   /* ---------------- Gemini-compatible surface ---------------- */
@@ -722,6 +767,7 @@ export function createApp({ createStore }) {
       quota: action !== 'countTokens'
     });
     const body = parseJsonOrThrow(await c.req.text());
+    assertHostedModel(apiKey, requestedModel);
 
     if (action === 'countTokens') {
       return c.json({ totalTokens: estimatePromptTokens({ contents: body.contents, system: body.systemInstruction, tools: body.tools }) });
@@ -735,6 +781,8 @@ export function createApp({ createStore }) {
 
     const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context(store);
     const wantStream = action === 'streamGenerateContent' || body.stream === true;
+    const hostedKey = isHostedCustomer(apiKey);
+    const shown = shownModel(apiKey, requestedModel, hide);
     // The upstream flag is not in a Gemini body: whether this is a stream is
     // decided by the action, and the translator below copies `body.stream` onto
     // the OpenAI request it builds.
@@ -760,7 +808,8 @@ export function createApp({ createStore }) {
           reasoningEffort: (() => { const b = body.generationConfig && body.generationConfig.thinkingConfig && body.generationConfig.thinkingConfig.thinkingBudget; return b >= 4096 ? 'high' : b > 0 ? 'medium' : null; })(),
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
-          ownOnly: cfg.ownOnly
+          ownOnly: cfg.ownOnly,
+          ...planRouteOpts(apiKey, c, { promptTokens })
         }
       });
     } catch (err) {
@@ -768,20 +817,20 @@ export function createApp({ createStore }) {
       throw err;
     }
 
-    const answered = hide ? requestedModel : (substituted(result.via) ? result.meta.model_id : requestedModel);
+    const answered = shown || (substituted(result.via) ? result.meta.model_id : requestedModel);
 
     if (result.kind === 'stream') {
       return sseResponse(gemini.translateToGeminiStream(result.body, {
         model: answered,
         onUsage: (u) => accountUsage(c, store, apiKey, u),
-        onEnd: (u) => logRequest(c, store, apiKey, requestedModel, result.meta, { stream: true, format: 'gemini', usage: u })
-      }), servedHeaders(result, undefined, hide));
+        onEnd: (u) => { settlePaidStream(result, u); logRequest(c, store, apiKey, requestedModel, result.meta, { stream: true, format: 'gemini', usage: u }) }
+      }), servedHeaders(result, undefined, hide, hostedKey));
     }
 
     const converted = gemini.toGeminiResponse(result.json, answered);
     accountUsage(c, store, apiKey, result.json.usage);
     logRequest(c, store, apiKey, requestedModel, result.meta, { stream: false, format: 'gemini', usage: result.json.usage });
-    return c.json(converted, 200, servedHeaders(result, result.json.usage, hide));
+    return c.json(converted, 200, servedHeaders(result, result.json.usage, hide, hostedKey));
   });
 
   // The model list in Gemini's shape, so `client.models.list()` works.
@@ -795,13 +844,14 @@ export function createApp({ createStore }) {
     const providerKeys = await loadKeyPools(store);
     const servable = { ...index, all: index.all.filter((x) => isReachable(x, providerKeys)) };
     const hide = settings.hide_upstream === '1';
+    const hosted = settings.hosted_mode === '1';
 
     const models = [gemini.toGeminiModel({ model_id: 'prism', display_name: 'Prism — dynamic, gateway picks' }, 'Prism — dynamic, gateway picks')];
     // My models sit behind prism by band tag, as in /v1/models: not listed
     // one by one here either. Their names still resolve when asked for.
     // With the upstream hidden, the catalog ids are the providers' own
     // spellings -- the same rule /v1/models follows.
-    if (!hide) {
+    if (!hosted && !hide) {
       for (const cand of rankAuto(servable, { providerKeys }, 'balanced', { stable: true })) {
         models.push(gemini.toGeminiModel(cand.model, cand.model.display_name));
       }
@@ -833,17 +883,19 @@ export function createApp({ createStore }) {
     ]);
     const routable = cfg ? routableConfig(cfg, settings) : { providers: [], aliases: [] };
     const groups = publicModelGroups(routable.providers);
+    const hosted = settings.hosted_mode === '1';
     // Never cached: this page changes with one switch in the panel, and a
     // browser's copy would keep selling what the gateway stopped offering.
     c.header('cache-control', 'no-store');
     return c.html(site.modelsPage({
       site: siteInfo(settings, c.req.raw),
       user,
+      hosted,
       selling: accessSettings(settings).public_signup === '1',
-      aliases: cfg ? mergedAliases(cfg, settings).filter((a) => a.source === 'local') : [],
-      groups,
-      stats: { providers: routable.providers.length, free: groups.filter((g) => g.free).length },
-      ownOnly: settings.own_models_only === '1' || settings.hide_upstream === '1'
+      aliases: hosted ? [] : (cfg ? mergedAliases(cfg, settings).filter((a) => a.source === 'local') : []),
+      groups: hosted ? [] : groups,
+      stats: hosted ? { providers: 1, free: 1 } : { providers: routable.providers.length, free: groups.filter((g) => g.free).length },
+      ownOnly: hosted || settings.own_models_only === '1' || settings.hide_upstream === '1'
     }));
   });
   app.post('/embeddings', (c) => app.fetch(rewrite(c.req.raw, '/v1/embeddings'), c.env, execCtx(c)));
@@ -1097,17 +1149,18 @@ export function createApp({ createStore }) {
   app.get('/panel/login', async (c) => {
     const store = c.get('store');
     if (!(await isInstalled(store))) return c.redirect('/panel/install');
-    return c.html(loginPage(c.req.query('error') || ''));
+    return c.html(loginPage(c.req.query('error') || '', safeNext(c.req.query('next'))));
   });
 
   app.post('/panel/login', async (c) => {
     const store = c.get('store');
     const form = await c.req.parseBody();
+    const next = safeNext(form.next);
     try {
       c.header('set-cookie', await login(store, form.username, form.password, isSecureRequest(c.req)));
-      return c.redirect('/panel', 303);
+      return c.redirect(next || '/panel', 303);
     } catch (_) {
-      return c.redirect('/panel/login?error=1', 303);
+      return c.redirect('/panel/login?error=1' + (next ? '&next=' + encodeURIComponent(next) : ''), 303);
     }
   });
 
@@ -1119,7 +1172,14 @@ export function createApp({ createStore }) {
   app.get('/panel', async (c) => {
     const store = c.get('store');
     if (!(await isInstalled(store))) return c.redirect('/panel/install');
-    if (!(await currentAdmin(store, c.req.raw))) return c.redirect('/panel/login');
+    if (!(await currentAdmin(store, c.req.raw))) {
+      // Carry the tab (and any other query) across the sign-in, so a bookmarked
+      // /panel?tab=models lands there instead of dumping the operator on
+      // Overview.
+      const url = new URL(c.req.url);
+      const next = url.pathname + url.search;
+      return c.redirect('/panel/login' + (next && next !== '/panel' ? '?next=' + encodeURIComponent(next) : ''));
+    }
     return c.html(dashboardPage());
   });
 
@@ -1134,7 +1194,7 @@ export function createApp({ createStore }) {
 
   app.get('/panel/api/state', async (c) => {
     const store = c.get('store');
-    const dayAgo = new Date(Date.now() - 24 * 3600000).toISOString();
+    const dayAgo = new Date(clockNow() - 24 * 3600000).toISOString();
     const [settings, cfg, keys, providerKeys, stats, usage24h, usagePairs] = await Promise.all([
       repo.getSettings(store),
       loadConfig(store).catch(() => null),
@@ -1147,14 +1207,16 @@ export function createApp({ createStore }) {
 
     // The customer side, read the same way: one list, one usage roll-up and one
     // key count, not one query per row on every poll.
-    const [users, usersTotal, usageByUser, keyCounts] = await Promise.all([
+    const [users, usersTotal, usageByUser, keyCounts, creditRows] = await Promise.all([
       repo.listUsers(store).catch(() => []),
       repo.countUsers(store).catch(() => 0),
       repo.accountUsageByUser(store, 24).catch(() => []),
-      repo.keyCountsByUser(store).catch(() => [])
+      repo.keyCountsByUser(store).catch(() => []),
+      repo.listCredits(store).catch(() => [])
     ]);
     const usageByUserId = new Map(usageByUser.map((r) => [r.user_id, r]));
     const keysByUserId = new Map(keyCounts.map((r) => [r.user_id, r.n]));
+    const creditsByUserId = new Map(creditRows.map((r) => [r.user_id, r]));
     const access = accessSettings(settings);
 
     const configured = new Map(providerKeys.map((p) => [p.provider_id, p]));
@@ -1176,6 +1238,19 @@ export function createApp({ createStore }) {
       const h = healthById.get(p.provider_id);
       const dead = offModels.get(p.provider_id);
       const observed = new Map((h ? h.models : []).map((m) => [m.model_id, m]));
+      // Per-service quota spend against the declared per-key rpm/rpd. The
+      // counters live on the key rows (the same ones the pool skips a spent
+      // credential on); the limit is per key x the pool's size, and a keyless
+      // service carries one share.
+      const shares = Math.max(1, p.keyless ? 1 : (entry ? entry.keys.length : 0));
+      const healthKeys = (h && h.keys) || [];
+      const quota = (p.rpm || p.rpd) ? {
+        rpm: p.rpm || null, rpd: p.rpd || null, shares,
+        minute_used: healthKeys.reduce((n, k) => n + (Number(k.minute_count) || 0), 0),
+        day_used: healthKeys.reduce((n, k) => n + (Number(k.day_count) || 0), 0),
+        minute_limit: p.rpm ? p.rpm * shares : null,
+        day_limit: p.rpd ? p.rpd * shares : null
+      } : null;
       return {
         provider_id: p.provider_id,
         display_name: p.display_name || p.provider_id,
@@ -1194,11 +1269,12 @@ export function createApp({ createStore }) {
         cooldown_until: h ? h.cooldown_until : null,
         last_error: h ? h.last_error : null,
         model_count: p.models.length,
-        free_count: p.models.filter((m) => m.free).length,
+        free_count: p.models.filter((m) => isFreeModel(m)).length,
         // The service's declared per-key ceiling, in the catalog's shape. The
         // panel shows it so "why did this backend stop taking turns" has an
         // answer before a 429 reaches a caller.
         rpm: p.rpm || null, rpd: p.rpd || null,
+        quota,
         // Model list is what the Models page renders; kept lean deliberately.
         // `enabled` is the panel's own switch, not catalog truth — model_count
         // and free_count above still count what the catalog carries.
@@ -1220,6 +1296,9 @@ export function createApp({ createStore }) {
           // also what retires it (see the Models tab).
           owned: !!m.owned,
           free: !!m.free, tools: !!m.tools, vision: !!m.vision, reasoning: !!m.reasoning,
+          // Why a model is treated as free or paid, and where its band came
+          // from, so the Models page can show the evidence rather than a flag.
+          free_source: freeSourceOf(m), band_source: m.band_source || m.tier_source || null,
           context_window: m.context_window || 0,
           input_price: m.input_price || 0, output_price: m.output_price || 0,
           recommended: !!m.recommended,
@@ -1306,10 +1385,19 @@ export function createApp({ createStore }) {
         created_at: u.created_at,
         last_login_at: u.last_login_at,
         keys: keysByUserId.get(u.id) || 0,
-        usage: usageByUserId.get(u.id) || { requests: 0, tokens: 0 }
+        usage: usageByUserId.get(u.id) || { requests: 0, tokens: 0 },
+        credits: (() => {
+          const cr = creditsByUserId.get(u.id);
+          return { balance: cr ? cr.balance : 0, held: cr ? cr.held : 0, overdraft: cr ? cr.overdraft : 0, available: repo.availableCredits(cr) };
+        })()
       })),
       users_total: usersTotal,
       access: accessPayload(access),
+      // What band mapping currently produces, for the Models/Settings views.
+      bands: await bandRows(store, settings).then(tally).catch(() => null),
+      // The live capacity picture: free vs paid per pair, learned limits,
+      // resets, the Free reserve and today's paid spend.
+      capacity: await capacityReport(store, settings, cfg).catch(() => null),
       site: siteInfo(settings, c.req.raw),
       health: stateSnapshot(),
       metrics: summarize(stats),
@@ -1396,7 +1484,7 @@ export function createApp({ createStore }) {
       ? null : Math.min(2, Math.max(0, Number(body.temperature)));
     const reasoningEffort = ['low', 'medium', 'high'].includes(String(body.reasoning_effort || '')) ? String(body.reasoning_effort) : null;
     const ctx = await context(store);
-    const started = Date.now();
+    const started = clockNow();
     const runPlayground = (stream) => execute({
       index: ctx.index,
       providerKeys: ctx.providerKeys,
@@ -1517,7 +1605,7 @@ export function createApp({ createStore }) {
         model: meta.model_id || null,
         provider: meta.provider_id || null,
         tier: meta.tier || null,
-        ms: Date.now() - started,
+        ms: clockNow() - started,
         // 1 means the first provider answered, 2 that one had to fail first.
         attempt: meta.attempt || 1,
         usage: (result.json && result.json.usage) || null,
@@ -1610,9 +1698,15 @@ export function createApp({ createStore }) {
     // setting the quota engine has to defend itself against.
     for (const key of ['site_name', 'free_requests_per_day', 'free_tokens_per_day', 'burst_rpm',
       'max_input_tokens', 'max_output_tokens', 'keys_per_account', 'pro_price_minor',
-      'pro_currency', 'pro_days', 'pro_tokens', 'signups_per_hour']) {
+      'pro_currency', 'pro_days', 'pro_tokens', 'signups_per_hour',
+      'free_bands', 'pro_bands', 'free_pool_reserve_pct', 'paid_daily_usd_cap',
+      'band_rules', 'quality_map', 'credit_rates', 'pro_included_credits', 'free_trial_credits']) {
       if (body[key] === undefined) continue;
       await repo.setSetting(store, key, String(body[key]).trim());
+    }
+    for (const key of ['hosted_mode', 'public_model_aliases', 'free_first', 'hedge_to_paid']) {
+      if (body[key] === undefined) continue;
+      await repo.setSetting(store, key, (body[key] === '1' || body[key] === true) ? '1' : '0');
     }
     if (body.public_signup !== undefined) {
       await repo.setSetting(store, 'public_signup',
@@ -1625,6 +1719,209 @@ export function createApp({ createStore }) {
     }
     if (body.clear_paystack === true) await repo.setSetting(store, 'paystack_secret', '');
     return c.json({ ok: true });
+  });
+
+  // One deliberate step for a fresh hosted deployment: turn on the three
+  // switches that make this install present itself as a hosted service. Never
+  // automatic -- an existing install keeps its values until the operator asks.
+  app.post('/panel/api/hosted/setup', async (c) => {
+    const store = c.get('store');
+    await repo.setSetting(store, 'hosted_mode', '1');
+    await repo.setSetting(store, 'public_signup', '1');
+    await repo.setSetting(store, 'hide_upstream', '1');
+    bump('settings');
+    return c.json({ ok: true, hosted_mode: '1', public_signup: '1', hide_upstream: '1' });
+  });
+
+  // The effective catalog as band rows: every (provider, model) with the band
+  // routing will use and where it came from. Draft rules may be previewed
+  // without saving.
+  async function bandRows(store, settings, draftRules) {
+    const cfg = await requireConfig(store);
+    const s = draftRules === undefined ? settings : { ...settings, band_rules: JSON.stringify(draftRules) };
+    const effective = withCustomProviders(cfg, s);
+    const rules = parseBandRules(s.band_rules);
+    const quality = parseQualityMap(s.quality_map);
+    const rows = [];
+    for (const p of effective.providers) {
+      for (const m of p.models) {
+        const { band, source } = effectiveBand(m, p, rules, quality);
+        rows.push({ provider_id: p.provider_id, model_id: m.model_id, key: m.key, band, source, free: !!m.free });
+      }
+    }
+    return rows;
+  }
+
+  function tally(rows) {
+    const counts = {};
+    const sources = {};
+    const samples = {};
+    for (const r of rows) {
+      counts[r.band] = (counts[r.band] || 0) + 1;
+      sources[r.source] = (sources[r.source] || 0) + 1;
+      const s = samples[r.band] || (samples[r.band] = []);
+      if (s.length < 5) s.push(r.provider_id + '/' + r.model_id);
+    }
+    return { models: rows.length, providers: new Set(rows.map((r) => r.provider_id)).size, counts, sources, samples };
+  }
+
+  // What the operator can see of the whole pool at a glance: per pair, is it
+  // free or paid (and why), how much headroom, what was learned vs declared,
+  // when it resets, and what it served today. Every number is metadata -- the
+  // request log's counts and the in-memory state, never a prompt.
+  async function capacityReport(store, settings, cfg) {
+    const access = accessSettings(settings);
+    const nowMs = clockNow();
+    const day = new Date(nowMs).toISOString().slice(0, 10);
+    const dayStart = new Date(nowMs);
+    dayStart.setUTCHours(0, 0, 0, 0);
+    const [logs, pools, paid] = await Promise.all([
+      repo.capacitySince(store, dayStart.toISOString()).catch(() => []),
+      repo.listProviderKeys(store).catch(() => []),
+      repo.getPaidSpend(store, day).catch(() => null)
+    ]);
+    const byPair = new Map(logs.map((r) => [r.provider_id + '|' + r.model_id, r]));
+    const keyCount = new Map(pools.map((r) => [r.provider_id, (r.keys || []).length]));
+    const health = new Map(stateSnapshot().map((h) => [h.provider_id, h]));
+    const effective = withCustomProviders(cfg || { providers: [], aliases: [] }, settings);
+
+    const rows = [];
+    for (const p of effective.providers) {
+      const h = health.get(p.provider_id);
+      const kc = p.keyless ? 1 : Math.max(1, keyCount.get(p.provider_id) || 0);
+      for (const m of p.models || []) {
+        const pair = h && (h.models || []).find((x) => x.model_id === m.model_id);
+        const agg = aggregateLearnedQuota(p.provider_id, m.key || m.model_id, nowMs);
+        const log = byPair.get(p.provider_id + '|' + m.model_id) || {};
+        const parked = ((h && h.keys) || []).filter((k) => k.cooldown_until && Date.parse(k.cooldown_until) > nowMs).length;
+        rows.push({
+          provider_id: p.provider_id,
+          model_id: m.model_id,
+          key: m.key || null,
+          band: tierOf(m),
+          band_source: m.band_source || m.tier_source || null,
+          free: isFreeModel(m),
+          free_source: freeSourceOf(m),
+          keys: kc,
+          headroom: Math.round(quotaHeadroom(p.provider_id, m.model_id, m, kc, nowMs) * 100) / 100,
+          learned_limit_requests: agg ? agg.limReq : null,
+          learned_remaining_requests: agg ? agg.remReq : null,
+          declared_rpm: Number(m.rpm) || 0,
+          declared_rpd: Number(m.rpd) || 0,
+          reset_at: agg && agg.nextReset ? new Date(agg.nextReset).toISOString() : (pair && pair.cooldown_until) || null,
+          success_rate: pair ? pair.success_rate : null,
+          ttfb_ms: pair ? pair.latency_ms : null,
+          parked_keys: parked,
+          requests: log.requests || 0,
+          free_requests: log.free_requests || 0,
+          paid_requests: log.paid_requests || 0,
+          prompt_tokens: log.prompt_tokens || 0,
+          completion_tokens: log.completion_tokens || 0,
+          cost_usd: log.cost_usd || 0,
+          list_usd: log.list_usd || 0,
+          savings_usd: Math.max(0, Math.round(((log.list_usd || 0) - (log.cost_usd || 0)) * 1e6) / 1e6),
+          rate_limited: log.rate_limited || 0,
+          avg_latency_ms: log.avg_latency_ms != null ? Math.round(log.avg_latency_ms) : null
+        });
+      }
+    }
+
+    const freeRows = rows.filter((r) => r.free);
+    const estimate = (r) => (r.learned_limit_requests || (r.declared_rpd ? r.declared_rpd * r.keys : 200 * r.keys));
+    const capacity = freeRows.reduce((n, r) => n + estimate(r), 0);
+    const used = freeRows.reduce((n, r) => n + r.requests, 0);
+    const withheld = Math.round(capacity * access.free_pool_reserve_pct / 100);
+    const paidRow = paid || { reserved_usd: 0, spent_usd: 0 };
+    const cap = Number(access.paid_daily_usd_cap) || 0;
+
+    const alerts = [];
+    const emptyBands = ['frontier', 'strong', 'mid', 'small'].filter((b) => !freeRows.some((r) => r.band === b && r.headroom > 0));
+    if (emptyBands.length) alerts.push({ kind: 'zero_free_band', bands: emptyBands });
+    const unpriced = rows.filter((r) => !r.free && r.free_source === 'paid_unpriced');
+    if (unpriced.length) alerts.push({ kind: 'unpriced_paid', models: unpriced.length });
+    const parked = rows.reduce((n, r) => n + r.parked_keys, 0);
+    if (parked) alerts.push({ kind: 'parked_keys', keys: parked });
+    if (!cap) alerts.push({ kind: 'paid_disabled' });
+    else if (paidRow.reserved_usd + paidRow.spent_usd >= cap) alerts.push({ kind: 'paid_cap_reached' });
+    if (capacity && used >= capacity - withheld) alerts.push({ kind: 'free_reserve_exhausted' });
+    if (rows.some((r) => r.learned_limit_requests != null && r.declared_rpd && r.learned_limit_requests !== r.declared_rpd)) alerts.push({ kind: 'learned_mismatch' });
+
+    return {
+      rows,
+      free_pool: { capacity, used, withheld, reserve_pct: access.free_pool_reserve_pct },
+      paid: { day, cap: access.paid_daily_usd_cap, reserved_usd: paidRow.reserved_usd || 0, spent_usd: paidRow.spent_usd || 0 },
+      alerts
+    };
+  }
+
+  // Live preview of a draft rule list: exactly what would be matched, no save.
+  app.post('/panel/api/band-rules/preview', async (c) => {
+    const store = c.get('store');
+    const settings = await repo.getSettings(store);
+    const body = await c.req.json().catch(() => ({}));
+    const rules = parseBandRules(body.band_rules !== undefined ? body.band_rules : settings.band_rules);
+    const rows = await bandRows(store, settings, rules);
+    return c.json({ ok: true, ...tally(rows) });
+  });
+
+  // Band suggestions for the Models tab. The quality map wins over the name
+  // heuristic; nothing is applied here.
+  app.post('/panel/api/models/band-suggest', async (c) => {
+    const store = c.get('store');
+    const settings = await repo.getSettings(store);
+    const body = await c.req.json().catch(() => ({}));
+    const quality = parseQualityMap(settings.quality_map);
+    const q = String(body.q || '').toLowerCase();
+    const band = String(body.band || '');
+    const limit = Math.min(Math.max(Number(body.limit) || 100, 1), 1000);
+    const all = await bandRows(store, settings);
+    const rows = all
+      .filter((r) => (!q || (r.provider_id + ' ' + r.model_id + ' ' + (r.key || '')).toLowerCase().includes(q)))
+      .filter((r) => (!band || r.band === band))
+      .slice(0, limit)
+      .map((r) => ({ provider_id: r.provider_id, model_id: r.model_id, current: r.band, ...suggestBandFor(r.provider_id, { model_id: r.model_id, key: r.key }, quality) }));
+    return c.json({ ok: true, total: all.length, suggestions: rows });
+  });
+
+  // Bulk set-band writes a manual override for exactly the selected rows.
+  app.post('/panel/api/models/band-bulk', async (c) => {
+    const store = c.get('store');
+    const body = await c.req.json().catch(() => ({}));
+    const band = String(body.band || '').toLowerCase();
+    if (TIERS.indexOf(band) === -1 || band === 'unknown') return c.json({ error: 'band must be one of ' + TIERS.filter((t) => t !== 'unknown').join(', ') }, 400);
+    const pairs = Array.isArray(body.pairs) ? body.pairs : [];
+    if (!pairs.length) return c.json({ error: 'pairs is required' }, 400);
+
+    const settings = await repo.getSettings(store);
+    const cfg = await requireConfig(store);
+    const effective = withCustomProviders(cfg, settings);
+    const known = new Map();
+    for (const p of effective.providers) for (const m of p.models) known.set(p.provider_id + '\u0000' + m.model_id, { p, m });
+
+    const list = parseCustomModels(settings);
+    let changed = 0;
+    for (const pair of pairs) {
+      const pid = String(Array.isArray(pair) ? pair[0] : pair && pair.provider_id || '').trim();
+      const mid = String(Array.isArray(pair) ? pair[1] : pair && pair.model_id || '').trim();
+      const hit = known.get(pid + '\u0000' + mid);
+      if (!hit) continue;
+      const row = normalizeCustomModel({
+        provider_id: pid, model_id: mid, display_name: hit.m.display_name || mid, tier: band,
+        free: !!hit.m.free, tools: !!hit.m.tools, vision: !!hit.m.vision, reasoning: !!hit.m.reasoning,
+        context_window: hit.m.context_window || 0, input_price: hit.m.input_price || 0,
+        output_price: hit.m.output_price || 0, rpm: hit.m.rpm || 0, rpd: hit.m.rpd || 0
+      });
+      if (!row) continue;
+      const at = list.findIndex((m) => m.provider_id === pid && m.model_id === mid);
+      if (at === -1) { if (list.length >= MAX_CUSTOM_MODELS) break; list.push(row); }
+      else list[at] = row;
+      changed++;
+    }
+    if (changed) {
+      await repo.setSetting(store, 'custom_models', JSON.stringify(list));
+      bump('models');
+    }
+    return c.json({ ok: true, changed });
   });
 
   // This install's own aliases. Add replaces an existing alias of the same
@@ -2065,7 +2362,7 @@ export function createApp({ createStore }) {
       const days = Math.min(3650, Math.max(1, Number(body.days) || access.pro_days));
       const expires = await billing.extendPlan(store, id, days);
       await repo.insertOrder(store, {
-        id: 'ord_grant_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+        id: 'ord_grant_' + clockNow() + '_' + Math.random().toString(36).slice(2, 8),
         user_id: id, plan: 'pro', days, amount_minor: 0, currency: access.pro_currency,
         provider: 'admin', reference: '', status: 'paid'
       });
@@ -2075,6 +2372,26 @@ export function createApp({ createStore }) {
     await repo.updateUserPlan(store, id, 'free', null);
     bump('users');
     return c.json({ ok: true, plan: 'free' });
+  });
+
+  // Wallet credits by hand: what lets an operator comp a customer, or honour a
+  // transfer, before any payment provider is wired. Idempotent when the caller
+  // submits a key, so a retried click cannot grant twice.
+  app.post('/panel/api/users/:id/credits', async (c) => {
+    const store = c.get('store');
+    const id = c.req.param('id');
+    const body = await c.req.json().catch(() => ({}));
+    if (!(await repo.getUserById(store, id))) return c.json({ error: 'no such user' }, 404);
+    const amount = Math.round(Number(body.amount));
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) return c.json({ error: 'amount must be a positive whole number of credits' }, 400);
+    const key = String(body.idempotency_key || '').trim().slice(0, 120) || null;
+    const out = await repo.grantCredits(store, {
+      userId: id, amount, kind: 'grant', ref: 'admin',
+      idempotencyKey: key, meta: JSON.stringify({ note: String(body.note || '').slice(0, 200) })
+    });
+    if (!out.ok) return c.json({ error: 'that grant was already applied', ...out }, 409);
+    bump('users');
+    return c.json({ ok: true, ...out });
   });
 
   app.post('/panel/api/users/:id/status', async (c) => {
@@ -2138,7 +2455,7 @@ export function createApp({ createStore }) {
         };
         const client = { send };
         subscribe(client);
-        send('hello', { version: VERSION, at: Date.now() });
+        send('hello', { version: VERSION, at: clockNow() });
         // Same reason the inference path synthesises pings: a silent stream gets
         // reaped by intermediaries long before anything interesting happens.
         const timer = setInterval(() => {
@@ -2229,7 +2546,23 @@ export function createApp({ createStore }) {
         disabled_models: settings.disabled_models || '[]',
         routes: settings.routes || '[]',
         custom_providers: settings.custom_providers || '[]',
-        custom_models: settings.custom_models || '[]'
+        custom_models: settings.custom_models || '[]',
+        // Hosted/plan/band/wallet configuration. Customer balances and the
+        // credit ledger are deliberately absent: a config backup is the
+        // operator's, not a copy of every customer's wallet.
+        hosted_mode: settings.hosted_mode || '0',
+        public_model_aliases: settings.public_model_aliases || '0',
+        free_bands: settings.free_bands || '',
+        pro_bands: settings.pro_bands || '',
+        free_first: settings.free_first || '',
+        free_pool_reserve_pct: settings.free_pool_reserve_pct || '',
+        paid_daily_usd_cap: settings.paid_daily_usd_cap || '',
+        hedge_to_paid: settings.hedge_to_paid || '',
+        band_rules: settings.band_rules || '[]',
+        quality_map: settings.quality_map || '{}',
+        credit_rates: settings.credit_rates || '{}',
+        pro_included_credits: settings.pro_included_credits || '',
+        free_trial_credits: settings.free_trial_credits || ''
       },
       provider_keys: providerKeys.map((p) => ({ provider_id: p.provider_id, keys: p.keys, meta: p.meta })),
       api_keys: apiKeys
@@ -2246,6 +2579,15 @@ export function createApp({ createStore }) {
     for (const k of ['fallback_alias', 'prism_own_only', 'disabled_providers', 'disabled_models', 'routes', 'custom_providers', 'custom_models']) {
       if (typeof st[k] !== 'string') continue;
       if (k !== 'fallback_alias' && k !== 'prism_own_only') { try { if (!Array.isArray(JSON.parse(st[k]))) continue; } catch (_) { continue; } }
+      await repo.setSetting(store, k, st[k]);
+      settingsN++;
+    }
+    // Newer settings are plain strings: each reader validates them on the way
+    // out, so a malformed value falls back to a conservative default.
+    for (const k of ['hosted_mode', 'public_model_aliases', 'free_bands', 'pro_bands', 'free_first',
+      'free_pool_reserve_pct', 'paid_daily_usd_cap', 'hedge_to_paid', 'band_rules', 'quality_map',
+      'credit_rates', 'pro_included_credits', 'free_trial_credits']) {
+      if (typeof st[k] !== 'string') continue;
       await repo.setSetting(store, k, st[k]);
       settingsN++;
     }
@@ -2299,20 +2641,23 @@ export function createApp({ createStore }) {
   app.get('/panel/api/logs', async (c) => {
     const store = c.get('store');
     const q = c.req.query();
-    return c.json({
-      entries: await repo.searchRequestLog(store, {
+    const [entries, requestedNames] = await Promise.all([
+      repo.searchRequestLog(store, {
         limit: Number(q.limit) || 100,
         status: q.status === 'ok' || q.status === 'failed' ? q.status : '',
         format: ['openai', 'anthropic', 'responses', 'embeddings', 'gemini'].includes(q.format) ? q.format : '',
         stream: q.stream === '1',
+        requested: (q.requested || '').slice(0, 200),
         q: (q.q || '').slice(0, 64)
-      })
-    });
+      }),
+      repo.requestedNames(store)
+    ]);
+    return c.json({ entries, requested_names: requestedNames });
   });
 
   app.get('/panel/api/reports', async (c) => {
     const store = c.get('store');
-    const since = new Date(Date.now() - 24 * 3600000).toISOString();
+    const since = new Date(clockNow() - 24 * 3600000).toISOString();
     const [settings, reliability, usage, usagePairs] = await Promise.all([
       repo.getSettings(store),
       repo.reliabilitySince(store, since),
@@ -2324,7 +2669,8 @@ export function createApp({ createStore }) {
     const byName = new Map(reliability.requested_models.map((row) => [row.model, row]));
     const empty = {
       requests: 0, successes: 0, success_rate: null, ttft_median_ms: null,
-      ttft_samples: 0, prompt_tokens: 0, completion_tokens: 0, cost_usd: 0, list_usd: 0
+      ttft_samples: 0, prompt_tokens: 0, completion_tokens: 0, tokens: 0,
+      cost_usd: 0, list_usd: 0, pairs: []
     };
     return c.json({
       generated_at: new Date().toISOString(),
@@ -2352,6 +2698,8 @@ export function createApp({ createStore }) {
     // upstreams this install buys from.
     let hide = false;
     try { hide = (await repo.getSettings(c.get('store'))).hide_upstream === '1'; } catch (_) {}
+    let hostedCustomer = false;
+    try { hostedCustomer = c.get('hostedCustomer') === true; } catch (_) {}
     const anthropicSurface = c.req.path.startsWith('/v1/messages');
     const geminiSurface = c.req.path.startsWith('/v1beta/models');
 
@@ -2360,8 +2708,18 @@ export function createApp({ createStore }) {
     if (err && err.retryAfter) c.header('retry-after', String(err.retryAfter));
 
     // An upstream 4xx is relayed byte-for-byte, headers included. Wrapping it
-    // would break Claude Code's capability-rejection retry.
+    // would break Claude Code's capability-rejection retry. A hosted customer
+    // never gets that body: it can name the provider or the model behind the
+    // brand, so the status and a public code survive and nothing else does.
     if (err instanceof UpstreamError) {
+      if (hostedCustomer) {
+        const status = err.status;
+        const message = 'the service could not fulfil this request';
+        if (anthropicSurface) return c.json(anthropic.anthropicError(status, anthropic.ERROR_TYPE[status] || 'api_error', message), status);
+        if (logFormat(c.req.path) === 'responses') return c.json(responses.responsesError(status, message, 'upstream_error'), status);
+        if (geminiSurface) return c.json(gemini.geminiError(status, message), status);
+        return c.json({ error: { message, type: 'upstream_error', code: 'upstream_error' } }, status);
+      }
       return new Response(err.body, {
         status: err.status,
         headers: { 'content-type': err.contentType }
@@ -2375,11 +2733,16 @@ export function createApp({ createStore }) {
     // The verdict is therefore kept -- what is dropped is the name of the
     // service that gave it, which is the only part that is not theirs.
     const verdict = err instanceof AllCandidatesFailedError ? failureVerdict(err.attempts) : null;
-    const message = status >= 500 && !(err instanceof AllCandidatesFailedError)
-      ? 'internal gateway error'
-      : (hide && err instanceof AllCandidatesFailedError
-        ? (verdict || 'no service could serve this request right now — try again')
-        : err.message);
+    let message;
+    if (status >= 500 && !(err instanceof AllCandidatesFailedError)) {
+      message = 'internal gateway error';
+    } else if ((hostedCustomer || hide) && err instanceof AllCandidatesFailedError) {
+      message = verdict || 'no service could serve this request right now — try again';
+    } else if (hostedCustomer && err instanceof NoRouteError) {
+      message = err.code === 'model_not_found' ? 'model not found' : 'no service could serve this request right now';
+    } else {
+      message = err.message;
+    }
     if (err instanceof AllCandidatesFailedError) {
       console.error('[gateway] all candidates failed:', JSON.stringify(err.attempts));
     } else if (status >= 500) {
@@ -2471,7 +2834,7 @@ function unsubscribe(client) { subscribers.delete(client); }
 
 export function bump(what) {
   for (const client of subscribers) {
-    try { client.send('changed', { what, at: Date.now() }); }
+    try { client.send('changed', { what, at: clockNow() }); }
     catch (_) { subscribers.delete(client); }
   }
 }
@@ -2534,6 +2897,18 @@ async function authOrThrow(c, store, opts = {}) {
   if (user.status !== 'active') throw new HttpError(403, 'this account is suspended', 'account_blocked');
 
   const access = accessSettings(await repo.getSettings(store));
+  const plan = planOf(user);
+  // A hosted customer: a key owned by an account on an install that presents
+  // itself as a hosted service. Its surface is the single public model, its
+  // bands are its plan's, and its responses are sanitised. An operator key (no
+  // owner) never takes any of this.
+  key.hosted = access.hosted_mode === '1';
+  key.plan = plan;
+  key.allowedBands = allowedBandsFor(plan, access);
+  key.strictBands = key.hosted;
+  c.set('hostedCustomer', key.hosted);
+  c.set('allowedBands', key.allowedBands);
+  c.set('strictBands', key.strictBands);
   if (opts.quota !== false) {
     // Throws the 429 that names which budget ran out, before a single upstream
     // request is made.
@@ -2543,7 +2918,7 @@ async function authOrThrow(c, store, opts = {}) {
     defer(c, accounts.noteRequestReceived(store, user.id).catch(() => {}));
   }
   key.user_id = user.id;
-  key.account = { user, plan: planOf(user), access };
+  key.account = { user, plan, access };
   return key;
 }
 
@@ -2953,7 +3328,80 @@ function substituted(via) {
 // the name, which hop answered and how many were tried all stay in this
 // install -- in the request log, in the panel, in the health table -- and go no
 // further than that.
-function servedHeaders(result, usage, hide = false) {
+// A key on a hosted install, owned by an account. The operator's own keys (no
+// owner) keep the full operator surface even in hosted mode.
+function isHostedCustomer(apiKey) {
+  return !!(apiKey && apiKey.hosted && apiKey.user_id);
+}
+
+// The only names a hosted customer may ask for: `prism`, plus -- when the
+// operator publishes them -- its colon profiles. Everything else, including a
+// real catalog id or a My-model name, is refused identically.
+const HOSTED_PROFILE_RE = /^prism:[a-z]+$/;
+function hostedModelAllowed(name, access) {
+  const s = String(name || '').trim().toLowerCase();
+  if (s === 'prism') return true;
+  if (!access || access.public_model_aliases !== '1') return false;
+  return HOSTED_PROFILE_RE.test(s) && autoProfile(s) !== null;
+}
+
+// One constant 404 for every refused name: the answer must not say whether the
+// model exists here. Thrown before routing, so nothing upstream is called.
+function assertHostedModel(apiKey, name) {
+  if (!isHostedCustomer(apiKey)) return;
+  if (hostedModelAllowed(name, apiKey.account && apiKey.account.access)) return;
+  throw new HttpError(404, 'model not found', 'model_not_found');
+}
+
+// The name a response may carry. null means "keep the existing rule" (the
+// caller named a model, or a substituted route reports what ran). A hosted
+// customer always sees `prism`, whatever spelling it asked for.
+function shownModel(apiKey, requested, hide) {
+  if (isHostedCustomer(apiKey)) return 'prism';
+  return hide ? requested : null;
+}
+
+// The plan's routing context, spread into routeOpts. Operator keys get an
+// exempt paid authorizer; hosted customers are metered.
+const EXEMPT_PAID = { exempt: true, async reserve() { return { ok: true, exempt: true }; }, async settle() {} };
+const DENY_CUSTOMER_PAID = { async reserve() { return { ok: false, reason: 'wallet' }; }, async settle() {} };
+
+function planRouteOpts(apiKey, c, opts = {}) {
+  const out = {};
+  const a = apiKey && apiKey.account ? apiKey.account.access : null;
+  if (apiKey && apiKey.strictBands) {
+    out.allowedBands = apiKey.allowedBands;
+    out.strictBands = true;
+  }
+  if (a) {
+    // Default '1' only where the setting was never saved and this is a hosted
+    // install; an existing self-hosted install keeps its historical order.
+    out.freeFirst = a.free_first_set ? a.free_first === '1' : a.hosted_mode === '1';
+    out.hedgeToPaid = a.hedge_to_paid === '1';
+    out.plan = apiKey.account.plan;
+    // Free-plan traffic is limited to the unreserved share of the pool; Pro
+    // gets all of it. Only on a hosted install, so a legacy one is unchanged.
+    if (apiKey.account.plan === 'free' && a.hosted_mode === '1') out.freeReservePct = a.free_pool_reserve_pct;
+  }
+  const injected = c && typeof c.get === 'function' ? c.get('paidAuthorizer') : undefined;
+  if (injected) out.paidAuthorizer = injected;
+  else if (apiKey && apiKey.user_id && a) {
+    // A real wallet: one atomic cap hold plus one credit hold per paid attempt.
+    out.paidAuthorizer = createWalletAuthorizer({
+      store: c.get('store'),
+      userId: apiKey.user_id,
+      access: a,
+      promptTokens: Math.max(0, Number(opts.promptTokens) || 0),
+      maxOutputTokens: Math.max(0, Number(opts.maxOutput) || a.max_output_tokens || 0),
+      requestId: 'req_' + clockNow().toString(36) + '_' + Math.random().toString(36).slice(2, 10)
+    });
+  } else {
+    out.paidAuthorizer = EXEMPT_PAID;
+  }
+  return out;
+}
+
+function servedHeaders(result, usage, hide = false, hosted = false) {
   const priced = usage ? priceUsage(usage, result.meta.model) : null;
   const numbers = priced ? {
     'x-tiermux-prompt-tokens': String(priced.prompt_tokens),
@@ -2963,6 +3411,12 @@ function servedHeaders(result, usage, hide = false) {
     // non-zero list figure; the difference is the saving.
     'x-tiermux-cost-usd': String(priced.cost_usd),
     'x-tiermux-list-cost-usd': String(priced.list_usd)
+  } : {};
+  // A hosted customer sees its own token counts and nothing else: no provider,
+  // no model behind the name, no band, no hop count, no upstream cost.
+  if (hosted) return priced ? {
+    'x-tiermux-prompt-tokens': String(priced.prompt_tokens),
+    'x-tiermux-completion-tokens': String(priced.completion_tokens)
   } : {};
   if (hide) return numbers;
   return {
@@ -3025,6 +3479,14 @@ function accountUsage(c, store, apiKey, usage) {
   defer(c, repo.maybePruneAccountUsage(store));
 }
 
+// A streamed paid answer settles when its usage arrives at the end. The
+// executor attached the hold and its authorizer to the result for exactly this.
+function settlePaidStream(result, usage) {
+  const meta = result && result.meta;
+  if (!meta || !meta.paid || !meta.paidAuthorizer) return;
+  void Promise.resolve(meta.paidAuthorizer.settle(meta.paid, usage, false)).catch(() => {});
+}
+
 // The plan's ceilings on the request body itself, if this key belongs to an
 // account. Operator keys are unlimited, exactly as before.
 function applyAccountLimits(apiKey, body, surface, promptTokens) {
@@ -3037,15 +3499,25 @@ function applyAccountLimits(apiKey, body, surface, promptTokens) {
 // does, so there is no timer to keep alive on Workers.
 export const STATE_FLUSH_MS = 30 * 1000;
 let lastFlush = 0;
+// Test seam: the flush throttle and the live-update subscribers are process
+// state, and a test that asserts on flushes must start with both cleared.
+export function resetAppCaches() { lastFlush = 0; subscribers.clear(); }
 function flushState(c, store) {
   // A key this request just gave up on is written immediately rather than
   // riding the throttle: it happens once per credential, and every request
   // served before it lands spends one of a named model's three attempts on a
   // call that cannot succeed.
   const switched = drainPendingDisables();
-  if (!switched.length && (!stateDirty() || Date.now() - lastFlush < STATE_FLUSH_MS)) return;
-  lastFlush = Date.now();
+  if (!switched.length && (!stateDirty() || clockNow() - lastFlush < STATE_FLUSH_MS)) return;
+  lastFlush = clockNow();
   defer(c, persistSwitchedOffKeys(store, switched).then(() => repo.saveRoutingState(store, serializeState())));
+  // Learned quota rides the same deferred flush. It is memory until here:
+  // not one synchronous write on the request that observed it.
+  const learned = pendingLearnedQuota();
+  if (learned.length) {
+    clearPendingLearnedQuota();
+    defer(c, repo.upsertQuotaLearned(store, learned).catch(() => {}));
+  }
 }
 
 // Moves verdicts that outlive a cooldown out of memory and into the provider's
@@ -3079,7 +3551,7 @@ export const CATALOG_AUTO_INTERVALS_H = ['6', '12', '24'];
 
 // Pure so the cadence can be tested without a network or a store. A missing
 // setting means the recommended default (6h); 'off' and blank mean never.
-export function isCatalogSyncDue(settings, nowMs = Date.now()) {
+export function isCatalogSyncDue(settings, nowMs = clockNow()) {
   const stored = settings && settings.catalog_auto_sync_hours;
   // Only an absent setting means "recommended default". An explicitly saved
   // blank means off -- || would silently turn it back on.
@@ -3158,7 +3630,7 @@ export async function syncCatalog(store, rawUrl) {
 
 // Called by the Workers cron and the Node interval. Stamps the attempt even on
 // failure so a broken URL is retried at the next cadence, not on every tick.
-export async function runScheduledCatalogSync(store, nowMs = Date.now()) {
+export async function runScheduledCatalogSync(store, nowMs = clockNow()) {
   await migrate(store);
   const settings = await repo.getSettings(store);
   if (!isCatalogSyncDue(settings, nowMs)) return { skipped: 'not_due' };
@@ -3213,7 +3685,7 @@ async function refreshDueTokens(store) {
       const meta = row.meta[i] || {};
       if (meta.off) continue;
       const expires = meta.expires_at ? Date.parse(meta.expires_at) : 0;
-      if (expires && expires - Date.now() > 10 * 60 * 1000) continue;
+      if (expires && expires - clockNow() > 10 * 60 * 1000) continue;
       try {
         await ensureAccountAccess({ providerId: p.provider_id, keyIndex: i, token: row.keys[i], refresh: (t) => up.refreshAccount(t) });
         refreshed++;
@@ -3226,8 +3698,13 @@ async function refreshDueTokens(store) {
 // The same flush, synchronously and unconditionally: for a Node process
 // shutting down, and for tests.
 export async function flushRoutingState(store) {
-  lastFlush = Date.now();
+  lastFlush = clockNow();
   await persistSwitchedOffKeys(store, drainPendingDisables());
+  const learned = pendingLearnedQuota();
+  if (learned.length) {
+    clearPendingLearnedQuota();
+    await repo.upsertQuotaLearned(store, learned).catch(() => {});
+  }
   await repo.saveRoutingState(store, serializeState());
 }
 
@@ -3240,6 +3717,9 @@ async function warmState(store) {
   warmed.add(store);
   try {
     hydrateState(await repo.loadRoutingState(store));
+    // Learned limits are the other half of a warm start: a cold isolate that
+    // forgets them spends a 429 re-learning a quota the database already knew.
+    hydrateQuotaLearned(await repo.loadQuotaLearned(store));
   } catch (_) {
     // A missing or unreadable row is the cold-start case, not an error.
   }
@@ -3275,7 +3755,7 @@ function logRequest(c, store, apiKey, requestedModel, meta, extra) {
   let tokPerSec = null;
   if (completion > 0) {
     const startedMs = Date.parse(meta.started_at || '');
-    const elapsed = Number.isFinite(startedMs) ? Math.max(0, Date.now() - startedMs) : 0;
+    const elapsed = Number.isFinite(startedMs) ? Math.max(0, clockNow() - startedMs) : 0;
     const span = extra.stream ? Math.max(0, elapsed - (meta.latency_ms || 0)) : (meta.latency_ms || elapsed || 0);
     if (span > 0) {
       genMs = span;
@@ -3348,6 +3828,14 @@ function logFailure(c, store, apiKey, requestedModel, err, extra) {
 // Bookkeeping must never sit between the model and the client. On Workers that
 // means waitUntil; on Node the promise simply runs on its own.
 function defer(c, promise) {
+  // A test-injected collector wins: it is how deferred bookkeeping is awaited
+  // instead of raced. See createApp.
+  let injected;
+  try { injected = c && typeof c.get === 'function' ? c.get('deferTo') : undefined; } catch (_) {}
+  if (typeof injected === 'function') {
+    injected(Promise.resolve(promise).catch(() => {}));
+    return;
+  }
   // c.executionCtx *throws* when there is no execution context rather than
   // returning undefined, which is exactly the case on the Node target -- so the
   // access itself has to be inside the try, not just the waitUntil call.
@@ -3364,7 +3852,7 @@ function defer(c, promise) {
 // latency percentiles and a success rate. Percentiles rather than an average
 // because one 30-second cold start drags a mean far enough to hide the median.
 function summarize(rows) {
-  const now = Date.now();
+  const now = clockNow();
   const HOUR = 3600000;
   const buckets = new Array(24).fill(0);
   const failures = new Array(24).fill(0);
@@ -3415,7 +3903,7 @@ function keyChips(entry, health) {
   if (!entry) return [];
   const seen = new Map(((health && health.keys) || []).map((k) => [k.key_index, k]));
   const meta = entry.meta || [];
-  const nowMs = Date.now();
+  const nowMs = clockNow();
   return entry.keys.map((value, i) => {
     const m = meta[i] || {};
     const k = seen.get(i);
@@ -3563,6 +4051,14 @@ function estimateTokens(body) {
 }
 
 /* ================= public site helpers ================= */
+
+// Where to go after sign-in: only a path inside this panel. An absolute URL
+// would turn the login form into an open redirect.
+function safeNext(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s.startsWith('/panel') || s.startsWith('//') || s.includes('://')) return '';
+  return s.slice(0, 500);
+}
 
 // The address a visitor actually used. Behind a reverse proxy `request.url` can
 // carry the internal host and scheme, which would print the wrong base URL on

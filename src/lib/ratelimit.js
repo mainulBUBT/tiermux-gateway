@@ -9,6 +9,7 @@
 // next). The estimate used here weights the previous window by how much of it
 // still overlaps the sliding one -- the standard approximation, accurate to
 // within a few percent and needing two counters per scope instead of a log.
+import { clockNow } from "./clock.js";
 const buckets = new Map(); // key id -> { minute: window, day: window }
 
 const MINUTE = 60000;
@@ -46,7 +47,7 @@ function retryAfter(w, limit, nowMs, size) {
   return Math.max(1, Math.ceil((at - nowMs) / 1000));
 }
 
-export function checkRateLimit(keyId, rpm, rpd, nowMs = Date.now()) {
+export function checkRateLimit(keyId, rpm, rpd, nowMs = clockNow()) {
   if (!rpm && !rpd) return { allowed: true };
   let b = buckets.get(keyId);
   if (!b) {

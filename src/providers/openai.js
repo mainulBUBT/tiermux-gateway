@@ -209,3 +209,72 @@ export function unsupportedParam(errorText, sentBody) {
   }
   return null;
 }
+
+/* ---------- what the client finally sees ---------- */
+
+// Upstreams answer in a superset of OpenAI's shape: their own provider name,
+// their cost breakdown, a second copy of the reasoning, a native finish reason.
+// A client is not a diagnostic console -- it parses `choices` and `usage` and
+// chokes on, or worse renders, the rest. This keeps exactly the standard fields
+// and moves reasoning to the de-facto `reasoning_content` spelling that agent
+// clients read.
+function normalizeMessage(msg) {
+  const out = { ...msg };
+  if (out.reasoning !== undefined && out.reasoning_content === undefined) out.reasoning_content = out.reasoning;
+  delete out.reasoning;
+  delete out.reasoning_details;
+  return out;
+}
+
+function normalizeUsage(usage, { includeCost = true } = {}) {
+  if (!usage || typeof usage !== 'object') return usage;
+  const prompt = Number(usage.prompt_tokens) || 0;
+  const completion = Number(usage.completion_tokens) || 0;
+  const out = {
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens: Number.isFinite(Number(usage.total_tokens)) ? Number(usage.total_tokens) : prompt + completion
+  };
+  // OpenRouter-shaped clients expect the estimated cost in the usage object.
+  // It is the upstream's figure, so a hosted customer never receives it --
+  // that is the operator's cost, not theirs.
+  const cost = Number(usage.cost);
+  if (includeCost && Number.isFinite(cost)) out.cost = cost;
+  return out;
+}
+
+// One streamed chunk in the same cleaned shape.
+export function normalizeChatChunk(chunk, opts = {}) {
+  if (!chunk || typeof chunk !== 'object') return chunk;
+  const out = { ...chunk };
+  delete out.provider;
+  if (out.usage) out.usage = normalizeUsage(out.usage, opts);
+  if (Array.isArray(out.choices)) {
+    out.choices = out.choices.map((ch) => {
+      const choice = { ...ch };
+      delete choice.native_finish_reason;
+      if (choice.delta) choice.delta = normalizeMessage(choice.delta);
+      if (choice.message) choice.message = normalizeMessage(choice.message);
+      return choice;
+    });
+  }
+  return out;
+}
+
+export function normalizeChatCompletion(json, opts = {}) {
+  if (!json || typeof json !== 'object') return json;
+  const out = {
+    id: json.id,
+    object: json.object || 'chat.completion',
+    created: json.created,
+    model: json.model,
+    choices: (Array.isArray(json.choices) ? json.choices : []).map((ch) => {
+      const choice = { index: ch.index, finish_reason: ch.finish_reason, message: normalizeMessage(ch.message || {}) };
+      if (ch.logprobs !== undefined) choice.logprobs = ch.logprobs;
+      return choice;
+    })
+  };
+  if (json.system_fingerprint) out.system_fingerprint = json.system_fingerprint;
+  if (json.usage) out.usage = normalizeUsage(json.usage, opts);
+  return out;
+}

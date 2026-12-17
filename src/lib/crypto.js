@@ -5,6 +5,7 @@
 // for `node:crypto` or a native-binding library such as bcrypt -- that would
 // break the Workers target and split the codebase in two.
 
+import { clockNow } from "./clock.js";
 const enc = new TextEncoder();
 
 // 12k, not the OWASP 2023 floor of 600k, and that is a measured trade, not an
@@ -85,7 +86,7 @@ export async function verifySession(token, saltHex) {
   } catch (_) {
     return null;
   }
-  if (!payload || typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
+  if (!payload || typeof payload.exp !== 'number' || payload.exp < clockNow()) return null;
   return payload;
 }
 

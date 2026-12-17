@@ -287,6 +287,10 @@ a:hover { color:var(--accent-hover); text-decoration:underline; }
 .svc-url { margin-top:1px; font-family:var(--mono); font-size:11.5px; color:var(--text-faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .svc-meta { display:flex; align-items:center; gap:11px; flex:0 0 auto; }
 .svc-count { font-family:var(--mono); font-size:11.5px; color:var(--text-muted); }
+.quota-badge { display:inline-flex; align-items:center; padding:3px 8px; border:1px solid var(--border); border-radius:999px;
+  background:var(--surface-2); color:var(--text-muted); font:11px var(--mono); white-space:nowrap; }
+.quota-badge.warn { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 35%, transparent); background:var(--warn-soft); }
+.quota-badge.bad { color:var(--danger-text); border-color:color-mix(in srgb, var(--danger) 35%, transparent); background:var(--danger-soft); }
 .svc-state { display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--text-muted); white-space:nowrap; }
 .svc-state.warn { color:var(--warn); }
 .svc-state.bad { color:var(--danger-text); }
@@ -360,6 +364,7 @@ label.field { display:flex; flex-direction:column; gap:5px; font-size:12.5px; fo
 .search input { border:none; background:transparent; padding:9px 0; font-family:var(--mono); font-size:13px; }
 .search input:focus { outline:none; box-shadow:none; }
 .filter { padding:8px 13px; border-radius:8px; border:1px solid var(--border-strong); background:var(--surface); color:var(--text-muted); font:inherit; font-size:12.5px; cursor:pointer; white-space:nowrap; }
+select.filter { padding:7px 10px; font-family:inherit; }
 .filter:hover { background:var(--surface-hover); }
 .filter[aria-pressed="true"] { background:var(--accent-soft); border-color:var(--accent-border); color:var(--accent-text); font-weight:500; }
 .toolbar .tally { margin-left:auto; }
@@ -909,6 +914,7 @@ b.bad, .kpi-sub b.bad { color:var(--danger-text); font-weight:600; }
 .report-config-model > div { display:grid; gap:3px; min-width:0; }
 .report-config-model strong { font-size:12px; font-weight:600; overflow-wrap:anywhere; }
 .report-config-model code { color:var(--text-muted); font-size:10.5px; overflow-wrap:anywhere; }
+.report-config-stats { color:var(--text-faint); font:10.5px var(--mono); overflow-wrap:anywhere; }
 .report-config-states { display:flex; justify-content:flex-end; gap:5px; flex-wrap:wrap; }
 .report-config-badge { display:inline-flex; align-items:center; padding:3px 7px; border:1px solid var(--border);
   border-radius:999px; color:var(--text-muted); font-size:10px; white-space:nowrap; }

@@ -4,20 +4,22 @@
 // the request and response are shaped; which provider is tried, in what order,
 // what counts as a failure and when falling back is still allowed are decided
 // exactly once, here.
-import { pickKey } from './keypool.js';
+import { clockNow } from "./lib/clock.js";
+import { pickKey, keyFingerprint } from './keypool.js';
 import { HttpError } from './auth.js';
 import {
   recordSuccess, recordFailure, recordToolFailure, recordToolSuccess, claimAttempt, noteRequest,
-  latencyOf, quotaHeadroom, usableKeyCount, recordSlow, keyCooldownUntil
+  latencyOf, quotaHeadroom, usableKeyCount, recordSlow, keyCooldownUntil, noteLearnedQuota
 } from './state.js';
 import { affinityFor, rememberAffinity } from './lib/affinity.js';
-import { resolve, tierOf } from './router.js';
+import { resolve, tierOf, isFreeModel } from './router.js';
 import { callUpstream, classify, VERDICT, unsupportedParam, modelNotSupported, outputCap, FIRST_BYTE_TIMEOUT_MS, NON_STREAM_TIMEOUT_MS } from './providers/openai.js';
 import * as anthropicUp from './providers/anthropic-up.js';
 import * as kiroUp from './providers/kiro.js';
 import * as qoderUp from './providers/qoder.js';
 import { ensureAccountAccess, invalidateAccountToken } from './tokens.js';
 import { peekMeaningful, replayable } from './providers/stream.js';
+import { freeClassOf } from './lib/free.js';
 
 // A request is attempted against at most this many providers. Without a cap, a
 // catalog outage turns one client request into dozens of upstream calls.
@@ -30,6 +32,9 @@ import { peekMeaningful, replayable } from './providers/stream.js';
 // there is not caution, it is giving up on the one job the caller delegated.
 export const MAX_ATTEMPTS = 3;
 export const MAX_ATTEMPTS_AUTO = 8;
+// The paid phase has its own, smaller budget, so eight failing free candidates
+// can never starve the one paid candidate behind them.
+export const MAX_ATTEMPTS_PAID = 2;
 
 // A provider that objects to more than this about a request is not going to be
 // talked round by one more repair.
@@ -79,6 +84,15 @@ export function attemptBudget(via) {
   if (v.startsWith('alias')) return Infinity;
   if (v === 'auto' || v === 'fallback:auto') return MAX_ATTEMPTS_AUTO;
   return MAX_ATTEMPTS;
+}
+
+// The paid phase's own budget. A named model gets one paid try; `auto` gets a
+// couple, because a paid service that fails for one provider reason may still
+// answer on the next.
+export function paidAttemptBudget(via) {
+  const v = String(via || '');
+  if (v.startsWith('alias')) return Infinity;
+  return v === 'auto' || v === 'fallback:auto' ? MAX_ATTEMPTS_PAID : 1;
 }
 
 // A mapped name is a promise about identity as well as routing: the caller
@@ -278,7 +292,7 @@ function budgetWindow(nowMs) {
   if (budget.minute !== minute) { budget.minute = minute; budget.requests = 0; budget.hedges = 0; }
   return budget;
 }
-export function hedgeBudget(nowMs = Date.now()) {
+export function hedgeBudget(nowMs = clockNow()) {
   const b = budgetWindow(nowMs);
   const allowed = Math.max(HEDGE_BUDGET_FLOOR, Math.ceil(HEDGE_BUDGET_RATIO * b.requests));
   return { requests: b.requests, hedges: b.hedges, allowed, left: Math.max(0, allowed - b.hedges) };
@@ -302,6 +316,13 @@ export function hedgeAfterMs(cand, setting) {
 }
 
 export async function execute(o) {
+  // These travel in routeOpts (they are per-caller policy), but the executor
+  // reads them on every attempt, so they are lifted once here. With nothing
+  // supplied the caller is the operator: prior behaviour, paid candidates are
+  // attempted. A hosted customer's app always supplies a wallet-backed one.
+  const EXEMPT = { exempt: true, async reserve() { return { ok: true, exempt: true }; }, async settle() {} };
+  const paidAuth = o.paidAuthorizer || (o.routeOpts && o.routeOpts.paidAuthorizer) || EXEMPT;
+  const hedgeToPaid = o.hedgeToPaid === true || !!(o.routeOpts && o.routeOpts.hedgeToPaid === true);
   // providerKeys reaches the router too: `auto` must not rank a provider the
   // installer has no credential for above one they can actually reach.
   // hasToolHistory reaches the router as well: it is what tells bare `auto`
@@ -347,13 +368,26 @@ export async function execute(o) {
   // still bounds the slow upstream calls, so the budget never starves the
   // layer behind the first chain.
   const budget = taggedCount ? Infinity : attemptBudget(via);
-  for (const cand of candidates.slice(0, budget)) {
+  const paidBudget = taggedCount ? Infinity : paidAttemptBudget(via);
+  // Phased budgets over one ordered list: the router already puts free first
+  // when free-first is on, and each phase is capped separately either way.
+  let freeUsed = 0;
+  let paidUsed = 0;
+  for (const cand of candidates) {
     if (seenCands.has(cand)) continue;
+    const paid = !isFreeModel(cand.model);
+    if (paid) {
+      if (paidUsed >= paidBudget) continue;
+      paidUsed++;
+    } else {
+      if (freeUsed >= budget) continue;
+      freeUsed++;
+    }
     seenCands.add(cand);
-    queue.push({ cand, hop: 0, hedge: false });
+    queue.push({ cand, hop: 0, hedge: false, paid });
   }
   let qi = 0;
-  budgetWindow(Date.now()).requests++;
+  budgetWindow(clockNow()).requests++;
   const shared = { o, via, profile, attempts };
   const inflight = [];
 
@@ -361,9 +395,9 @@ export async function execute(o) {
   // Their remaining candidates are skipped rather than tried: the same
   // credential is behind all of them and would be refused the same way.
   const deadProviders = new Set();
-  const chainStartedAt = Date.now();
+  const chainStartedAt = clockNow();
   const deadline = chainDeadlineMs(o.stream);
-  const outOfTime = () => Date.now() - chainStartedAt > deadline;
+  const outOfTime = () => clockNow() - chainStartedAt > deadline;
   // The earliest moment any key parked by a 429 on THIS request comes back.
   // When the whole chain ends in rate limits, this is what the caller's
   // Retry-After names (see the back-pressure throw at the end).
@@ -405,9 +439,40 @@ export async function execute(o) {
     }
   };
 
+  // Paid entries pass the authorizer before they can start: the wallet/cap
+  // reservation has to exist before the upstream call, and its outcome decides
+  // which error the caller gets when the free phase had nothing to offer.
+  let paidStop = null;
+  const takeAuthorized = async () => {
+    for (;;) {
+      const entry = takeNext();
+      if (!entry) return null;
+      if (!entry.paid) return entry;
+      // A paid model with no published price cannot have a hold estimated for
+      // it, so it is never put on a real paid reserve. The operator's exempt
+      // path is unchanged (there is no hold to size).
+      if (paidAuth.exempt !== true && freeClassOf(entry.cand.model).source === 'paid_unpriced') {
+        attempts.push({
+          provider_id: entry.cand.provider.provider_id,
+          model_id: entry.cand.model.model_id,
+          reason: 'paid model has no published price'
+        });
+        continue;
+      }
+      const held = await paidAuth.reserve({ cand: entry.cand, requestId: o.requestId || null });
+      if (held && held.ok) { entry.auth = held; return entry; }
+      paidStop = (held && held.reason) || 'cap';
+      attempts.push({
+        provider_id: entry.cand.provider.provider_id,
+        model_id: entry.cand.model.model_id,
+        reason: 'paid reserve refused (' + paidStop + ')'
+      });
+    }
+  };
+
   const start = (entry) => {
     const ac = new AbortController();
-    const run = { entry, ac, startedAt: Date.now() };
+    const run = { entry, ac, startedAt: clockNow() };
     run.promise = attemptOne(shared, entry, ac.signal).then((r) => ({ run, r }), (e) => ({ run, e }));
     inflight.push(run);
     return run;
@@ -432,6 +497,9 @@ export async function execute(o) {
     if (outOfTime()) return false;
     const at = peekNext();
     if (at === -1) return false;
+    // A paid hedge is allowed only when the operator asked for it: a slow free
+    // answer must never quietly become a paid one.
+    if (queue[at].paid && !hedgeToPaid) return false;
     const next = queue[at].cand;
     const pid = next.provider.provider_id;
     if (inflight.some((r) => r.entry.cand.provider.provider_id === pid)) return false;
@@ -443,7 +511,7 @@ export async function execute(o) {
 
   while (qi < queue.length || inflight.length) {
     if (!inflight.length) {
-      const entry = takeNext();
+      const entry = await takeAuthorized();
       if (!entry) break;
       start(entry);
     }
@@ -453,7 +521,7 @@ export async function execute(o) {
     const settled = Promise.race(inflight.map((r) => r.promise));
     const outcome = hedgeMs > 0
       ? await Promise.race([settled, new Promise((res) => {
-        timer = setTimeout(() => res({ hedge: true }), Math.max(0, newest.startedAt + hedgeMs - Date.now()));
+        timer = setTimeout(() => res({ hedge: true }), Math.max(0, newest.startedAt + hedgeMs - clockNow()));
       })])
       : await settled;
     if (timer) clearTimeout(timer);
@@ -461,10 +529,10 @@ export async function execute(o) {
     if (outcome.hedge) {
       // Silent for longer than it should be. Not a verdict -- it may yet answer,
       // and if it does first it still wins -- just no longer the only bet.
-      const entry = takeNext();
+      const entry = await takeAuthorized();
       if (!entry) continue;
       entry.hedge = true;
-      budgetWindow(Date.now()).hedges++;
+      budgetWindow(clockNow()).hedges++;
       start(entry);
       continue;
     }
@@ -477,18 +545,35 @@ export async function execute(o) {
       // The attempts still running lost the race. What they had already taken
       // is the one thing known about them, and it must be remembered, or the
       // same slow service is tried first and hedged again on the next request.
-      const nowMs = Date.now();
+      const nowMs = clockNow();
       for (const other of inflight) if (other !== run) recordSlow(other.entry.cand.provider.provider_id, other.entry.cand.model.model_id, nowMs - other.startedAt);
       abortOthers();
       r.result.meta.hedged = !!run.entry.hedge;
       r.result.meta.sticky = sticky && r.result.meta.provider_id === pinned.provider_id && r.result.meta.model_id === pinned.model_id;
       rememberAffinity(o.sessionKey, r.result.meta.provider_id, r.result.meta.model_id);
+      // A paid attempt that answered settles what it actually cost. A stream's
+      // usage arrives after this returns, so its hold travels on the result for
+      // the surface to settle at the end.
+      if (run.entry.auth && paidAuth) {
+        if (r.result.kind === 'json') {
+          void Promise.resolve(paidAuth.settle(run.entry.auth, r.result.json && r.result.json.usage, false)).catch(() => {});
+        } else {
+          r.result.meta.paid = run.entry.auth;
+          // The surface settles it when the stream reports usage: the executor
+          // returns before a stream has finished.
+          r.result.meta.paidAuthorizer = paidAuth;
+        }
+      }
       return r.result;
     }
     // Cancelled by this loop itself (the other attempt won): nothing to learn.
     if (r.aborted) continue;
+    // A paid attempt that did not serve gives its hold back in full.
+    if (run.entry.auth && paidAuth) {
+      void Promise.resolve(paidAuth.settle(run.entry.auth, null, true)).catch(() => {});
+    }
     if (r.status === 429 && r.cooldownUntil > 0) soonestPark = Math.min(soonestPark, r.cooldownUntil);
-    if (r.keyHop) { queue.splice(qi, 0, { cand: run.entry.cand, hop: run.entry.hop + 1, hedge: false, retry: !!run.entry.retry }); continue; }
+    if (r.keyHop) { queue.splice(qi, 0, { cand: run.entry.cand, hop: run.entry.hop + 1, hedge: false, retry: !!run.entry.retry, paid: !!run.entry.paid }); continue; }
     // No key left to try and the refusal was about the account, not the model.
     if (ACCOUNT_LEVEL_STATUS.has(r.status)) { deadProviders.add(run.entry.cand.provider.provider_id); continue; }
     // A pair that failed on provider SICKNESS -- a 5xx or an upstream timeout
@@ -504,9 +589,27 @@ export async function execute(o) {
     // a weighted chain lists a backend several times over, and each of those
     // copies must not earn the same second chance.
     if ((verdict === VERDICT.SERVER || verdict === VERDICT.TRANSIENT) && !run.entry.retry) {
-      queue.push({ cand: run.entry.cand, hop: run.entry.hop, hedge: false, retry: true });
+      queue.push({ cand: run.entry.cand, hop: run.entry.hop, hedge: false, retry: true, paid: !!run.entry.paid });
       run.entry.retry = true;
     }
+  }
+
+  // The paid reserve was the only thing left and it said no: name that reason
+  // rather than dressing it up as a provider outage.
+  if (paidStop === 'wallet') {
+    // A Free account has no wallet to spend; what ran out is its share of free
+    // capacity, so that is what it is told.
+    if (o.routeOpts && o.routeOpts.plan === 'free') {
+      const e = new HttpError(429, 'free capacity is fully reserved right now — try again after the next reset', 'free_capacity_exhausted');
+      const next = new Date(clockNow());
+      next.setUTCHours(24, 0, 0, 0);
+      e.retryAfter = Math.max(1, Math.ceil((next.getTime() - clockNow()) / 1000));
+      throw e;
+    }
+    throw new HttpError(402, 'this request needs paid capacity and the wallet cannot cover it', 'insufficient_credits');
+  }
+  if (paidStop === 'cap') {
+    throw new HttpError(429, 'the daily paid budget is reached', 'paid_budget_reached');
   }
 
   // Back-pressure: when every attempt this request actually made was told
@@ -518,8 +621,8 @@ export async function execute(o) {
   const tried = attempts.filter((a) => a.status);
   if (tried.length && tried.every((a) => a.status === 429)) {
     const e = new HttpError(429, 'every key behind "' + o.requestedModel + '" is rate-limited right now — retry when the window resets', 'upstream_rate_limited');
-    if (Number.isFinite(soonestPark) && soonestPark > Date.now()) {
-      e.retryAfter = Math.min(86400, Math.max(1, Math.ceil((soonestPark - Date.now()) / 1000)));
+    if (Number.isFinite(soonestPark) && soonestPark > clockNow()) {
+      e.retryAfter = Math.min(86400, Math.max(1, Math.ceil((soonestPark - clockNow()) / 1000)));
     }
     throw e;
   }
@@ -562,7 +665,7 @@ async function attemptOne(shared, entry, signal) {
   // The pool's rotation strategy and the pair's own per-key rpm/rpd travel
   // with the request: least_used needs the counters, and the quota skip needs
   // to know what "spent" means for THIS model's credential.
-  const picked = pickKey(providerId, keys, Date.now(), o.keyRotation === 'least_used' ? 'least_used' : 'round_robin', cand.model);
+  const picked = pickKey(providerId, keys, clockNow(), o.keyRotation === 'least_used' ? 'least_used' : 'round_robin', cand.model);
   // Checked before the circuit is claimed: a pool that is switched off by
   // decision is not a probe candidate, and taking the HALF-OPEN slot to then
   // skip the attempt would lock every other request out of a provider this one
@@ -610,7 +713,7 @@ async function attemptOne(shared, entry, signal) {
     : (native
       ? anthropicUp.toAnthropicRequest(o.buildBody(modelId), modelId)
       : reshape(o.buildBody(modelId), repair, o.stream));
-  const started = Date.now();
+  const started = clockNow();
   const startedAt = new Date(started).toISOString();
   noteRequest(providerId, modelId, picked.index);
   const cancelled = () => signal.aborted;
@@ -663,7 +766,7 @@ async function attemptOne(shared, entry, signal) {
     if (asksUsage && !repair.drop.has('stream_options')) {
       repair.drop.add('stream_options');
       body = reshape(o.buildBody(modelId), repair, o.stream);
-      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'silent before headers with stream_options — retrying without it', latency_ms: Date.now() - started });
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'silent before headers with stream_options — retrying without it', latency_ms: clockNow() - started });
       try {
         res = await withTimeout(send, FIRST_BYTE_TIMEOUT_MS, signal);
         // Headers at last: the field was the stall. Remember it for this
@@ -672,7 +775,7 @@ async function attemptOne(shared, entry, signal) {
       } catch (err2) {
         if (cancelled()) return aborted;
         recordFailure(providerId, picked.index, 'transport', err2.message, { modelId });
-        attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'transport: ' + err2.message, latency_ms: Date.now() - started });
+        attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'transport: ' + err2.message, latency_ms: clockNow() - started });
         return refused;
       }
     } else {
@@ -680,7 +783,7 @@ async function attemptOne(shared, entry, signal) {
       // produce a duplicate generation. This is the one class of failure where
       // an unconditional retry is unambiguously safe.
       recordFailure(providerId, picked.index, 'transport', err.message, { modelId });
-      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'transport: ' + err.message, latency_ms: Date.now() - started });
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'transport: ' + err.message, latency_ms: clockNow() - started });
       return refused;
     }
   }
@@ -690,7 +793,7 @@ async function attemptOne(shared, entry, signal) {
   if (res.status >= 300 && res.status < 400) {
     await discardBody(res);
     recordFailure(providerId, picked.index, VERDICT.SERVER, 'upstream redirected', { modelId });
-    attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'upstream redirected (' + res.status + ')', latency_ms: Date.now() - started });
+    attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'upstream redirected (' + res.status + ')', latency_ms: clockNow() - started });
     return refused;
   }
 
@@ -727,6 +830,12 @@ async function attemptOne(shared, entry, signal) {
   // drop-and-retry below may hand the text that finally matters to the block
   // after it.
   let callerText = null;
+  const seen = quotaHeaders(res);
+  const modelKey = cand.model.key || modelId;
+  const keyHash = keyFingerprint(picked.value);
+  const hasSeen = () => Object.keys(seen).length > 0;
+  const learn = (extra) => noteLearnedQuota(providerId, keyHash, modelKey, { ...seen, ...extra }, clockNow());
+  if (kind === VERDICT.OK && hasSeen()) learn({ source: 'header' });
 
   if (kind === VERDICT.CALLER) {
     // A 4xx that says "your request is wrong" is usually true, and retrying
@@ -775,7 +884,7 @@ async function attemptOne(shared, entry, signal) {
       } catch (err) {
         if (cancelled()) return aborted;
         recordFailure(providerId, picked.index, 'transport', err.message, { modelId });
-        attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'transport: ' + err.message, latency_ms: Date.now() - started });
+        attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'transport: ' + err.message, latency_ms: clockNow() - started });
         res = null;
         break;
       }
@@ -805,13 +914,13 @@ async function attemptOne(shared, entry, signal) {
     // UNAVAILABLE, which benches the pair, so `auto` stops leading with it.
     if (modelNotSupported(callerText)) {
       recordFailure(providerId, picked.index, VERDICT.UNAVAILABLE, 'model not supported (HTTP ' + res.status + ')', { modelId, status: res.status });
-      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: res.status, reason: 'provider does not support this model (HTTP ' + res.status + ') — failing over', latency_ms: Date.now() - started });
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: res.status, reason: 'provider does not support this model (HTTP ' + res.status + ') — failing over', latency_ms: clockNow() - started });
       return refused;
     }
     if (o.hasToolHistory || (o.routeOpts && o.routeOpts.needTools)) {
       recordFailure(providerId, picked.index, VERDICT.UNAVAILABLE, 'tool request rejected (HTTP ' + res.status + ')', { modelId, status: res.status });
       recordToolFailure(providerId, modelId);
-      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'provider rejected the tool request (HTTP ' + res.status + ') — failing over', latency_ms: Date.now() - started });
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'provider rejected the tool request (HTTP ' + res.status + ') — failing over', latency_ms: clockNow() - started });
       return refused;
     }
     recordFailure(providerId, picked.index, kind, 'HTTP ' + res.status, { modelId });
@@ -827,10 +936,23 @@ async function attemptOne(shared, entry, signal) {
     // is parked; reading the body for it is cheap and the body is small.
     const hint = kind === VERDICT.RATE_LIMIT ? await rateLimitHint(res) : await discardBody(res);
     recordFailure(providerId, picked.index, kind, 'HTTP ' + res.status, Object.assign({ modelId, status: res.status }, hint));
+    if (kind === VERDICT.RATE_LIMIT) {
+      // The credential is spent for this window: remember that with the reset
+      // the provider just told us (or the park we computed from it).
+      const park = keyCooldownUntil(providerId, picked.index);
+      learn({
+        remaining_requests: 0,
+        remaining_tokens: seen.remaining_tokens !== undefined ? seen.remaining_tokens : 0,
+        window_reset_at: seen.window_reset_at || (park ? new Date(park).toISOString() : null),
+        source: '429'
+      });
+    } else if (hasSeen()) {
+      learn({ source: 'header' });
+    }
     attempts.push({
       provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index,
       status: res.status, reason: REASON[kind] + ' (HTTP ' + res.status + ')' + (hint.dailyQuota ? ', daily quota' : '') + (res.status === 402 ? ', out of credit' : ''),
-      latency_ms: Date.now() - started
+      latency_ms: clockNow() - started
     });
     return {
       done: false, status: res.status,
@@ -852,10 +974,10 @@ async function attemptOne(shared, entry, signal) {
     } catch (_) {
       if (cancelled()) return aborted;
       recordFailure(providerId, picked.index, VERDICT.SERVER, 'malformed JSON', { modelId });
-      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason: 'upstream returned malformed JSON', latency_ms: Date.now() - started });
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason: 'upstream returned malformed JSON', latency_ms: clockNow() - started });
       return refused;
     }
-    recordSuccess(providerId, picked.index, { modelId, latencyMs: Date.now() - started });
+    recordSuccess(providerId, picked.index, { modelId, latencyMs: clockNow() - started });
     if (native && !nativeReq) {
       // Translated mode hands the rest of the gateway the shape it already
       // trades in; a thinking block arrives as reasoning_content.
@@ -884,7 +1006,7 @@ async function attemptOne(shared, entry, signal) {
         // back and relays it as received; every other consumer sees OpenAI
         // currency and never notices this field.
         ...(native && nativeReq ? { native: 'anthropic' } : {}),
-        meta: { provider_id: providerId, model_id: cand.model.model_id, model: cand.model, started_at: startedAt, tier: tierOf(cand.model), key_index: picked.index, attempt: attempts.length + 1, latency_ms: Date.now() - started, status: 200, profile }
+        meta: { provider_id: providerId, model_id: cand.model.model_id, model: cand.model, started_at: startedAt, tier: tierOf(cand.model), key_index: picked.index, attempt: attempts.length + 1, latency_ms: clockNow() - started, status: 200, profile }
       }
     };
   }
@@ -906,7 +1028,7 @@ async function attemptOne(shared, entry, signal) {
     // provider that cannot carry an agent loop (seen live from a keyless
     // proxy). Remember it against this pair, or `auto` keeps landing there first.
     if (o.hasToolHistory) recordToolFailure(providerId, modelId);
-    attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason, latency_ms: Date.now() - started });
+    attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason, latency_ms: clockNow() - started });
     return refused;
   }
   // The first token has arrived, but a hedge may have won the race a moment
@@ -919,7 +1041,7 @@ async function attemptOne(shared, entry, signal) {
 
   // Time to first meaningful byte, which is what a caller waiting on a
   // stream actually feels, and what `auto:fast` ranks on.
-  recordSuccess(providerId, picked.index, { modelId, latencyMs: Date.now() - started });
+  recordSuccess(providerId, picked.index, { modelId, latencyMs: clockNow() - started });
   if (o.hasToolHistory) recordToolSuccess(providerId, modelId);
   const raw = replayable(peek.buffered, peek.reader);
   return {
@@ -931,7 +1053,7 @@ async function attemptOne(shared, entry, signal) {
       body: native && nativeReq ? raw : (native ? anthropicUp.toOpenAIChunkStream(raw) : (acct ? acct.toOpenAIChunkStream(raw, modelId) : raw)),
       via,
       ...(native && nativeReq ? { native: 'anthropic' } : {}),
-      meta: { provider_id: providerId, model_id: cand.model.model_id, model: cand.model, started_at: startedAt, tier: tierOf(cand.model), key_index: picked.index, attempt: attempts.length + 1, latency_ms: Date.now() - started, status: 200, profile }
+      meta: { provider_id: providerId, model_id: cand.model.model_id, model: cand.model, started_at: startedAt, tier: tierOf(cand.model), key_index: picked.index, attempt: attempts.length + 1, latency_ms: clockNow() - started, status: 200, profile }
     }
   };
 }
@@ -951,6 +1073,41 @@ export async function discardBody(res) {
   return {};
 }
 
+// The rate-limit facts a response carries in its headers, whether it succeeded
+// or not. Kept apart from rateLimitHint() so a successful response's body is
+// never consumed just to read its quota: headers only.
+export function quotaHeaders(res) {
+  const out = {};
+  if (!res || !res.headers) return out;
+  const h = (n) => res.headers.get(n);
+  const num = (n) => {
+    const v = h(n);
+    if (v === null || v === '') return null;
+    const x = Number(v);
+    return Number.isFinite(x) ? x : null;
+  };
+  const lr = num('x-ratelimit-limit-requests'); if (lr !== null) out.limit_requests = lr;
+  const rr = num('x-ratelimit-remaining-requests'); if (rr !== null) out.remaining_requests = rr;
+  const lt = num('x-ratelimit-limit-tokens'); if (lt !== null) out.limit_tokens = lt;
+  const rt = num('x-ratelimit-remaining-tokens'); if (rt !== null) out.remaining_tokens = rt;
+  const reset = h('x-ratelimit-reset-requests') || h('x-ratelimit-reset-tokens') || h('x-ratelimit-reset');
+  if (reset) {
+    const ms = parseDuration(reset);
+    if (ms) out.window_reset_at = new Date(clockNow() + ms).toISOString();
+  } else {
+    const ra = h('retry-after');
+    if (ra) {
+      const secs = Number(ra);
+      if (Number.isFinite(secs)) out.window_reset_at = new Date(clockNow() + secs * 1000).toISOString();
+      else {
+        const at = Date.parse(ra);
+        if (Number.isFinite(at)) out.window_reset_at = new Date(at).toISOString();
+      }
+    }
+  }
+  return out;
+}
+
 export async function rateLimitHint(res) {
   const out = {};
   const ra = res.headers.get('retry-after');
@@ -959,7 +1116,7 @@ export async function rateLimitHint(res) {
     if (Number.isFinite(secs)) out.retryAfterMs = secs * 1000;
     else {
       const at = Date.parse(ra);
-      if (Number.isFinite(at)) out.retryAfterMs = at - Date.now();
+      if (Number.isFinite(at)) out.retryAfterMs = at - clockNow();
     }
   }
   if (!out.retryAfterMs) {
@@ -980,7 +1137,7 @@ function parseDuration(s) {
   if (/^\d+(\.\d+)?$/.test(str)) {
     const n = Number(str);
     // A value in the billions is an epoch timestamp, not seconds to wait.
-    return n > 1e9 ? Math.max(0, n * 1000 - Date.now()) : n * 1000;
+    return n > 1e9 ? Math.max(0, n * 1000 - clockNow()) : n * 1000;
   }
   let ms = 0;
   const re = /(\d+(?:\.\d+)?)(h|m|s|ms)/g;

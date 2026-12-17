@@ -8,6 +8,7 @@
 // recycled every few minutes, so "re-learn" would mean five wasted requests per
 // sick provider per recycle. Hence serialize()/hydrate() below: the flush is
 // cheap, and a warm start skips the re-learning entirely.
+import { clockNow } from "./lib/clock.js";
 import { resetAffinity } from './lib/affinity.js';
 const providers = new Map();
 
@@ -261,7 +262,7 @@ export function usableKeyCount(providerId, keyCount) {
 // cannot be spent, but its share returns the moment the cooldown lifts -- this
 // answers the pass/fail question "could this provider serve anything at all",
 // which is what listing and ranking care about.
-export function readyKeyCount(providerId, keyCount, nowMs = Date.now()) {
+export function readyKeyCount(providerId, keyCount, nowMs = clockNow()) {
   const total = usableKeyCount(providerId, keyCount);
   const p = providers.get(providerId);
   if (!p) return total;
@@ -272,13 +273,153 @@ export function readyKeyCount(providerId, keyCount, nowMs = Date.now()) {
   return Math.max(0, total - parked);
 }
 
+/* ---------- learned quota ---------- */
+
+// What each upstream credential taught us, cached in memory and persisted to
+// quota_learned on a deferred flush -- never on the request path. Keyed by a
+// fingerprint of the credential, so a key that moves position keeps its history.
+const learnedQuota = new Map();
+const learnedDirty = new Set();
+// provider_id -> fingerprint of every credential in its pool, refreshed by
+// applyKeyPools. Lets quota aggregation evaluate each key separately.
+const providerKeyHashes = new Map();
+
+const learnedKey = (pid, hash, modelKey) => pid + '|' + hash + '|' + (modelKey || '*');
+
+export function setProviderKeyHashes(providerId, hashes) {
+  providerKeyHashes.set(providerId, Array.isArray(hashes) ? hashes.slice() : []);
+}
+
+export function hydrateQuotaLearned(rows) {
+  if (learnedQuota.size || !Array.isArray(rows)) return false;
+  for (const r of rows) {
+    if (!r || !r.provider_id || !r.key_hash) continue;
+    learnedQuota.set(learnedKey(r.provider_id, r.key_hash, r.model_key), { ...r, model_key: r.model_key || '*' });
+  }
+  return true;
+}
+
+export function learnedQuotaRow(providerId, keyHash, modelKey) {
+  return learnedQuota.get(learnedKey(providerId, keyHash, modelKey)) || null;
+}
+
+// A row whose reset time has passed is treated as a fresh window with the same
+// limit: the credential is usable again, without waiting for a new header.
+function activeLearned(providerId, keyHash, modelKey, nowMs) {
+  const r = learnedQuotaRow(providerId, keyHash, modelKey);
+  if (!r) return null;
+  const at = r.window_reset_at ? Date.parse(r.window_reset_at) : NaN;
+  if (Number.isFinite(at) && at <= nowMs) {
+    return { ...r, remaining_requests: r.limit_requests, remaining_tokens: r.limit_tokens, window_reset_at: null };
+  }
+  return r;
+}
+
+export function keyLearnedSpent(providerId, keyHash, modelKey, nowMs = clockNow()) {
+  const r = activeLearned(providerId, keyHash, modelKey, nowMs);
+  if (!r) return false;
+  return r.remaining_requests === 0 || r.remaining_tokens === 0;
+}
+
+export function keyLearnedReadyAt(providerId, keyHash, modelKey, nowMs = clockNow()) {
+  const r = learnedQuotaRow(providerId, keyHash, modelKey);
+  if (!r || !r.window_reset_at) return 0;
+  const at = Date.parse(r.window_reset_at);
+  return Number.isFinite(at) && at > nowMs ? at : 0;
+}
+
+// Applies one observation. Fields left undefined keep their previous value, so
+// a 429 that only knows the reset does not erase a learned limit.
+export function noteLearnedQuota(providerId, keyHash, modelKey, patch, nowMs = clockNow()) {
+  if (!providerId || !keyHash) return null;
+  const k = learnedKey(providerId, keyHash, modelKey);
+  const prev = learnedQuota.get(k) || {
+    provider_id: providerId, key_hash: keyHash, model_key: modelKey || '*',
+    limit_requests: null, limit_tokens: null, remaining_requests: null, remaining_tokens: null,
+    window_reset_at: null, source: 'header', updated_at: null
+  };
+  const next = { ...prev };
+  for (const f of ['limit_requests', 'limit_tokens', 'remaining_requests', 'remaining_tokens']) {
+    if (patch[f] === undefined || patch[f] === null) continue;
+    const n = Number(patch[f]);
+    if (Number.isFinite(n)) next[f] = Math.max(0, Math.round(n));
+  }
+  if (patch.window_reset_at !== undefined) next.window_reset_at = patch.window_reset_at || null;
+  if (patch.source) next.source = String(patch.source).slice(0, 16);
+  next.updated_at = new Date(nowMs).toISOString();
+  learnedQuota.set(k, next);
+  learnedDirty.add(k);
+  return next;
+}
+
+export function pendingLearnedQuota() {
+  return [...learnedDirty].map((k) => learnedQuota.get(k)).filter(Boolean);
+}
+
+// Everything learned so far, for the Capacity view. Never written back from
+// here -- the deferred flush owns persistence.
+export function learnedQuotaSnapshot() {
+  return [...learnedQuota.values()].map((r) => ({ ...r }));
+}
+
+export function clearPendingLearnedQuota() {
+  learnedDirty.clear();
+}
+
+// Sums what the pool's credentials have left for one model -- or for the
+// account when no model-level row exists. Per key, then summed; never the
+// per-key limit multiplied by the number of keys. Returns null when nothing has
+// been learned, which is the caller's cue to fall back to the declared limits.
+export function aggregateLearnedQuota(providerId, modelKey, nowMs = clockNow()) {
+  const hashes = providerKeyHashes.get(providerId);
+  if (!hashes || !hashes.length) return null;
+  let any = false;
+  let knowReq = false;
+  let knowTok = false;
+  let remReq = 0;
+  let remTok = 0;
+  let limReq = 0;
+  let limTok = 0;
+  let nextReset = 0;
+  for (const hash of hashes) {
+    const r = activeLearned(providerId, hash, modelKey, nowMs) || activeLearned(providerId, hash, '*', nowMs);
+    if (!r) continue;
+    any = true;
+    if (r.limit_requests != null) limReq += r.limit_requests;
+    if (r.remaining_requests != null) { knowReq = true; remReq += r.remaining_requests; }
+    if (r.limit_tokens != null) limTok += r.limit_tokens;
+    if (r.remaining_tokens != null) { knowTok = true; remTok += r.remaining_tokens; }
+    const at = r.window_reset_at ? Date.parse(r.window_reset_at) : 0;
+    if (at > nowMs && (!nextReset || at < nextReset)) nextReset = at;
+  }
+  return any ? { remReq, remTok, limReq, limTok, knowReq, knowTok, nextReset } : null;
+}
+
+// Fraction of the global free pool a Free-plan caller may still use. The
+// reserve exists so many free accounts cannot drain what Pro relies on.
+// Capacity is estimated per pair: learned limit if known, else declared rpd
+// across the pool, else a typical free-tier day. Usage is this isolate's pair
+// counter for now; the shared coordinator will aggregate the same numbers.
+export function freeCapacityAllows(providerId, modelId, limits, keyCount, reservePct, nowMs = clockNow()) {
+  const pct = Math.max(0, Math.min(90, Number(reservePct) || 0));
+  if (!pct) return true;
+  const m = modelState(providerId, modelId);
+  rollWindows(m, nowMs);
+  const agg = aggregateLearnedQuota(providerId, (limits && limits.key) || modelId, nowMs);
+  const shares = Math.max(1, keyCount | 0);
+  const rpd = Number(limits && limits.rpd) || 0;
+  const capacity = agg && agg.limReq ? agg.limReq : rpd ? rpd * shares : UNMETERED_DAILY * shares;
+  const usable = capacity * (100 - pct) / 100;
+  return m.dayCount < usable;
+}
+
 /* ---------- circuit ---------- */
 
 // A pure read: does the circuit currently admit traffic? Ranking calls this
 // many times per request (once per candidate model on the same provider), so
 // it must not transition state -- that is claimAttempt()'s job, called exactly
 // once per attempt by the executor.
-export function circuitAllows(providerId, nowMs = Date.now()) {
+export function circuitAllows(providerId, nowMs = clockNow()) {
   const s = providerState(providerId);
   if (s.circuit === CIRCUIT.CLOSED) return true;
   if (s.circuit === CIRCUIT.OPEN) return nowMs >= s.cooldownUntil;
@@ -291,7 +432,7 @@ export function circuitAllows(providerId, nowMs = Date.now()) {
 // already holds the HALF-OPEN slot. An OPEN circuit inside its cooldown is NOT
 // refused here -- the router already moved it to the back of the list, and if
 // it is being attempted at all, everything healthier has been exhausted.
-export function claimAttempt(providerId, nowMs = Date.now()) {
+export function claimAttempt(providerId, nowMs = clockNow()) {
   const s = providerState(providerId);
   if (s.circuit === CIRCUIT.CLOSED) return true;
   if (s.circuit === CIRCUIT.OPEN) {
@@ -307,7 +448,7 @@ export function claimAttempt(providerId, nowMs = Date.now()) {
   return true;
 }
 
-export function modelAllows(providerId, modelId, nowMs = Date.now()) {
+export function modelAllows(providerId, modelId, nowMs = clockNow()) {
   const p = providers.get(providerId);
   const m = p && p.models.get(modelId);
   return !m || nowMs >= m.cooldownUntil;
@@ -353,7 +494,7 @@ export function recordSuccess(providerId, keyIndex, opts = {}) {
 // opts.dailyQuota    -- the 429 said the DAY's budget is gone; park until reset
 // opts.modelId       -- the pair the verdict is about, for pair-level health
 export function recordFailure(providerId, keyIndex, kind, message, opts = {}) {
-  const nowMs = opts.nowMs || Date.now();
+  const nowMs = opts.nowMs || clockNow();
   const s = providerState(providerId);
   s.lastError = String(message || kind).slice(0, 200);
   const k = keyState(providerId, keyIndex);
@@ -513,7 +654,14 @@ export function throughputOf(providerId, modelId) {
 // times the budget, and a keyless provider exactly one share. Counted per
 // pair rather than per key because the pool rotates anyway; the aim is to
 // stop hammering a budget that is provably gone, not to meter to the request.
-export function quotaAllows(providerId, modelId, limits, keyCount, nowMs = Date.now()) {
+export function quotaAllows(providerId, modelId, limits, keyCount, nowMs = clockNow()) {
+  const agg = aggregateLearnedQuota(providerId, (limits && limits.key) || modelId, nowMs);
+  if (agg) {
+    // Learned per-key limits are summed across the pool, never multiplied.
+    if (agg.knowReq && agg.remReq <= 0) return false;
+    if (agg.knowTok && agg.remTok <= 0) return false;
+    return true;
+  }
   const rpm = Number(limits && limits.rpm) || 0;
   const rpd = Number(limits && limits.rpd) || 0;
   if (!rpm && !rpd) return true;
@@ -525,11 +673,20 @@ export function quotaAllows(providerId, modelId, limits, keyCount, nowMs = Date.
   return true;
 }
 
+function learnedHeadroom(agg) {
+  let left = 1;
+  if (agg.knowReq) left = Math.min(left, agg.limReq ? agg.remReq / agg.limReq : (agg.remReq > 0 ? 1 : 0));
+  if (agg.knowTok) left = Math.min(left, agg.limTok ? agg.remTok / agg.limTok : (agg.remTok > 0 ? 1 : 0));
+  return Math.max(0, left);
+}
+
 // Fraction of the tighter of the pair's budgets still unspent: 1 when the
 // catalog states no limit, 0 when a window is used up. What a hedge consults
 // before spending a speculative request on a service: the tail is worth
 // cutting, but not with the last of somebody's daily quota.
-export function quotaHeadroom(providerId, modelId, limits, keyCount, nowMs = Date.now()) {
+export function quotaHeadroom(providerId, modelId, limits, keyCount, nowMs = clockNow()) {
+  const agg = aggregateLearnedQuota(providerId, (limits && limits.key) || modelId, nowMs);
+  if (agg) return learnedHeadroom(agg);
   const rpm = Number(limits && limits.rpm) || 0;
   const rpd = Number(limits && limits.rpd) || 0;
   if (!rpm && !rpd) return 1;
@@ -551,7 +708,9 @@ export function quotaHeadroom(providerId, modelId, limits, keyCount, nowMs = Dat
 // favourite would read 0 forever and take every turn again.
 export const UNMETERED_DAILY = 200;
 
-export function usageShare(providerId, modelId, limits, keyCount, nowMs = Date.now()) {
+export function usageShare(providerId, modelId, limits, keyCount, nowMs = clockNow()) {
+  const agg = aggregateLearnedQuota(providerId, (limits && limits.key) || modelId, nowMs);
+  if (agg) return 1 - learnedHeadroom(agg);
   const rpm = Number(limits && limits.rpm) || 0;
   const rpd = Number(limits && limits.rpd) || 0;
   if (rpm || rpd) return 1 - quotaHeadroom(providerId, modelId, limits, keyCount, nowMs);
@@ -577,7 +736,7 @@ export function recordSlow(providerId, modelId, ms) {
 // given, counts the same request against that credential's own budget too --
 // the pair counters and the key counters answer different questions (is the
 // MODEL's budget spent / is this ACCOUNT's share spent), so both are kept.
-export function noteRequest(providerId, modelId, keyIndex = null, nowMs = Date.now()) {
+export function noteRequest(providerId, modelId, keyIndex = null, nowMs = clockNow()) {
   const m = modelState(providerId, modelId);
   rollWindows(m, nowMs);
   m.minuteCount++;
@@ -601,7 +760,7 @@ function rollKeyWindows(k, nowMs) {
 // Whether THIS key's own share of the pair's declared per-key rpm/rpd is used
 // up. The catalog states the limits per credential; the pool carries several
 // credentials; so "the budget is gone" is a statement about one key at a time.
-export function keyQuotaSpent(providerId, index, limits, nowMs = Date.now()) {
+export function keyQuotaSpent(providerId, index, limits, nowMs = clockNow()) {
   const rpm = Number(limits && limits.rpm) || 0;
   const rpd = Number(limits && limits.rpd) || 0;
   if (!rpm && !rpd) return false;
@@ -615,7 +774,7 @@ export function keyQuotaSpent(providerId, index, limits, nowMs = Date.now()) {
 // When this key could take a request again: its cooldown, or -- when its own
 // quota is spent -- the moment the window that spent it rolls over. A key with
 // neither is ready now (0).
-export function keyReadyAt(providerId, index, limits, nowMs = Date.now()) {
+export function keyReadyAt(providerId, index, limits, nowMs = clockNow()) {
   const k = keyState(providerId, index);
   const rpm = Number(limits && limits.rpm) || 0;
   const rpd = Number(limits && limits.rpd) || 0;
@@ -645,7 +804,7 @@ function rollWindows(m, nowMs) {
 
 /* ---------- tool-loop health ---------- */
 
-export function recordToolFailure(providerId, modelId, nowMs = Date.now()) {
+export function recordToolFailure(providerId, modelId, nowMs = clockNow()) {
   const m = modelState(providerId, modelId);
   m.toolFails++;
   m.toolFailsUntil = nowMs + TOOL_DEMOTION_MS;
@@ -665,7 +824,7 @@ export function recordToolSuccess(providerId, modelId) {
 // demotion window; 0 when it is not. Siblings on the same provider keep
 // their full standing: one model failing a tool round-trip says nothing
 // about the rest of the service's catalog.
-export function toolDemotion(providerId, modelId, nowMs = Date.now()) {
+export function toolDemotion(providerId, modelId, nowMs = clockNow()) {
   const p = providers.get(providerId);
   const m = p && p.models.get(modelId);
   return m && m.toolFails > 0 && nowMs < m.toolFailsUntil ? TOOL_DEMOTION_PENALTY : 0;
@@ -675,7 +834,7 @@ export function toolDemotion(providerId, modelId, nowMs = Date.now()) {
 
 export function snapshot() {
   const out = [];
-  const now = Date.now();
+  const now = clockNow();
   for (const s of providers.values()) {
     // Provider-level tool figures are the aggregate of the pairs': what the
     // panel shows ("this service has N models that failed a tool loop, the
@@ -824,6 +983,9 @@ export function hydrate(rows) {
 
 export function resetState() {
   providers.clear();
+  learnedQuota.clear();
+  learnedDirty.clear();
+  providerKeyHashes.clear();
   // Which model holds which session is health-derived too: a cleared state
   // must not keep steering sessions to pairs it no longer knows anything about.
   resetAffinity();

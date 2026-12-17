@@ -21,6 +21,18 @@ export function createD1Store(db) {
       const parts = splitStatements(sqlText);
       if (!parts.length) return;
       await db.batch(parts.map((s) => db.prepare(s)));
+    },
+    // One implicit transaction on D1: all or nothing. The per-statement
+    // results are kept so a caller can read the row it just conditionally
+    // updated inside the same atomic step.
+    async batch(statements = []) {
+      if (!statements.length) return [];
+      const prepared = statements.map((s) => db.prepare(s.sql).bind(...(s.params || [])));
+      const out = await db.batch(prepared);
+      return out.map((r) => ({
+        results: (r && r.results) || [],
+        changes: (r && r.meta && r.meta.changes) || 0
+      }));
     }
   });
 }

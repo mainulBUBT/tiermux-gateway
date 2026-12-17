@@ -20,6 +20,7 @@
 // Every failure verdict (classify) is shared with the OpenAI adapter; only the
 // wire shape differs.
 
+import { clockNow } from "../lib/clock.js";
 import { classify, VERDICT } from './openai.js';
 
 export const DEFAULT_VERSION = '2023-06-01';
@@ -225,7 +226,7 @@ export function toOpenAIJson(anth, requestedModel) {
   const out = {
     id: 'chatcmpl-' + (anth.id || Math.random().toString(36).slice(2)),
     object: 'chat.completion',
-    created: Math.floor((Date.parse(anth.created_at) || Date.now()) / 1000),
+    created: Math.floor((Date.parse(anth.created_at) || clockNow()) / 1000),
     model: requestedModel,
     choices: [{
       index: 0,
@@ -268,7 +269,7 @@ export function toOpenAIChunkStream(rawBody) {
 
   const frame = (obj) => encoder.encode('data: ' + JSON.stringify(obj) + '\n\n');
   const chunk = (delta, extra = {}) => ({
-    id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000),
+    id, object: 'chat.completion.chunk', created: Math.floor(clockNow() / 1000),
     model, choices: [{ index: 0, delta, finish_reason: null }], ...extra
   });
 

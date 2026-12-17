@@ -733,6 +733,24 @@ too, where the gateway asks the upstream for usage on your behalf and writes
 the row when the stream ends. Never prompts, responses, tool payloads,
 headers or keys — there is no configuration flag to turn that on.
 
+**Activity and Reports.** Activity filters on the server — succeeded, failed,
+streaming, API shape, and a **Requested name** list built from the names the
+log actually holds — so a failure 200 rows back is still found. A row opens in
+place to show the attempt chain. Reports covers the trailing 24 hours per
+requested name and per My models alias: requests, success rate, median TTFT,
+tokens, estimated cost, and the per-pair split of an alias (which service
+actually took the turns). Opening an alias's configuration from Reports shows
+each pair in its chain with that pair's own requests, tokens and spend beside
+its health.
+
+**Quota on the Services row.** A service that declares `rpm`/`rpd` shows what
+it has spent against that ceiling — the same per-key counters the pool skips a
+spent credential on, multiplied by the pool's size, with a keyless service
+counting one share. It turns amber at 85% and red when the window is used up,
+so "why did this backend stop taking turns" has an answer before a `429`
+reaches a caller. A service with no declared ceiling shows no badge rather
+than a made-up denominator.
+
 **Tokens and cost.** Every JSON answer carries `x-tiermux-prompt-tokens`,
 `x-tiermux-completion-tokens`, `x-tiermux-cost-usd` and
 `x-tiermux-list-cost-usd`: the tokens priced at the catalog's list rate for the
@@ -759,6 +777,27 @@ The tests mock the upstream on purpose: falling back when a stream dies before
 its first token, refusing to after, and relaying a `4xx` verbatim cannot be
 provoked on demand against a real free-tier provider, and a test that only
 passes when someone else's quota is available is not a test.
+
+**Probing a live deployment.** `scripts/probe-keyless.mjs` (also `npm run
+probe`) sends one tiny call per model of every keyless service, or every
+service with `--all`, against a running gateway:
+
+```bash
+GATEWAY_URL=https://your-host GATEWAY_KEY=tmx_... npm run probe
+GATEWAY_URL=https://your-host GATEWAY_KEY=tmx_... npm run probe -- --surfaces --strict
+```
+
+`--surfaces` adds one real call per API surface the gateway speaks — OpenAI
+chat, Anthropic messages, OpenAI Responses, Gemini `generateContent` — which is
+what catches a broken translator or adapter before a client does. `--strict`
+exits non-zero when a probed service answered nothing or a surface failed.
+
+`.github/workflows/nightly-probe.yml` runs the surface check nightly against a
+deployment. Set the repository secrets `GATEWAY_URL` and `GATEWAY_KEY` and a
+variable `SURFACE_MODEL` (a model id the key may call); without them the job
+skips with a notice instead of failing. It is the only workflow in the repo and
+it only makes outbound calls to the deployment you name — nothing here changes
+the gateway's own no-telemetry rule.
 
 ## Layout
 

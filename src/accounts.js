@@ -5,6 +5,7 @@
 // the panel -- nothing here can reach /panel, and nothing in the panel's session
 // opens anything here. An API key with no owner (the installer's own) is not
 // metered by anything in this module.
+import { clockNow } from "./lib/clock.js";
 import { hashPassword, verifyPassword, signSession, verifySession, sessionPayload, randomHex } from './lib/crypto.js';
 import { HttpError, issueApiKey, readCookie } from './auth.js';
 import { checkRateLimit } from './lib/ratelimit.js';
@@ -85,7 +86,7 @@ const signupWindows = new Map();
 
 function throttleSignup(ip, perHour) {
   if (!perHour) return;
-  const nowMs = Date.now();
+  const nowMs = clockNow();
   const key = String(ip || 'unknown');
   let w = signupWindows.get(key);
   if (!w || nowMs - w.at >= 3600000) {
@@ -137,7 +138,7 @@ export async function signup(store, { email, password, name, ip }, secure = true
   return {
     user,
     key,
-    cookie: userCookie(await signSession({ uid: id, exp: Date.now() + USER_SESSION_TTL_MS }, salt), secure),
+    cookie: userCookie(await signSession({ uid: id, exp: clockNow() + USER_SESSION_TTL_MS }, salt), secure),
     flashCookie: flashCookie(key.key, secure)
   };
 }
@@ -156,7 +157,7 @@ export async function login(store, email, password, secure = true) {
   await repo.touchUserLogin(store, user.id);
   return {
     user,
-    cookie: userCookie(await signSession({ uid: user.id, exp: Date.now() + USER_SESSION_TTL_MS }, user.session_salt), secure)
+    cookie: userCookie(await signSession({ uid: user.id, exp: clockNow() + USER_SESSION_TTL_MS }, user.session_salt), secure)
   };
 }
 
@@ -189,6 +190,7 @@ export async function quotaFor(store, user, access) {
   const plan = planOf(user);
   const limits = limitsFor(plan, cfg);
   const used = await repo.accountUsageWindow(store, user.id, limits.window_hours);
+  const credits = await repo.getCredits(store, user.id);
   return {
     plan,
     expires_at: user.plan_expires_at || null,
@@ -197,7 +199,16 @@ export async function quotaFor(store, user, access) {
     tokens: { used: used.tokens, limit: limits.tokens_per_window },
     max_input_tokens: limits.max_input_tokens,
     max_output_tokens: limits.max_output_tokens,
-    oldest_hour: used.oldest || null
+    oldest_hour: used.oldest || null,
+    // The wallet, as the account can spend it: a hold is already committed to
+    // an in-flight paid call, and an overdraft is a recorded shortfall that
+    // future grants pay down first.
+    credits: {
+      balance: credits ? credits.balance : 0,
+      held: credits ? credits.held : 0,
+      overdraft: credits ? credits.overdraft : 0,
+      available: repo.availableCredits(credits)
+    }
   };
 }
 
@@ -207,7 +218,7 @@ function refillSeconds(quota) {
   if (!quota.oldest_hour) return 60;
   const t = Date.parse(quota.oldest_hour + ':00:00.000Z');
   if (!Number.isFinite(t)) return 60;
-  const secs = Math.ceil((t + 3600000 - Date.now()) / 1000);
+  const secs = Math.ceil((t + 3600000 - clockNow()) / 1000);
   return Math.min(Math.max(secs, 5), quota.window_hours * 3600);
 }
 

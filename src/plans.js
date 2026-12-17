@@ -8,6 +8,7 @@
 // The defaults are deliberately conservative, because they ration a shared free
 // tier rather than a paid allowance: one caller spending the budget everyone
 // else is using is the failure mode being prevented.
+import { clockNow } from "./lib/clock.js";
 export const ACCESS_DEFAULTS = {
   // The name the public site carries. Set it to the brand this gateway is sold
   // under; the panel keeps calling itself TierMux Gateway.
@@ -31,7 +32,37 @@ export const ACCESS_DEFAULTS = {
   pro_currency: 'USD',
   pro_days: 30,
   pro_tokens: 30000000,
-  signups_per_hour: 12
+  signups_per_hour: 12,
+  // Hosted service switches. Both default to the self-hosted behaviour, so an
+  // existing install is never silently turned into a hosted one.
+  hosted_mode: '0',
+  public_model_aliases: '0',
+  // Band access per plan. Free is clamped to the cheaper bands by default;
+  // no setting can hand Free a band its default did not include except
+  // frontier, which is never accepted for Free.
+  free_bands: 'small,mid',
+  pro_bands: 'small,mid,strong',
+  // Free-first scheduling: effective-free upstreams are tried before paid
+  // ones whenever the pool has them.
+  free_first: '1',
+  // Share of the global free pool withheld from Free-plan traffic so Pro and
+  // the operator still have capacity when many free accounts are busy.
+  free_pool_reserve_pct: 25,
+  // USD per UTC day across customer paid-reserve traffic. '0' (or anything
+  // invalid) disables the paid reserve entirely -- it never fails open.
+  paid_daily_usd_cap: '0',
+  // May a slow free attempt be raced with a paid one? Off by default: a slow
+  // free answer must never quietly become a paid one.
+  hedge_to_paid: '0',
+  // Ordered band rules and the normalized-key quality map, stored as JSON
+  // text exactly as the panel saves them.
+  band_rules: '[]',
+  quality_map: '{}',
+  // Credits, in whole credits. Exact rates are a business decision; the shape
+  // is { input_per_1k: { band: n }, output_per_1k: { band: n } }.
+  credit_rates: '{}',
+  pro_included_credits: 0,
+  free_trial_credits: 0
 };
 
 const NUMBERS = {
@@ -44,7 +75,10 @@ const NUMBERS = {
   pro_price_minor: [0, 100000000],
   pro_days: [1, 3650],
   pro_tokens: [0, 100000000000],
-  signups_per_hour: [0, 10000]
+  signups_per_hour: [0, 10000],
+  free_pool_reserve_pct: [0, 90],
+  pro_included_credits: [0, 100000000],
+  free_trial_credits: [0, 100000000]
 };
 
 // Window each plan's budget is measured over. A rolling window rather than a
@@ -60,6 +94,57 @@ function num(raw, fallback, min, max) {
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+// The quality bands, strongest first. Public model names are never these --
+// they are internal routing tiers -- but plans are expressed in them.
+export const BANDS = ['frontier', 'strong', 'mid', 'small'];
+
+// A comma-separated band list from settings. Anything malformed -- garbage,
+// an unknown band, an empty list, or a band this caller may not grant --
+// falls back to the default WHOLE list rather than to a widened one.
+export function parseBands(raw, fallback, { allowFrontier = true } = {}) {
+  const list = String(raw == null ? '' : raw).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const def = BANDS.filter((b) => String(fallback == null ? '' : fallback).toLowerCase().split(',').map((s) => s.trim()).indexOf(b) !== -1);
+  if (!list.length) return def;
+  if (list.some((b) => BANDS.indexOf(b) === -1)) return def;
+  if (!allowFrontier && list.indexOf('frontier') !== -1) return def;
+  return BANDS.filter((b) => list.indexOf(b) !== -1);
+}
+
+// The highest allowed band at or below what the request asked for: a Free
+// caller asking for frontier work is served mid, never strong.
+export function clampBand(requested, allowed) {
+  // Canonical order (strongest first) whatever order the caller listed them in:
+  // the fallback below must be the WEAKEST allowed band, not whichever happened
+  // to be last in an array.
+  const list = BANDS.filter((b) => (Array.isArray(allowed) && allowed.length ? allowed : BANDS).indexOf(b) !== -1);
+  const at = BANDS.indexOf(String(requested || ''));
+  if (at === -1) return list.indexOf('mid') !== -1 ? 'mid' : list[0];
+  for (let i = at; i < BANDS.length; i++) if (list.indexOf(BANDS[i]) !== -1) return BANDS[i];
+  // Asked for something below every allowed band: the weakest allowed one.
+  return list[list.length - 1];
+}
+
+export function allowedBandsFor(plan, access) {
+  if (!access) return BANDS;
+  return plan === 'pro' ? access.proBandList : access.freeBandList;
+}
+
+function boolStr(raw, fallback) {
+  if (raw === undefined || raw === null) return fallback;
+  const s = String(raw).trim().toLowerCase();
+  if (s === '1' || s === 'true' || s === 'on' || s === 'yes') return '1';
+  if (s === '0' || s === 'false' || s === 'off' || s === 'no' || s === '') return '0';
+  return fallback;
+}
+
+// A non-negative decimal string, or '0' -- which disables the thing it caps.
+// Never rounds a typo up into a budget.
+export function usdCap(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!/^\d+(\.\d+)?$/.test(s)) return '0';
+  return Number(s) > 0 ? s : '0';
+}
+
 // Settings arrive as strings from a flat key/value table; this is the single
 // place they become the numbers the quota engine uses.
 export function accessSettings(settings = {}) {
@@ -71,12 +156,27 @@ export function accessSettings(settings = {}) {
   out.site_name = String(settings.site_name || ACCESS_DEFAULTS.site_name).slice(0, 48);
   // Write-only: it is never sent back to the panel, only read here.
   out.paystack_secret = String(settings.paystack_secret || '');
+  out.hosted_mode = boolStr(settings.hosted_mode, ACCESS_DEFAULTS.hosted_mode);
+  out.public_model_aliases = boolStr(settings.public_model_aliases, ACCESS_DEFAULTS.public_model_aliases);
+  out.free_first = boolStr(settings.free_first, ACCESS_DEFAULTS.free_first);
+  // Whether the operator ever saved it: an untouched install keeps the old
+  // routing order, a hosted one gets free-first by default.
+  out.free_first_set = settings.free_first !== undefined;
+  out.hedge_to_paid = boolStr(settings.hedge_to_paid, ACCESS_DEFAULTS.hedge_to_paid);
+  out.freeBandList = parseBands(settings.free_bands, ACCESS_DEFAULTS.free_bands, { allowFrontier: false });
+  out.proBandList = parseBands(settings.pro_bands, ACCESS_DEFAULTS.pro_bands);
+  out.free_bands = out.freeBandList.join(',');
+  out.pro_bands = out.proBandList.join(',');
+  out.paid_daily_usd_cap = usdCap(settings.paid_daily_usd_cap);
+  out.band_rules = String(settings.band_rules == null ? ACCESS_DEFAULTS.band_rules : settings.band_rules);
+  out.quality_map = String(settings.quality_map == null ? ACCESS_DEFAULTS.quality_map : settings.quality_map);
+  out.credit_rates = String(settings.credit_rates == null ? ACCESS_DEFAULTS.credit_rates : settings.credit_rates);
   return out;
 }
 
 // The plan actually in effect. A lapsed Pro is Free, and says so everywhere --
 // no job demotes it, so nothing can forget to.
-export function planOf(user, nowMs = Date.now()) {
+export function planOf(user, nowMs = clockNow()) {
   if (!user) return 'free';
   if (String(user.plan || 'free') !== 'pro') return 'free';
   const expires = Date.parse(user.plan_expires_at || '');

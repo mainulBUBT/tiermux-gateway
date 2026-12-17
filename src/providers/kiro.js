@@ -11,6 +11,7 @@
 // Unofficial API. The protocol facts (endpoints, headers, payload shape,
 // inline-JSON events) follow the wire as documented by the kiro2api family of
 // gateways; a Kiro-side change breaks this adapter, not the caller.
+import { clockNow } from "../lib/clock.js";
 import { classify, VERDICT } from './openai.js';
 
 function env(name) {
@@ -87,7 +88,7 @@ export async function refreshAccount(token) {
   };
   const arn = String(merged.profileArn || '');
   const account = arn ? (arn.includes('/') ? arn.split('/').pop() : arn.split(':').pop()) : 'kiro';
-  return { access: out.accessToken, token: merged, expiresMs: Date.now() + (expiresIn - 60) * 1000, account };
+  return { access: out.accessToken, token: merged, expiresMs: clockNow() + (expiresIn - 60) * 1000, account };
 }
 
 function uuid() {
@@ -312,7 +313,7 @@ export function toOpenAIJson(text, modelId) {
   return {
     id: 'chatcmpl-kiro-' + uuid().slice(0, 8),
     object: 'chat.completion',
-    created: Math.floor(Date.now() / 1000),
+    created: Math.floor(clockNow() / 1000),
     model: modelId,
     choices: [{ index: 0, message, finish_reason: reply.toolCalls.length ? 'tool_calls' : 'stop' }],
     usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
@@ -340,7 +341,7 @@ export function toOpenAIChunkStream(raw, modelId) {
     async start(controller) {
       const reader = raw.getReader();
       const id = 'chatcmpl-kiro-' + uuid().slice(0, 8);
-      const created = Math.floor(Date.now() / 1000);
+      const created = Math.floor(clockNow() / 1000);
       const frame = (delta, finish) => {
         const chunk = { id, object: 'chat.completion.chunk', created, model: modelId, choices: [{ index: 0, delta, finish_reason: finish || null }] };
         controller.enqueue(encoder.encode('data: ' + JSON.stringify(chunk) + '\n\n'));

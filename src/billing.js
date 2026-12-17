@@ -9,6 +9,7 @@
 // the PROVIDER confirms, never by the browser coming back to a success URL. The
 // callback and the webhook both verify on the server, and both are idempotent
 // because either can arrive first, twice, or not at all.
+import { clockNow } from "./lib/clock.js";
 import { randomHex, timingSafeEqual } from './lib/crypto.js';
 import { HttpError } from './auth.js';
 import * as repo from './store/repo.js';
@@ -88,7 +89,7 @@ export async function extendPlan(store, userId, days) {
   const user = await repo.getUserById(store, userId);
   if (!user) throw new HttpError(404, 'no such account');
   const current = Date.parse(user.plan_expires_at || '');
-  const base = Math.max(Date.now(), Number.isFinite(current) ? current : 0);
+  const base = Math.max(clockNow(), Number.isFinite(current) ? current : 0);
   const expires = new Date(base + Math.max(1, days | 0) * 86400000).toISOString();
   await repo.updateUserPlan(store, userId, 'pro', expires);
   return expires;

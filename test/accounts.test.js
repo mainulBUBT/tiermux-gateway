@@ -297,3 +297,28 @@ test('signups can be closed: the storefront folds away and the API refuses', asy
 
   await repo.setSetting(store, 'public_signup', '1');
 });
+
+test('a panel tab link survives sign-in, and only panel paths are allowed back', async () => {
+  const res = await app.request('http://t/panel?tab=models');
+  assert.equal(res.status, 302);
+  const loc = res.headers.get('location');
+  assert.match(loc, /^\/panel\/login\?next=/);
+  assert.equal(decodeURIComponent(loc.split('next=')[1]), '/panel?tab=models');
+
+  const page = await (await app.request('http://t' + loc)).text();
+  assert.match(page, /name="next"/, 'the login form carries the destination');
+
+  const login = await app.request('http://t/panel/login', {
+    method: 'POST', headers: FORM,
+    body: new URLSearchParams({ username: 'admin', password: 'password1234', next: '/panel?tab=models' })
+  });
+  assert.equal(login.status, 303);
+  assert.equal(login.headers.get('location'), '/panel?tab=models');
+
+  // A hostile next is dropped, not followed.
+  const evil = await app.request('http://t/panel/login', {
+    method: 'POST', headers: FORM,
+    body: new URLSearchParams({ username: 'admin', password: 'password1234', next: 'https://evil.example/panel' })
+  });
+  assert.equal(evil.headers.get('location'), '/panel');
+});

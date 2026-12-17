@@ -932,6 +932,13 @@ var process_default = _process;
 // node_modules/wrangler/_virtual_unenv_global_polyfill-@cloudflare-unenv-preset-node-process
 globalThis.process = process_default;
 
+// src/lib/clock.js
+var source = null;
+function clockNow() {
+  return source ? source() : Date.now();
+}
+__name(clockNow, "clockNow");
+
 // node_modules/hono/dist/compose.js
 var compose = /* @__PURE__ */ __name((middleware, onError, onNotFound) => {
   return (context3, next) => {
@@ -3278,11 +3285,96 @@ var sql7 = `
 ALTER TABLE request_log ADD COLUMN client TEXT;
 `;
 
+// src/store/migrations/0008_quota_learned.js
+var quota_learned_exports = {};
+__export(quota_learned_exports, {
+  id: () => id8,
+  sql: () => sql8
+});
+var id8 = "0008_quota_learned";
+var sql8 = `
+CREATE TABLE IF NOT EXISTS quota_learned (
+  provider_id        TEXT NOT NULL,
+  key_hash           TEXT NOT NULL,
+  model_key          TEXT NOT NULL DEFAULT '*',
+  limit_requests     INTEGER,
+  limit_tokens       INTEGER,
+  remaining_requests INTEGER,
+  remaining_tokens   INTEGER,
+  window_reset_at    TEXT,
+  source             TEXT NOT NULL DEFAULT 'header',
+  updated_at         TEXT NOT NULL,
+  PRIMARY KEY (provider_id, key_hash, model_key)
+);
+CREATE INDEX IF NOT EXISTS quota_learned_provider ON quota_learned (provider_id);
+CREATE INDEX IF NOT EXISTS quota_learned_reset ON quota_learned (window_reset_at);
+`;
+
+// src/store/migrations/0009_paid_spend.js
+var paid_spend_exports = {};
+__export(paid_spend_exports, {
+  id: () => id9,
+  sql: () => sql9
+});
+var id9 = "0009_paid_spend";
+var sql9 = `
+CREATE TABLE IF NOT EXISTS paid_spend_daily (
+  day_utc     TEXT NOT NULL,
+  scope       TEXT NOT NULL DEFAULT 'global',
+  reserved_usd REAL NOT NULL DEFAULT 0,
+  spent_usd   REAL NOT NULL DEFAULT 0,
+  updated_at  TEXT NOT NULL,
+  PRIMARY KEY (day_utc, scope)
+);
+`;
+
+// src/store/migrations/0010_credits.js
+var credits_exports = {};
+__export(credits_exports, {
+  id: () => id10,
+  sql: () => sql10
+});
+var id10 = "0010_credits";
+var sql10 = `
+CREATE TABLE IF NOT EXISTS account_credits (
+  user_id    TEXT PRIMARY KEY,
+  balance    INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),
+  held       INTEGER NOT NULL DEFAULT 0 CHECK (held >= 0),
+  overdraft  INTEGER NOT NULL DEFAULT 0 CHECK (overdraft >= 0),
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS credit_holds (
+  request_id TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  amount     INTEGER NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'held',
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  meta       TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS credit_holds_open ON credit_holds (status, expires_at);
+CREATE INDEX IF NOT EXISTS credit_holds_user ON credit_holds (user_id);
+CREATE TABLE IF NOT EXISTS credit_ledger (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id         TEXT NOT NULL,
+  ts              TEXT NOT NULL,
+  kind            TEXT NOT NULL,
+  amount          INTEGER NOT NULL,
+  balance_after   INTEGER NOT NULL,
+  ref             TEXT NOT NULL DEFAULT '',
+  idempotency_key TEXT UNIQUE,
+  expires_at      TEXT,
+  meta            TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS credit_ledger_user ON credit_ledger (user_id, ts);
+CREATE INDEX IF NOT EXISTS credit_ledger_ref ON credit_ledger (ref);
+`;
+
 // src/store/migrations/index.js
-var MIGRATIONS = [init_exports, routing_state_exports, request_log_profile_exports, request_log_usage_exports, accounts_exports, request_log_throughput_exports, request_log_client_exports];
+var MIGRATIONS = [init_exports, routing_state_exports, request_log_profile_exports, request_log_usage_exports, accounts_exports, request_log_throughput_exports, request_log_client_exports, quota_learned_exports, paid_spend_exports, credits_exports];
 
 // src/store/interface.js
-var STORE_METHODS = ["all", "first", "run", "exec"];
+var STORE_METHODS = ["all", "first", "run", "exec", "batch"];
 function assertStore(store) {
   for (const m of STORE_METHODS) {
     if (typeof store[m] !== "function") {
@@ -3296,22 +3388,34 @@ __name(assertStore, "assertStore");
 // src/store/d1-store.js
 function createD1Store(db) {
   return assertStore({
-    async all(sql8, params = []) {
-      const r = await db.prepare(sql8).bind(...params).all();
+    async all(sql11, params = []) {
+      const r = await db.prepare(sql11).bind(...params).all();
       return r.results || [];
     },
-    async first(sql8, params = []) {
-      const r = await db.prepare(sql8).bind(...params).first();
+    async first(sql11, params = []) {
+      const r = await db.prepare(sql11).bind(...params).first();
       return r || null;
     },
-    async run(sql8, params = []) {
-      const r = await db.prepare(sql8).bind(...params).run();
+    async run(sql11, params = []) {
+      const r = await db.prepare(sql11).bind(...params).run();
       return { changes: r.meta && r.meta.changes || 0 };
     },
     async exec(sqlText) {
       const parts = splitStatements(sqlText);
       if (!parts.length) return;
       await db.batch(parts.map((s) => db.prepare(s)));
+    },
+    // One implicit transaction on D1: all or nothing. The per-statement
+    // results are kept so a caller can read the row it just conditionally
+    // updated inside the same atomic step.
+    async batch(statements = []) {
+      if (!statements.length) return [];
+      const prepared = statements.map((s) => db.prepare(s.sql).bind(...s.params || []));
+      const out = await db.batch(prepared);
+      return out.map((r) => ({
+        results: r && r.results || [],
+        changes: r && r.meta && r.meta.changes || 0
+      }));
     }
   });
 }
@@ -3409,13 +3513,13 @@ function once2(h, name, fn) {
 __name(once2, "once");
 async function getSettings(store) {
   const h = hotOf(store);
-  const nowMs = Date.now();
+  const nowMs = clockNow();
   if (!fresh(h.settings, nowMs)) {
     await once2(h, "settings", async () => {
       const rows = await store.all("SELECT key, value FROM settings", []);
       const out = {};
       for (const r of rows) out[r.key] = r.value;
-      h.settings = { at: Date.now(), value: out };
+      h.settings = { at: clockNow(), value: out };
     });
   }
   return { ...h.settings.value };
@@ -3517,12 +3621,12 @@ function poolEntries(keys, meta) {
 __name(poolEntries, "poolEntries");
 async function listProviderKeys(store) {
   const h = hotOf(store);
-  const nowMs = Date.now();
+  const nowMs = clockNow();
   if (!fresh(h.keys, nowMs)) {
     await once2(h, "keys", async () => {
       const rows = await store.all("SELECT provider_id, keys, updated_at FROM provider_keys", []);
       h.keys = {
-        at: Date.now(),
+        at: clockNow(),
         value: rows.map((r) => {
           const pool = normalizePool(safeParse(r.keys, []));
           return { provider_id: r.provider_id, keys: pool.keys, meta: pool.meta, updated_at: r.updated_at };
@@ -3644,7 +3748,7 @@ async function importApiKey(store, k) {
 __name(importApiKey, "importApiKey");
 async function findApiKeyByHash(store, hash) {
   const h = hotOf(store);
-  const nowMs = Date.now();
+  const nowMs = clockNow();
   const hit = h.auth.get(hash);
   if (fresh(hit, nowMs)) return { ...hit.value };
   const row = await store.first("SELECT * FROM api_keys WHERE key_hash = ? AND revoked = 0", [hash]);
@@ -3655,19 +3759,19 @@ async function findApiKeyByHash(store, hash) {
   return row;
 }
 __name(findApiKeyByHash, "findApiKeyByHash");
-async function revokeApiKey(store, id8) {
+async function revokeApiKey(store, id11) {
   invalidateHot(store, "auth");
-  const r = await store.run("UPDATE api_keys SET revoked = 1 WHERE id = ?", [id8]);
+  const r = await store.run("UPDATE api_keys SET revoked = 1 WHERE id = ?", [id11]);
   return r.changes > 0;
 }
 __name(revokeApiKey, "revokeApiKey");
-async function deleteApiKey(store, id8) {
+async function deleteApiKey(store, id11) {
   invalidateHot(store, "auth");
-  const r = await store.run("DELETE FROM api_keys WHERE id = ?", [id8]);
+  const r = await store.run("DELETE FROM api_keys WHERE id = ?", [id11]);
   return r.changes > 0;
 }
 __name(deleteApiKey, "deleteApiKey");
-async function recordApiKeyUsage(store, id8, promptTokens, completionTokens) {
+async function recordApiKeyUsage(store, id11, promptTokens, completionTokens) {
   await store.run(
     `UPDATE api_keys SET
        request_count = request_count + 1,
@@ -3675,7 +3779,7 @@ async function recordApiKeyUsage(store, id8, promptTokens, completionTokens) {
        completion_tokens = completion_tokens + ?,
        last_used_at = ?
      WHERE id = ?`,
-    [promptTokens | 0, completionTokens | 0, now(), id8]
+    [promptTokens | 0, completionTokens | 0, now(), id11]
   );
 }
 __name(recordApiKeyUsage, "recordApiKeyUsage");
@@ -3746,19 +3850,20 @@ async function requestStats(store, limit = 500) {
 __name(requestStats, "requestStats");
 async function reliabilitySince(store, sinceIso) {
   const rows = await store.all(
-    `SELECT requested_model, status, latency_ms, stream,
+    `SELECT requested_model, provider_id, model_id, status, latency_ms, stream,
             prompt_tokens, completion_tokens, cost_usd, list_usd
        FROM request_log WHERE ts >= ? ORDER BY id DESC LIMIT ?`,
     [sinceIso, LOG_KEEP + 1]
   );
-  const makeSummary = /* @__PURE__ */ __name(() => ({
+  const makeSummary = /* @__PURE__ */ __name((withPairs) => ({
     requests: 0,
     successes: 0,
     ttft: [],
     prompt_tokens: 0,
     completion_tokens: 0,
     cost_usd: 0,
-    list_usd: 0
+    list_usd: 0,
+    pairs: withPairs ? /* @__PURE__ */ new Map() : null
   }), "makeSummary");
   const add = /* @__PURE__ */ __name((summary, row) => {
     summary.requests++;
@@ -3777,7 +3882,7 @@ async function reliabilitySince(store, sinceIso) {
     const samples = summary.ttft.sort((a, b) => a - b);
     const middle = Math.floor(samples.length / 2);
     const ttftMedian = samples.length ? samples.length % 2 ? samples[middle] : (samples[middle - 1] + samples[middle]) / 2 : null;
-    return {
+    const out = {
       requests: summary.requests,
       successes: summary.successes,
       success_rate: summary.requests ? Math.round(summary.successes * 1e3 / summary.requests) / 10 : null,
@@ -3785,11 +3890,20 @@ async function reliabilitySince(store, sinceIso) {
       ttft_samples: samples.length,
       prompt_tokens: summary.prompt_tokens,
       completion_tokens: summary.completion_tokens,
+      tokens: summary.prompt_tokens + summary.completion_tokens,
       cost_usd: summary.cost_usd,
       list_usd: summary.list_usd
     };
+    if (summary.pairs) {
+      out.pairs = Array.from(summary.pairs.values()).map((pair) => ({
+        provider_id: pair.provider_id,
+        model_id: pair.model_id,
+        ...finish(pair)
+      })).sort((a, b) => b.requests - a.requests || a.provider_id.localeCompare(b.provider_id) || a.model_id.localeCompare(b.model_id));
+    }
+    return out;
   }, "finish");
-  const overall = makeSummary();
+  const overall = makeSummary(false);
   const byRequestedModel = /* @__PURE__ */ new Map();
   for (const row of rows) {
     add(overall, row);
@@ -3797,10 +3911,21 @@ async function reliabilitySince(store, sinceIso) {
     if (!name) continue;
     let summary = byRequestedModel.get(name);
     if (!summary) {
-      summary = makeSummary();
+      summary = makeSummary(true);
       byRequestedModel.set(name, summary);
     }
     add(summary, row);
+    if (row.provider_id) {
+      const pairKey = row.provider_id + "\0" + (row.model_id || "");
+      let pair = summary.pairs.get(pairKey);
+      if (!pair) {
+        pair = makeSummary(false);
+        pair.provider_id = row.provider_id;
+        pair.model_id = row.model_id || "";
+        summary.pairs.set(pairKey, pair);
+      }
+      add(pair, row);
+    }
   }
   return {
     overall: finish(overall),
@@ -3855,6 +3980,10 @@ async function searchRequestLog(store, opts = {}) {
     params.push(String(opts.format));
   }
   if (opts.stream === true) where.push("stream = 1");
+  if (opts.requested) {
+    where.push("requested_model = ?");
+    params.push(String(opts.requested));
+  }
   if (opts.q) {
     where.push("(requested_model LIKE ? OR model_id LIKE ? OR provider_id LIKE ? OR client LIKE ?)");
     const like = "%" + String(opts.q).replace(/[%_]/g, "") + "%";
@@ -3868,6 +3997,16 @@ async function searchRequestLog(store, opts = {}) {
   );
 }
 __name(searchRequestLog, "searchRequestLog");
+async function requestedNames(store, limit = 200) {
+  const rows = await store.all(
+    `SELECT DISTINCT requested_model FROM request_log
+      WHERE requested_model IS NOT NULL AND requested_model <> ''
+      ORDER BY requested_model LIMIT ?`,
+    [Math.min(limit | 0 || 200, 500)]
+  );
+  return rows.map((row) => row.requested_model);
+}
+__name(requestedNames, "requestedNames");
 var LOG_KEEP = 5e3;
 function maybeTrimRequestLog(store, chance = 0.02) {
   if (Math.random() >= chance) return Promise.resolve();
@@ -3909,8 +4048,8 @@ async function createUser(store, u) {
   );
 }
 __name(createUser, "createUser");
-async function getUserById(store, id8) {
-  return store.first("SELECT * FROM users WHERE id = ?", [id8]);
+async function getUserById(store, id11) {
+  return store.first("SELECT * FROM users WHERE id = ?", [id11]);
 }
 __name(getUserById, "getUserById");
 async function getUserByEmail(store, email) {
@@ -3926,16 +4065,16 @@ async function countUsers(store) {
   return (row && row.n) | 0;
 }
 __name(countUsers, "countUsers");
-async function updateUserPlan(store, id8, plan, expiresAt) {
-  await store.run("UPDATE users SET plan = ?, plan_expires_at = ? WHERE id = ?", [plan, expiresAt || null, id8]);
+async function updateUserPlan(store, id11, plan, expiresAt) {
+  await store.run("UPDATE users SET plan = ?, plan_expires_at = ? WHERE id = ?", [plan, expiresAt || null, id11]);
 }
 __name(updateUserPlan, "updateUserPlan");
-async function updateUserStatus(store, id8, status) {
-  await store.run("UPDATE users SET status = ? WHERE id = ?", [status, id8]);
+async function updateUserStatus(store, id11, status) {
+  await store.run("UPDATE users SET status = ? WHERE id = ?", [status, id11]);
 }
 __name(updateUserStatus, "updateUserStatus");
-async function touchUserLogin(store, id8) {
-  await store.run("UPDATE users SET last_login_at = ? WHERE id = ?", [now(), id8]);
+async function touchUserLogin(store, id11) {
+  await store.run("UPDATE users SET last_login_at = ? WHERE id = ?", [now(), id11]);
 }
 __name(touchUserLogin, "touchUserLogin");
 async function setKeyOwner(store, apiKeyId, userId) {
@@ -3949,7 +4088,7 @@ async function setKeyOwner(store, apiKeyId, userId) {
 __name(setKeyOwner, "setKeyOwner");
 async function getKeyOwner(store, apiKeyId) {
   const h = hotOf(store);
-  const nowMs = Date.now();
+  const nowMs = clockNow();
   const hit = h.owners.get(apiKeyId);
   if (fresh(hit, nowMs)) return hit.value;
   const row = await store.first("SELECT user_id FROM key_owners WHERE api_key_id = ?", [apiKeyId]);
@@ -3991,12 +4130,12 @@ async function recordAccountUsage(store, userId, d = {}) {
        requests = requests + excluded.requests,
        prompt_tokens = prompt_tokens + excluded.prompt_tokens,
        completion_tokens = completion_tokens + excluded.completion_tokens`,
-    [userId, hourKey(Date.now()), d.requests | 0, d.prompt_tokens | 0, d.completion_tokens | 0]
+    [userId, hourKey(clockNow()), d.requests | 0, d.prompt_tokens | 0, d.completion_tokens | 0]
   );
 }
 __name(recordAccountUsage, "recordAccountUsage");
 async function accountUsageWindow(store, userId, windowHours) {
-  const since = hourKey(Date.now() - Math.max(1, windowHours | 0) * 36e5);
+  const since = hourKey(clockNow() - Math.max(1, windowHours | 0) * 36e5);
   const row = await store.first(
     `SELECT COALESCE(SUM(requests), 0) AS requests,
             COALESCE(SUM(prompt_tokens), 0) + COALESCE(SUM(completion_tokens), 0) AS tokens,
@@ -4014,7 +4153,7 @@ async function accountUsageWindow(store, userId, windowHours) {
 }
 __name(accountUsageWindow, "accountUsageWindow");
 async function accountUsageByUser(store, windowHours) {
-  const since = hourKey(Date.now() - Math.max(1, windowHours | 0) * 36e5);
+  const since = hourKey(clockNow() - Math.max(1, windowHours | 0) * 36e5);
   return store.all(
     `SELECT user_id,
             COALESCE(SUM(requests), 0) AS requests,
@@ -4031,7 +4170,7 @@ function maybePruneAccountUsage(store, chance = 0.02) {
 }
 __name(maybePruneAccountUsage, "maybePruneAccountUsage");
 async function pruneAccountUsage(store, keepHours) {
-  const since = hourKey(Date.now() - Math.max(24, keepHours | 0) * 36e5);
+  const since = hourKey(clockNow() - Math.max(24, keepHours | 0) * 36e5);
   await store.run("DELETE FROM account_usage WHERE hour < ?", [since]);
 }
 __name(pruneAccountUsage, "pruneAccountUsage");
@@ -4059,11 +4198,11 @@ async function getOrderByReference(store, reference) {
   return store.first("SELECT * FROM orders WHERE reference = ?", [reference]);
 }
 __name(getOrderByReference, "getOrderByReference");
-async function markOrderPaid(store, id8, reference) {
+async function markOrderPaid(store, id11, reference) {
   const r = await store.run(
     `UPDATE orders SET status = 'paid', paid_at = ?, reference = CASE WHEN ? = '' THEN reference ELSE ? END
       WHERE id = ? AND status != 'paid'`,
-    [now(), reference || "", reference || "", id8]
+    [now(), reference || "", reference || "", id11]
   );
   return r.changes > 0;
 }
@@ -4072,6 +4211,198 @@ async function listUserOrders(store, userId, limit = 20) {
   return store.all("SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT ?", [userId, Math.min(limit | 0 || 20, 100)]);
 }
 __name(listUserOrders, "listUserOrders");
+async function loadQuotaLearned(store) {
+  return store.all("SELECT * FROM quota_learned", []);
+}
+__name(loadQuotaLearned, "loadQuotaLearned");
+async function upsertQuotaLearned(store, rows) {
+  const list = (rows || []).filter((r) => r && r.provider_id && r.key_hash);
+  if (!list.length) return 0;
+  await store.batch(list.map((r) => ({
+    sql: `INSERT INTO quota_learned
+        (provider_id, key_hash, model_key, limit_requests, limit_tokens, remaining_requests, remaining_tokens, window_reset_at, source, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(provider_id, key_hash, model_key) DO UPDATE SET
+        limit_requests = excluded.limit_requests,
+        limit_tokens = excluded.limit_tokens,
+        remaining_requests = excluded.remaining_requests,
+        remaining_tokens = excluded.remaining_tokens,
+        window_reset_at = excluded.window_reset_at,
+        source = excluded.source,
+        updated_at = excluded.updated_at`,
+    params: [
+      r.provider_id,
+      r.key_hash,
+      r.model_key || "*",
+      r.limit_requests ?? null,
+      r.limit_tokens ?? null,
+      r.remaining_requests ?? null,
+      r.remaining_tokens ?? null,
+      r.window_reset_at || null,
+      r.source || "header",
+      r.updated_at || now()
+    ]
+  })));
+  return list.length;
+}
+__name(upsertQuotaLearned, "upsertQuotaLearned");
+var usd = /* @__PURE__ */ __name((n) => Math.round(Math.max(0, Number(n) || 0) * 1e6) / 1e6, "usd");
+async function getPaidSpend(store, dayUtc, scope = "global") {
+  return store.first("SELECT * FROM paid_spend_daily WHERE day_utc = ? AND scope = ?", [dayUtc, scope]);
+}
+__name(getPaidSpend, "getPaidSpend");
+async function reservePaidSpend(store, { dayUtc, scope = "global", usd: amount, cap, at }) {
+  const hold = usd(amount);
+  const limit = usd(cap);
+  const ts = at || now();
+  const out = await store.batch([
+    { sql: `INSERT INTO paid_spend_daily (day_utc, scope, reserved_usd, spent_usd, updated_at)
+            VALUES (?, ?, 0, 0, ?) ON CONFLICT(day_utc, scope) DO NOTHING`, params: [dayUtc, scope, ts] },
+    {
+      sql: `UPDATE paid_spend_daily SET reserved_usd = reserved_usd + ?, updated_at = ?
+             WHERE day_utc = ? AND scope = ? AND (reserved_usd + spent_usd + ?) <= ?`,
+      params: [hold, ts, dayUtc, scope, hold, limit]
+    },
+    { sql: "SELECT reserved_usd, spent_usd FROM paid_spend_daily WHERE day_utc = ? AND scope = ?", params: [dayUtc, scope] }
+  ]);
+  const row = out[2] && out[2].results && out[2].results[0] || { reserved_usd: 0, spent_usd: 0 };
+  return { ok: !!(out[1] && out[1].changes), reserved_usd: row.reserved_usd, spent_usd: row.spent_usd };
+}
+__name(reservePaidSpend, "reservePaidSpend");
+async function settlePaidSpend(store, { dayUtc, scope = "global", reserved, actual, at }) {
+  await store.batch([{
+    sql: `UPDATE paid_spend_daily SET reserved_usd = MAX(0, reserved_usd - ?), spent_usd = spent_usd + ?, updated_at = ?
+           WHERE day_utc = ? AND scope = ?`,
+    params: [usd(reserved), usd(actual), at || now(), dayUtc, scope]
+  }]);
+}
+__name(settlePaidSpend, "settlePaidSpend");
+async function releasePaidSpend(store, { dayUtc, scope = "global", reserved, at }) {
+  await store.batch([{
+    sql: `UPDATE paid_spend_daily SET reserved_usd = MAX(0, reserved_usd - ?), updated_at = ?
+           WHERE day_utc = ? AND scope = ?`,
+    params: [usd(reserved), at || now(), dayUtc, scope]
+  }]);
+}
+__name(releasePaidSpend, "releasePaidSpend");
+function availableCredits(row) {
+  if (!row) return 0;
+  return Math.max(0, (row.balance | 0) - (row.held | 0) - (row.overdraft | 0));
+}
+__name(availableCredits, "availableCredits");
+async function getCredits(store, userId) {
+  return store.first("SELECT * FROM account_credits WHERE user_id = ?", [userId]);
+}
+__name(getCredits, "getCredits");
+async function listCredits(store) {
+  return store.all("SELECT * FROM account_credits", []);
+}
+__name(listCredits, "listCredits");
+async function grantCredits(store, { userId, amount, kind = "grant", ref: ref2 = "", idempotencyKey = null, meta = "", expiresAt = null, at }) {
+  const n = Math.round(Number(amount) || 0);
+  if (!userId || n <= 0) return { ok: false, granted: 0 };
+  const ts = at || now();
+  const out = await store.batch([
+    { sql: "INSERT OR IGNORE INTO account_credits (user_id, balance, held, overdraft, updated_at) VALUES (?, 0, 0, 0, ?)", params: [userId, ts] },
+    {
+      sql: `INSERT OR IGNORE INTO credit_ledger (user_id, ts, kind, amount, balance_after, ref, idempotency_key, expires_at, meta)
+            SELECT ?, ?, ?, ?, balance + ?, ?, ?, ?, ? FROM account_credits WHERE user_id = ?`,
+      params: [userId, ts, kind, n, n, ref2, idempotencyKey, expiresAt, meta, userId]
+    },
+    { sql: "UPDATE account_credits SET balance = balance + ?, updated_at = ? WHERE user_id = ? AND changes() = 1", params: [n, ts, userId] },
+    { sql: "SELECT balance, held, overdraft FROM account_credits WHERE user_id = ?", params: [userId] }
+  ]);
+  const row = out[3] && out[3].results && out[3].results[0] || { balance: 0, held: 0, overdraft: 0 };
+  const granted = out[2] && out[2].changes ? n : 0;
+  return { ok: granted > 0, granted, ...row };
+}
+__name(grantCredits, "grantCredits");
+async function reserveCredits(store, { userId, requestId, amount, expiresAt = null, meta = "", at }) {
+  const n = Math.round(Number(amount) || 0);
+  if (!userId || !requestId || n <= 0) return { ok: false };
+  const ts = at || now();
+  const out = await store.batch([
+    { sql: "INSERT OR IGNORE INTO account_credits (user_id, balance, held, overdraft, updated_at) VALUES (?, 0, 0, 0, ?)", params: [userId, ts] },
+    {
+      sql: `UPDATE account_credits SET held = held + ?, updated_at = ?
+             WHERE user_id = ? AND MAX(0, balance - held - overdraft) >= ?
+               AND NOT EXISTS (SELECT 1 FROM credit_holds WHERE request_id = ?)`,
+      params: [n, ts, userId, n, requestId]
+    },
+    {
+      sql: `INSERT INTO credit_holds (request_id, user_id, amount, status, created_at, expires_at, meta)
+             SELECT ?, ?, ?, 'held', ?, ?, ? WHERE changes() = 1`,
+      params: [requestId, userId, n, ts, expiresAt, meta]
+    },
+    { sql: "SELECT balance, held, overdraft FROM account_credits WHERE user_id = ?", params: [userId] }
+  ]);
+  const row = out[3] && out[3].results && out[3].results[0] || { balance: 0, held: 0, overdraft: 0 };
+  return { ok: !!(out[1] && out[1].changes), ...row };
+}
+__name(reserveCredits, "reserveCredits");
+async function settleCredits(store, { requestId, actual, meta = "", at }) {
+  const n = Math.max(0, Math.round(Number(actual) || 0));
+  const ts = at || now();
+  const out = await store.batch([
+    { sql: "UPDATE credit_holds SET status = 'settled' WHERE request_id = ? AND status = 'held'", params: [requestId] },
+    {
+      sql: `INSERT OR IGNORE INTO credit_ledger (user_id, ts, kind, amount, balance_after, ref, idempotency_key, meta)
+            SELECT h.user_id, ?, 'debit',
+              -MIN(?, MAX(0, a.balance - (a.held - h.amount))),
+              a.balance - MIN(?, MAX(0, a.balance - (a.held - h.amount))),
+              h.request_id, 'credit:settle:' || h.request_id, ?
+            FROM credit_holds h JOIN account_credits a ON a.user_id = h.user_id
+            WHERE h.request_id = ? AND changes() = 1`,
+      params: [ts, n, n, meta, requestId]
+    },
+    {
+      sql: `UPDATE account_credits SET
+              overdraft = overdraft + MAX(0, ? - MIN(?, MAX(0, balance - (held - (SELECT amount FROM credit_holds WHERE request_id = ?))))),
+              balance = balance - MIN(?, MAX(0, balance - (held - (SELECT amount FROM credit_holds WHERE request_id = ?)))),
+              held = MAX(0, held - (SELECT amount FROM credit_holds WHERE request_id = ?)),
+              updated_at = ?
+            WHERE user_id = (SELECT user_id FROM credit_holds WHERE request_id = ?) AND changes() = 1`,
+      params: [n, n, requestId, n, requestId, requestId, ts, requestId]
+    },
+    { sql: "SELECT a.balance, a.held, a.overdraft FROM account_credits a JOIN credit_holds h ON h.user_id = a.user_id WHERE h.request_id = ?", params: [requestId] }
+  ]);
+  const row = out[3] && out[3].results && out[3].results[0] || { balance: 0, held: 0, overdraft: 0 };
+  return { ok: true, ...row };
+}
+__name(settleCredits, "settleCredits");
+async function releaseCredits(store, { requestId, at }) {
+  const ts = at || now();
+  const out = await store.batch([
+    { sql: "UPDATE credit_holds SET status = 'released' WHERE request_id = ? AND status = 'held'", params: [requestId] },
+    {
+      sql: `UPDATE account_credits SET held = MAX(0, held - (SELECT amount FROM credit_holds WHERE request_id = ?)), updated_at = ?
+             WHERE user_id = (SELECT user_id FROM credit_holds WHERE request_id = ?) AND changes() = 1`,
+      params: [requestId, ts, requestId]
+    },
+    { sql: "SELECT a.balance, a.held, a.overdraft FROM account_credits a JOIN credit_holds h ON h.user_id = a.user_id WHERE h.request_id = ?", params: [requestId] }
+  ]);
+  const row = out[2] && out[2].results && out[2].results[0] || { balance: 0, held: 0, overdraft: 0 };
+  return { ok: true, ...row };
+}
+__name(releaseCredits, "releaseCredits");
+async function capacitySince(store, sinceIso) {
+  return store.all(
+    `SELECT provider_id, model_id,
+       COUNT(*) AS requests,
+       SUM(CASE WHEN (cost_usd IS NULL OR cost_usd = 0) AND COALESCE(list_usd, 0) >= 0 THEN 1 ELSE 0 END) AS free_requests,
+       SUM(CASE WHEN cost_usd > 0 THEN 1 ELSE 0 END) AS paid_requests,
+       COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+       COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+       COALESCE(SUM(cost_usd), 0) AS cost_usd,
+       COALESCE(SUM(list_usd), 0) AS list_usd,
+       SUM(CASE WHEN status = 429 THEN 1 ELSE 0 END) AS rate_limited,
+       AVG(CASE WHEN status = 200 AND latency_ms IS NOT NULL THEN latency_ms END) AS avg_latency_ms
+     FROM request_log WHERE ts >= ? AND provider_id IS NOT NULL
+     GROUP BY provider_id, model_id`,
+    [sinceIso]
+  );
+}
+__name(capacitySince, "capacitySince");
 
 // src/config.js
 var memo = { cfg: null, at: 0 };
@@ -4089,13 +4420,13 @@ async function loadConfig(store, { force = false } = {}) {
   if (memo.cfg && !force) return memo.cfg;
   const stored = await getConfig(store);
   if (stored) {
-    memo = { cfg: stored, at: Date.now() };
+    memo = { cfg: stored, at: clockNow() };
     return stored;
   }
   try {
     const seeded = seedConfig();
     await putConfig(store, seeded);
-    memo = { cfg: { ...seeded, fetched_at: (/* @__PURE__ */ new Date()).toISOString() }, at: Date.now() };
+    memo = { cfg: { ...seeded, fetched_at: (/* @__PURE__ */ new Date()).toISOString() }, at: clockNow() };
     return memo.cfg;
   } catch (err) {
     console.error("catalog could not be stored:", err && err.message ? err.message : String(err));
@@ -4117,7 +4448,13 @@ function validateConfig(body) {
     const models = [];
     for (const m of p.models) {
       if (!m || !m.model_id) throw new Error("provider " + p.provider_id + " has a model with no model_id");
-      models.push({ ...m, key: m.key || normalizeModelKey(m.model_id) });
+      models.push({
+        ...m,
+        key: m.key || normalizeModelKey(m.model_id),
+        // Recorded at the source so the band precedence never has to infer it
+        // from a tag string later. Catalog rows carry no service tier.
+        tier_source: m.tier_source || (Array.isArray(m.tags) && m.tags.length ? "catalog" : "unknown")
+      });
     }
     if (models.length) providers2.push({ ...p, api: p.api === "anthropic" || p.api === "kiro" || p.api === "qoder" ? p.api : "openai", models });
   }
@@ -4191,8 +4528,8 @@ function normalizeModelKey(modelId) {
   return key;
 }
 __name(normalizeModelKey, "normalizeModelKey");
-function modelKeyOf(id8, stripPath) {
-  let s = id8;
+function modelKeyOf(id11, stripPath) {
+  let s = id11;
   if (!s) return "";
   if (stripPath && s.indexOf("/") !== -1) s = s.slice(s.lastIndexOf("/") + 1);
   s = s.replace(/^@+/, "").replace(/:/g, "-");
@@ -4211,6 +4548,223 @@ function modelKeyOf(id8, stripPath) {
 }
 __name(modelKeyOf, "modelKeyOf");
 
+// src/plans.js
+var ACCESS_DEFAULTS = {
+  // The name the public site carries. Set it to the brand this gateway is sold
+  // under; the panel keeps calling itself TierMux Gateway.
+  site_name: "TierMux Gateway",
+  // PRIVATE BY DEFAULT. A gateway is a router first: unless the operator
+  // opens signups (Settings → Access), the storefront -- pricing, signup, the
+  // sell-side nav -- does not exist, and keys are issued by the operator.
+  // Flipping this to '1' turns the public site into a storefront.
+  public_signup: "0",
+  free_requests_per_day: 5e3,
+  free_tokens_per_day: 5e5,
+  // Per IP address, across every account that address uses. Stops one machine
+  // from crowding the endpoint without punishing shared offices.
+  burst_rpm: 100,
+  max_input_tokens: 32e3,
+  max_output_tokens: 8192,
+  keys_per_account: 5,
+  // Minor units, the way the payment provider counts money: 900 = $9.00,
+  // 500000 = ₦5,000.
+  pro_price_minor: 900,
+  pro_currency: "USD",
+  pro_days: 30,
+  pro_tokens: 3e7,
+  signups_per_hour: 12,
+  // Hosted service switches. Both default to the self-hosted behaviour, so an
+  // existing install is never silently turned into a hosted one.
+  hosted_mode: "0",
+  public_model_aliases: "0",
+  // Band access per plan. Free is clamped to the cheaper bands by default;
+  // no setting can hand Free a band its default did not include except
+  // frontier, which is never accepted for Free.
+  free_bands: "small,mid",
+  pro_bands: "small,mid,strong",
+  // Free-first scheduling: effective-free upstreams are tried before paid
+  // ones whenever the pool has them.
+  free_first: "1",
+  // Share of the global free pool withheld from Free-plan traffic so Pro and
+  // the operator still have capacity when many free accounts are busy.
+  free_pool_reserve_pct: 25,
+  // USD per UTC day across customer paid-reserve traffic. '0' (or anything
+  // invalid) disables the paid reserve entirely -- it never fails open.
+  paid_daily_usd_cap: "0",
+  // May a slow free attempt be raced with a paid one? Off by default: a slow
+  // free answer must never quietly become a paid one.
+  hedge_to_paid: "0",
+  // Ordered band rules and the normalized-key quality map, stored as JSON
+  // text exactly as the panel saves them.
+  band_rules: "[]",
+  quality_map: "{}",
+  // Credits, in whole credits. Exact rates are a business decision; the shape
+  // is { input_per_1k: { band: n }, output_per_1k: { band: n } }.
+  credit_rates: "{}",
+  pro_included_credits: 0,
+  free_trial_credits: 0
+};
+var NUMBERS = {
+  free_requests_per_day: [0, 1e7],
+  free_tokens_per_day: [0, 1e9],
+  burst_rpm: [0, 1e5],
+  max_input_tokens: [0, 2e7],
+  max_output_tokens: [0, 1e6],
+  keys_per_account: [1, 100],
+  pro_price_minor: [0, 1e8],
+  pro_days: [1, 3650],
+  pro_tokens: [0, 1e11],
+  signups_per_hour: [0, 1e4],
+  free_pool_reserve_pct: [0, 90],
+  pro_included_credits: [0, 1e8],
+  free_trial_credits: [0, 1e8]
+};
+var FREE_WINDOW_HOURS = 24;
+var PRO_WINDOW_HOURS = 24 * 30;
+function num(raw2, fallback, min, max) {
+  const n = Number(raw2);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+__name(num, "num");
+var BANDS = ["frontier", "strong", "mid", "small"];
+function parseBands(raw2, fallback, { allowFrontier = true } = {}) {
+  const list = String(raw2 == null ? "" : raw2).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const def = BANDS.filter((b) => String(fallback == null ? "" : fallback).toLowerCase().split(",").map((s) => s.trim()).indexOf(b) !== -1);
+  if (!list.length) return def;
+  if (list.some((b) => BANDS.indexOf(b) === -1)) return def;
+  if (!allowFrontier && list.indexOf("frontier") !== -1) return def;
+  return BANDS.filter((b) => list.indexOf(b) !== -1);
+}
+__name(parseBands, "parseBands");
+function clampBand(requested, allowed) {
+  const list = BANDS.filter((b) => (Array.isArray(allowed) && allowed.length ? allowed : BANDS).indexOf(b) !== -1);
+  const at = BANDS.indexOf(String(requested || ""));
+  if (at === -1) return list.indexOf("mid") !== -1 ? "mid" : list[0];
+  for (let i = at; i < BANDS.length; i++) if (list.indexOf(BANDS[i]) !== -1) return BANDS[i];
+  return list[list.length - 1];
+}
+__name(clampBand, "clampBand");
+function allowedBandsFor(plan, access) {
+  if (!access) return BANDS;
+  return plan === "pro" ? access.proBandList : access.freeBandList;
+}
+__name(allowedBandsFor, "allowedBandsFor");
+function boolStr(raw2, fallback) {
+  if (raw2 === void 0 || raw2 === null) return fallback;
+  const s = String(raw2).trim().toLowerCase();
+  if (s === "1" || s === "true" || s === "on" || s === "yes") return "1";
+  if (s === "0" || s === "false" || s === "off" || s === "no" || s === "") return "0";
+  return fallback;
+}
+__name(boolStr, "boolStr");
+function usdCap(raw2) {
+  const s = String(raw2 == null ? "" : raw2).trim();
+  if (!/^\d+(\.\d+)?$/.test(s)) return "0";
+  return Number(s) > 0 ? s : "0";
+}
+__name(usdCap, "usdCap");
+function accessSettings(settings = {}) {
+  const out = {};
+  for (const [key, [min, max]] of Object.entries(NUMBERS)) {
+    out[key] = num(settings[key], ACCESS_DEFAULTS[key], min, max);
+  }
+  out.public_signup = settings.public_signup === void 0 ? ACCESS_DEFAULTS.public_signup : String(settings.public_signup);
+  out.site_name = String(settings.site_name || ACCESS_DEFAULTS.site_name).slice(0, 48);
+  out.paystack_secret = String(settings.paystack_secret || "");
+  out.hosted_mode = boolStr(settings.hosted_mode, ACCESS_DEFAULTS.hosted_mode);
+  out.public_model_aliases = boolStr(settings.public_model_aliases, ACCESS_DEFAULTS.public_model_aliases);
+  out.free_first = boolStr(settings.free_first, ACCESS_DEFAULTS.free_first);
+  out.free_first_set = settings.free_first !== void 0;
+  out.hedge_to_paid = boolStr(settings.hedge_to_paid, ACCESS_DEFAULTS.hedge_to_paid);
+  out.freeBandList = parseBands(settings.free_bands, ACCESS_DEFAULTS.free_bands, { allowFrontier: false });
+  out.proBandList = parseBands(settings.pro_bands, ACCESS_DEFAULTS.pro_bands);
+  out.free_bands = out.freeBandList.join(",");
+  out.pro_bands = out.proBandList.join(",");
+  out.paid_daily_usd_cap = usdCap(settings.paid_daily_usd_cap);
+  out.band_rules = String(settings.band_rules == null ? ACCESS_DEFAULTS.band_rules : settings.band_rules);
+  out.quality_map = String(settings.quality_map == null ? ACCESS_DEFAULTS.quality_map : settings.quality_map);
+  out.credit_rates = String(settings.credit_rates == null ? ACCESS_DEFAULTS.credit_rates : settings.credit_rates);
+  return out;
+}
+__name(accessSettings, "accessSettings");
+function planOf(user, nowMs = clockNow()) {
+  if (!user) return "free";
+  if (String(user.plan || "free") !== "pro") return "free";
+  const expires = Date.parse(user.plan_expires_at || "");
+  return Number.isFinite(expires) && expires > nowMs ? "pro" : "free";
+}
+__name(planOf, "planOf");
+function limitsFor(plan, access) {
+  if (plan === "pro") {
+    return {
+      window_hours: PRO_WINDOW_HOURS,
+      // 0 means unlimited: Pro has no daily request quota, only the fair-use
+      // token ceiling over its 30-day window.
+      requests_per_window: 0,
+      tokens_per_window: access.pro_tokens,
+      max_input_tokens: access.max_input_tokens,
+      max_output_tokens: access.max_output_tokens
+    };
+  }
+  return {
+    window_hours: FREE_WINDOW_HOURS,
+    requests_per_window: access.free_requests_per_day,
+    tokens_per_window: access.free_tokens_per_day,
+    max_input_tokens: access.max_input_tokens,
+    max_output_tokens: access.max_output_tokens
+  };
+}
+__name(limitsFor, "limitsFor");
+function priceLabel(minor, currency) {
+  const n = (Number(minor) || 0) / 100;
+  const c = String(currency || "USD").toUpperCase();
+  const sym = { USD: "$", EUR: "\u20AC", GBP: "\xA3", NGN: "\u20A6", KES: "KSh ", GHS: "GH\u20B5 ", ZAR: "R " }[c];
+  if (sym) return sym + (c === "KES" || c === "GHS" ? n.toLocaleString(void 0, { maximumFractionDigits: 0 }) : n.toFixed(n % 1 ? 2 : 0));
+  return n.toFixed(n % 1 ? 2 : 0) + " " + c;
+}
+__name(priceLabel, "priceLabel");
+function compact(n) {
+  const v = Number(n) || 0;
+  if (v >= 1e9) return Math.round(v / 1e7) / 100 + "B";
+  if (v >= 1e6) return Math.round(v / 1e5) / 10 + "M";
+  if (v >= 1e4) return Math.round(v / 1e3) + "k";
+  if (v >= 1e3) return Math.round(v / 100) / 10 + "k";
+  return String(v);
+}
+__name(compact, "compact");
+
+// src/lib/free.js
+function price(v) {
+  if (v === void 0 || v === null || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+__name(price, "price");
+function freeClassOf(model) {
+  if (!model || typeof model !== "object") return { free: false, source: "paid_unpriced" };
+  if (model.free_override === true) return { free: true, source: "override" };
+  const rawId = String(model.model_id || "");
+  if (/:free$/i.test(rawId.trim())) return { free: true, source: "variant_free" };
+  const input = price(model.input_price);
+  const output = price(model.output_price);
+  if (input !== null && input > 0 || output !== null && output > 0) return { free: false, source: "price" };
+  if (input === 0 && output === 0) return { free: true, source: "zero_price" };
+  if (model.free_override === false) return { free: false, source: "paid_unpriced" };
+  return model.free ? { free: true, source: "assumed_free" } : { free: false, source: "paid_unpriced" };
+}
+__name(freeClassOf, "freeClassOf");
+function applyFreeMapping(providers2) {
+  return (providers2 || []).map((p) => ({
+    ...p,
+    models: (p.models || []).map((m) => {
+      const cls = freeClassOf(m);
+      return { ...m, effective_free: cls.free, free_source: cls.source };
+    })
+  }));
+}
+__name(applyFreeMapping, "applyFreeMapping");
+
 // src/lib/affinity.js
 var AFFINITY_TTL_MS = 2 * 60 * 60 * 1e3;
 var AFFINITY_MAX = 5e3;
@@ -4219,7 +4773,7 @@ function resetAffinity() {
   sessions.clear();
 }
 __name(resetAffinity, "resetAffinity");
-function affinityFor(key, nowMs = Date.now()) {
+function affinityFor(key, nowMs = clockNow()) {
   if (!key) return null;
   const s = sessions.get(key);
   if (!s) return null;
@@ -4230,7 +4784,7 @@ function affinityFor(key, nowMs = Date.now()) {
   return s;
 }
 __name(affinityFor, "affinityFor");
-function rememberAffinity(key, providerId, modelId, nowMs = Date.now()) {
+function rememberAffinity(key, providerId, modelId, nowMs = clockNow()) {
   if (!key || !providerId || !modelId) return;
   sessions.delete(key);
   sessions.set(key, { provider_id: providerId, model_id: modelId, at: nowMs });
@@ -4462,7 +5016,7 @@ function usableKeyCount(providerId, keyCount2) {
   return Math.max(0, total - off2);
 }
 __name(usableKeyCount, "usableKeyCount");
-function readyKeyCount(providerId, keyCount2, nowMs = Date.now()) {
+function readyKeyCount(providerId, keyCount2, nowMs = clockNow()) {
   const total = usableKeyCount(providerId, keyCount2);
   const p = providers.get(providerId);
   if (!p) return total;
@@ -4473,14 +5027,139 @@ function readyKeyCount(providerId, keyCount2, nowMs = Date.now()) {
   return Math.max(0, total - parked);
 }
 __name(readyKeyCount, "readyKeyCount");
-function circuitAllows(providerId, nowMs = Date.now()) {
+var learnedQuota = /* @__PURE__ */ new Map();
+var learnedDirty = /* @__PURE__ */ new Set();
+var providerKeyHashes = /* @__PURE__ */ new Map();
+var learnedKey = /* @__PURE__ */ __name((pid2, hash, modelKey) => pid2 + "|" + hash + "|" + (modelKey || "*"), "learnedKey");
+function setProviderKeyHashes(providerId, hashes) {
+  providerKeyHashes.set(providerId, Array.isArray(hashes) ? hashes.slice() : []);
+}
+__name(setProviderKeyHashes, "setProviderKeyHashes");
+function hydrateQuotaLearned(rows) {
+  if (learnedQuota.size || !Array.isArray(rows)) return false;
+  for (const r of rows) {
+    if (!r || !r.provider_id || !r.key_hash) continue;
+    learnedQuota.set(learnedKey(r.provider_id, r.key_hash, r.model_key), { ...r, model_key: r.model_key || "*" });
+  }
+  return true;
+}
+__name(hydrateQuotaLearned, "hydrateQuotaLearned");
+function learnedQuotaRow(providerId, keyHash, modelKey) {
+  return learnedQuota.get(learnedKey(providerId, keyHash, modelKey)) || null;
+}
+__name(learnedQuotaRow, "learnedQuotaRow");
+function activeLearned(providerId, keyHash, modelKey, nowMs) {
+  const r = learnedQuotaRow(providerId, keyHash, modelKey);
+  if (!r) return null;
+  const at = r.window_reset_at ? Date.parse(r.window_reset_at) : NaN;
+  if (Number.isFinite(at) && at <= nowMs) {
+    return { ...r, remaining_requests: r.limit_requests, remaining_tokens: r.limit_tokens, window_reset_at: null };
+  }
+  return r;
+}
+__name(activeLearned, "activeLearned");
+function keyLearnedSpent(providerId, keyHash, modelKey, nowMs = clockNow()) {
+  const r = activeLearned(providerId, keyHash, modelKey, nowMs);
+  if (!r) return false;
+  return r.remaining_requests === 0 || r.remaining_tokens === 0;
+}
+__name(keyLearnedSpent, "keyLearnedSpent");
+function keyLearnedReadyAt(providerId, keyHash, modelKey, nowMs = clockNow()) {
+  const r = learnedQuotaRow(providerId, keyHash, modelKey);
+  if (!r || !r.window_reset_at) return 0;
+  const at = Date.parse(r.window_reset_at);
+  return Number.isFinite(at) && at > nowMs ? at : 0;
+}
+__name(keyLearnedReadyAt, "keyLearnedReadyAt");
+function noteLearnedQuota(providerId, keyHash, modelKey, patch, nowMs = clockNow()) {
+  if (!providerId || !keyHash) return null;
+  const k = learnedKey(providerId, keyHash, modelKey);
+  const prev = learnedQuota.get(k) || {
+    provider_id: providerId,
+    key_hash: keyHash,
+    model_key: modelKey || "*",
+    limit_requests: null,
+    limit_tokens: null,
+    remaining_requests: null,
+    remaining_tokens: null,
+    window_reset_at: null,
+    source: "header",
+    updated_at: null
+  };
+  const next = { ...prev };
+  for (const f of ["limit_requests", "limit_tokens", "remaining_requests", "remaining_tokens"]) {
+    if (patch[f] === void 0 || patch[f] === null) continue;
+    const n = Number(patch[f]);
+    if (Number.isFinite(n)) next[f] = Math.max(0, Math.round(n));
+  }
+  if (patch.window_reset_at !== void 0) next.window_reset_at = patch.window_reset_at || null;
+  if (patch.source) next.source = String(patch.source).slice(0, 16);
+  next.updated_at = new Date(nowMs).toISOString();
+  learnedQuota.set(k, next);
+  learnedDirty.add(k);
+  return next;
+}
+__name(noteLearnedQuota, "noteLearnedQuota");
+function pendingLearnedQuota() {
+  return [...learnedDirty].map((k) => learnedQuota.get(k)).filter(Boolean);
+}
+__name(pendingLearnedQuota, "pendingLearnedQuota");
+function clearPendingLearnedQuota() {
+  learnedDirty.clear();
+}
+__name(clearPendingLearnedQuota, "clearPendingLearnedQuota");
+function aggregateLearnedQuota(providerId, modelKey, nowMs = clockNow()) {
+  const hashes = providerKeyHashes.get(providerId);
+  if (!hashes || !hashes.length) return null;
+  let any = false;
+  let knowReq = false;
+  let knowTok = false;
+  let remReq = 0;
+  let remTok = 0;
+  let limReq = 0;
+  let limTok = 0;
+  let nextReset = 0;
+  for (const hash of hashes) {
+    const r = activeLearned(providerId, hash, modelKey, nowMs) || activeLearned(providerId, hash, "*", nowMs);
+    if (!r) continue;
+    any = true;
+    if (r.limit_requests != null) limReq += r.limit_requests;
+    if (r.remaining_requests != null) {
+      knowReq = true;
+      remReq += r.remaining_requests;
+    }
+    if (r.limit_tokens != null) limTok += r.limit_tokens;
+    if (r.remaining_tokens != null) {
+      knowTok = true;
+      remTok += r.remaining_tokens;
+    }
+    const at = r.window_reset_at ? Date.parse(r.window_reset_at) : 0;
+    if (at > nowMs && (!nextReset || at < nextReset)) nextReset = at;
+  }
+  return any ? { remReq, remTok, limReq, limTok, knowReq, knowTok, nextReset } : null;
+}
+__name(aggregateLearnedQuota, "aggregateLearnedQuota");
+function freeCapacityAllows(providerId, modelId, limits, keyCount2, reservePct, nowMs = clockNow()) {
+  const pct = Math.max(0, Math.min(90, Number(reservePct) || 0));
+  if (!pct) return true;
+  const m = modelState(providerId, modelId);
+  rollWindows(m, nowMs);
+  const agg = aggregateLearnedQuota(providerId, limits && limits.key || modelId, nowMs);
+  const shares = Math.max(1, keyCount2 | 0);
+  const rpd = Number(limits && limits.rpd) || 0;
+  const capacity = agg && agg.limReq ? agg.limReq : rpd ? rpd * shares : UNMETERED_DAILY * shares;
+  const usable = capacity * (100 - pct) / 100;
+  return m.dayCount < usable;
+}
+__name(freeCapacityAllows, "freeCapacityAllows");
+function circuitAllows(providerId, nowMs = clockNow()) {
   const s = providerState(providerId);
   if (s.circuit === CIRCUIT.CLOSED) return true;
   if (s.circuit === CIRCUIT.OPEN) return nowMs >= s.cooldownUntil;
   return nowMs >= s.probeUntil;
 }
 __name(circuitAllows, "circuitAllows");
-function claimAttempt(providerId, nowMs = Date.now()) {
+function claimAttempt(providerId, nowMs = clockNow()) {
   const s = providerState(providerId);
   if (s.circuit === CIRCUIT.CLOSED) return true;
   if (s.circuit === CIRCUIT.OPEN) {
@@ -4496,7 +5175,7 @@ function claimAttempt(providerId, nowMs = Date.now()) {
   return true;
 }
 __name(claimAttempt, "claimAttempt");
-function modelAllows(providerId, modelId, nowMs = Date.now()) {
+function modelAllows(providerId, modelId, nowMs = clockNow()) {
   const p = providers.get(providerId);
   const m = p && p.models.get(modelId);
   return !m || nowMs >= m.cooldownUntil;
@@ -4531,7 +5210,7 @@ function recordSuccess(providerId, keyIndex, opts = {}) {
 }
 __name(recordSuccess, "recordSuccess");
 function recordFailure(providerId, keyIndex, kind, message, opts = {}) {
-  const nowMs = opts.nowMs || Date.now();
+  const nowMs = opts.nowMs || clockNow();
   const s = providerState(providerId);
   s.lastError = String(message || kind).slice(0, 200);
   const k = keyState(providerId, keyIndex);
@@ -4632,7 +5311,13 @@ function throughputOf(providerId, modelId) {
   return m ? m.throughput : 0;
 }
 __name(throughputOf, "throughputOf");
-function quotaAllows(providerId, modelId, limits, keyCount2, nowMs = Date.now()) {
+function quotaAllows(providerId, modelId, limits, keyCount2, nowMs = clockNow()) {
+  const agg = aggregateLearnedQuota(providerId, limits && limits.key || modelId, nowMs);
+  if (agg) {
+    if (agg.knowReq && agg.remReq <= 0) return false;
+    if (agg.knowTok && agg.remTok <= 0) return false;
+    return true;
+  }
   const rpm = Number(limits && limits.rpm) || 0;
   const rpd = Number(limits && limits.rpd) || 0;
   if (!rpm && !rpd) return true;
@@ -4644,7 +5329,16 @@ function quotaAllows(providerId, modelId, limits, keyCount2, nowMs = Date.now())
   return true;
 }
 __name(quotaAllows, "quotaAllows");
-function quotaHeadroom(providerId, modelId, limits, keyCount2, nowMs = Date.now()) {
+function learnedHeadroom(agg) {
+  let left = 1;
+  if (agg.knowReq) left = Math.min(left, agg.limReq ? agg.remReq / agg.limReq : agg.remReq > 0 ? 1 : 0);
+  if (agg.knowTok) left = Math.min(left, agg.limTok ? agg.remTok / agg.limTok : agg.remTok > 0 ? 1 : 0);
+  return Math.max(0, left);
+}
+__name(learnedHeadroom, "learnedHeadroom");
+function quotaHeadroom(providerId, modelId, limits, keyCount2, nowMs = clockNow()) {
+  const agg = aggregateLearnedQuota(providerId, limits && limits.key || modelId, nowMs);
+  if (agg) return learnedHeadroom(agg);
   const rpm = Number(limits && limits.rpm) || 0;
   const rpd = Number(limits && limits.rpd) || 0;
   if (!rpm && !rpd) return 1;
@@ -4658,7 +5352,9 @@ function quotaHeadroom(providerId, modelId, limits, keyCount2, nowMs = Date.now(
 }
 __name(quotaHeadroom, "quotaHeadroom");
 var UNMETERED_DAILY = 200;
-function usageShare(providerId, modelId, limits, keyCount2, nowMs = Date.now()) {
+function usageShare(providerId, modelId, limits, keyCount2, nowMs = clockNow()) {
+  const agg = aggregateLearnedQuota(providerId, limits && limits.key || modelId, nowMs);
+  if (agg) return 1 - learnedHeadroom(agg);
   const rpm = Number(limits && limits.rpm) || 0;
   const rpd = Number(limits && limits.rpd) || 0;
   if (rpm || rpd) return 1 - quotaHeadroom(providerId, modelId, limits, keyCount2, nowMs);
@@ -4674,7 +5370,7 @@ function recordSlow(providerId, modelId, ms) {
   dirty = true;
 }
 __name(recordSlow, "recordSlow");
-function noteRequest(providerId, modelId, keyIndex = null, nowMs = Date.now()) {
+function noteRequest(providerId, modelId, keyIndex = null, nowMs = clockNow()) {
   const m = modelState(providerId, modelId);
   rollWindows(m, nowMs);
   m.minuteCount++;
@@ -4701,7 +5397,7 @@ function rollKeyWindows(k, nowMs) {
   }
 }
 __name(rollKeyWindows, "rollKeyWindows");
-function keyQuotaSpent(providerId, index, limits, nowMs = Date.now()) {
+function keyQuotaSpent(providerId, index, limits, nowMs = clockNow()) {
   const rpm = Number(limits && limits.rpm) || 0;
   const rpd = Number(limits && limits.rpd) || 0;
   if (!rpm && !rpd) return false;
@@ -4712,7 +5408,7 @@ function keyQuotaSpent(providerId, index, limits, nowMs = Date.now()) {
   return false;
 }
 __name(keyQuotaSpent, "keyQuotaSpent");
-function keyReadyAt(providerId, index, limits, nowMs = Date.now()) {
+function keyReadyAt(providerId, index, limits, nowMs = clockNow()) {
   const k = keyState(providerId, index);
   const rpm = Number(limits && limits.rpm) || 0;
   const rpd = Number(limits && limits.rpd) || 0;
@@ -4743,7 +5439,7 @@ function rollWindows(m, nowMs) {
   }
 }
 __name(rollWindows, "rollWindows");
-function recordToolFailure(providerId, modelId, nowMs = Date.now()) {
+function recordToolFailure(providerId, modelId, nowMs = clockNow()) {
   const m = modelState(providerId, modelId);
   m.toolFails++;
   m.toolFailsUntil = nowMs + TOOL_DEMOTION_MS;
@@ -4759,7 +5455,7 @@ function recordToolSuccess(providerId, modelId) {
   dirty = true;
 }
 __name(recordToolSuccess, "recordToolSuccess");
-function toolDemotion(providerId, modelId, nowMs = Date.now()) {
+function toolDemotion(providerId, modelId, nowMs = clockNow()) {
   const p = providers.get(providerId);
   const m = p && p.models.get(modelId);
   return m && m.toolFails > 0 && nowMs < m.toolFailsUntil ? TOOL_DEMOTION_PENALTY : 0;
@@ -4767,7 +5463,7 @@ function toolDemotion(providerId, modelId, nowMs = Date.now()) {
 __name(toolDemotion, "toolDemotion");
 function snapshot() {
   const out = [];
-  const now2 = Date.now();
+  const now2 = clockNow();
   for (const s of providers.values()) {
     let toolFails = 0;
     let toolUntil = 0;
@@ -4837,8 +5533,8 @@ function serialize() {
       lastError: s.lastError,
       pointer: s.pointer,
       keys: [...s.keys.entries()].map(([i, k]) => [i, k.cooldownUntil, k.failCount, k.dead ? 1 : 0, k.deadCount, k.disabled ? 1 : 0, k.lastBadAt, k.minuteAt, k.minuteCount, k.dayAt, k.dayCount]),
-      models: [...s.models.entries()].map(([id8, m]) => [
-        id8,
+      models: [...s.models.entries()].map(([id11, m]) => [
+        id11,
         m.failCount,
         m.cooldownUntil,
         m.samples,
@@ -4908,6 +5604,9 @@ function hydrate(rows) {
 __name(hydrate, "hydrate");
 function resetState() {
   providers.clear();
+  learnedQuota.clear();
+  learnedDirty.clear();
+  providerKeyHashes.clear();
   resetAffinity();
   pendingDisables.clear();
   dirty = true;
@@ -4947,6 +5646,7 @@ function buildIndex(cfg) {
 __name(buildIndex, "buildIndex");
 var TIERS = ["frontier", "strong", "mid", "small", "unknown"];
 function tierOf(model) {
+  if (model && model.band) return model.band;
   const tags = Array.isArray(model && model.tags) ? model.tags : [];
   for (const t of tags) {
     const s = String(t).toLowerCase();
@@ -4955,6 +5655,17 @@ function tierOf(model) {
   return "unknown";
 }
 __name(tierOf, "tierOf");
+function isFreeModel(model) {
+  if (!model) return false;
+  if (model.effective_free !== void 0) return !!model.effective_free;
+  return freeClassOf(model).free;
+}
+__name(isFreeModel, "isFreeModel");
+function freeSourceOf(model) {
+  if (model && model.free_source) return model.free_source;
+  return freeClassOf(model).source;
+}
+__name(freeSourceOf, "freeSourceOf");
 var TIER_SCORE = { frontier: 1, strong: 0.75, mid: 0.5, small: 0.25, unknown: 0 };
 function isUtilityTier(tier) {
   return tier === "small" || tier === "unknown";
@@ -5007,6 +5718,20 @@ function isRetiredDynamicName(name) {
   return RETIRED_RE.test(String(name || "").trim().toLowerCase());
 }
 __name(isRetiredDynamicName, "isRetiredDynamicName");
+function bandsToTry(band, allowed) {
+  const order2 = ["frontier", "strong", "mid", "small"];
+  const at = order2.indexOf(String(band || ""));
+  if (at === -1) return Array.isArray(allowed) ? allowed.slice() : [];
+  if (!Array.isArray(allowed) || !allowed.length) return [band];
+  return order2.slice(at).filter((b) => allowed.indexOf(b) !== -1);
+}
+__name(bandsToTry, "bandsToTry");
+function bandAllowedModel(model, allowed) {
+  if (!Array.isArray(allowed) || !allowed.length) return true;
+  const t = tierOf(model);
+  return allowed.indexOf(t === "unknown" ? "mid" : t) !== -1;
+}
+__name(bandAllowedModel, "bandAllowedModel");
 function isReachable(cand, providerKeys) {
   if (cand.provider.keyless) return true;
   return readyKeyCount(cand.provider.provider_id, keyCount(cand, providerKeys)) > 0;
@@ -5036,7 +5761,7 @@ function scoreCandidate(c, opts, w) {
   if (!modelAllows(pid2, m.model_id)) score -= 60;
   if (!quotaAllows(pid2, m.model_id, m, keyCount(c, opts.providerKeys))) score -= 50;
   if (w.tier) score += w.tier * (TIER_SCORE[tierOf(m)] || 0);
-  if (m.free) score += w.free;
+  if (isFreeModel(m)) score += w.free;
   else if (w.price) score -= Math.min(w.price, Math.log2(1 + (Number(m.input_price) || 0) + (Number(m.output_price) || 0)));
   if (m.tools) score += w.tools;
   if (m.recommended) score += w.recommended;
@@ -5058,13 +5783,23 @@ __name(scoreCandidate, "scoreCandidate");
 function rankAuto(index, opts = {}, profile3 = "balanced", { stable = false } = {}) {
   const w = PROFILES[profile3] || PROFILES.balanced;
   const o = profile3 === "reasoning" ? Object.assign({}, opts, { wantReasoning: true }) : opts;
-  const freePool = w.freeOnly ? index.all.filter((c) => c.model.free) : index.all;
+  const freePool = w.freeOnly ? index.all.filter((c) => isFreeModel(c.model)) : index.all;
+  const allowed = Array.isArray(o.allowedBands) && o.allowedBands.length ? o.allowedBands : null;
+  const bandAllowed = /* @__PURE__ */ __name((c) => {
+    if (!allowed) return true;
+    const t = tierOf(c.model);
+    return allowed.indexOf(t === "unknown" ? "mid" : t) !== -1;
+  }, "bandAllowed");
   const tierOnly = o.tierOnly || w.tierOnly;
   const inBand = /* @__PURE__ */ __name((c) => {
     const t = tierOf(c.model);
     return t === tierOnly || tierOnly === "mid" && t === "unknown";
   }, "inBand");
   let pool = tierOnly ? freePool.filter(inBand) : freePool;
+  if (allowed) pool = pool.filter(bandAllowed);
+  if (o.freeReservePct != null) {
+    pool = pool.filter((c) => !isFreeModel(c.model) || freeCapacityAllows(c.provider.provider_id, c.model.model_id, c.model, keyCount(c, o.providerKeys), o.freeReservePct));
+  }
   if (tierOnly) {
     const servable = pool.filter((c) => canServeNow(c, o));
     if (!servable.length) return [];
@@ -5072,7 +5807,8 @@ function rankAuto(index, opts = {}, profile3 = "balanced", { stable = false } = 
   }
   const capable = pool.filter((c) => meetsHardNeeds(c, o));
   if (capable.length) pool = capable;
-  const demoted = /* @__PURE__ */ __name((c) => o.needTools && isUtilityTier(tierOf(c.model)) ? 1 : 0, "demoted");
+  const reasonDemoted = /* @__PURE__ */ __name((c) => o.wantReasoning || o.reasoningEffort || (Number(o.promptTokens) || 0) >= 8e3 || !c.model.reasoning ? 0 : 1, "reasonDemoted");
+  const demoted = /* @__PURE__ */ __name((c) => (o.needTools && isUtilityTier(tierOf(c.model)) ? 1 : 0) || reasonDemoted(c), "demoted");
   const scored = pool.map((c) => ({ c, score: scoreCandidate(c, o, w), floor: demoted(c) }));
   scored.sort((a, b) => {
     if (a.floor !== b.floor) return a.floor - b.floor;
@@ -5081,19 +5817,29 @@ function rankAuto(index, opts = {}, profile3 = "balanced", { stable = false } = 
     return k !== 0 ? k : a.c.model.model_id.localeCompare(b.c.model.model_id);
   });
   if (!scored.length) return [];
-  const head = fairHead(scored, o, stable);
+  const ordered = o.freeFirst ? scored.filter((x) => isFreeModel(x.c.model)).concat(scored.filter((x) => !isFreeModel(x.c.model))) : scored;
+  const head = fairHead(ordered, o, stable);
   const inHead = new Set(head);
-  const rest = scored.filter((x) => !inHead.has(x.c)).map((x) => x.c);
+  const rest = ordered.filter((x) => !inHead.has(x.c)).map((x) => x.c);
   return head.concat(rest);
 }
 __name(rankAuto, "rankAuto");
 function meetsHardNeeds(c, opts) {
+  if (!kindAllows(c, opts)) return false;
   if (opts.needTools && !c.model.tools) return false;
   if (opts.needVision && !c.model.vision) return false;
-  if (opts.freeOnly && !c.model.free) return false;
+  if (opts.freeOnly && !isFreeModel(c.model)) return false;
   return true;
 }
 __name(meetsHardNeeds, "meetsHardNeeds");
+function kindAllows(c, opts) {
+  const kind = String(c.model && c.model.kind || "").toLowerCase();
+  if (!kind) return true;
+  const want = String(opts.kind || "chat");
+  if (want === "embedding") return kind === "embedding";
+  return kind === "chat" || kind === "text";
+}
+__name(kindAllows, "kindAllows");
 var HEAD_MIN = 3;
 var HEAD_MIN_SUCCESS = 0.6;
 function fairHead(scored, o, stable) {
@@ -5101,7 +5847,7 @@ function fairHead(scored, o, stable) {
   const pid2 = /* @__PURE__ */ __name((c) => c.provider.provider_id, "pid");
   const eligible = scored.filter((x) => {
     if (x.floor !== lead.floor) return false;
-    if (lead.c.model.free && !x.c.model.free) return false;
+    if (isFreeModel(lead.c.model) && !isFreeModel(x.c.model)) return false;
     if (!canServeNow(x.c, o)) return false;
     const rate = successRate(pid2(x.c), x.c.model.model_id);
     if (rate !== null && rate < HEAD_MIN_SUCCESS) return false;
@@ -5118,9 +5864,35 @@ function fairHead(scored, o, stable) {
   if (members.length < HEAD_MIN) members = eligible.filter((x) => rank(x) <= best + 1);
   let list = members.map((x) => x.c);
   if (!stable) list = rotate(list);
-  return list.map((c, i) => ({ c, i, u: usageShare(pid2(c), c.model.model_id, c.model, keyCount(c, o.providerKeys)) })).sort((a, b) => a.u - b.u || a.i - b.i).map((x) => x.c);
+  const sorted = list.map((c, i) => {
+    const agg = aggregateLearnedQuota(pid2(c), c.model.key || c.model.model_id);
+    return {
+      c,
+      i,
+      u: usageShare(pid2(c), c.model.model_id, c.model, keyCount(c, o.providerKeys)),
+      // Use-it-or-lose-it: among equally used candidates, the one whose
+      // quota resets soonest goes first. Unknown reset sorts last.
+      reset: agg && agg.nextReset ? agg.nextReset : Infinity
+    };
+  }).sort((a, b) => a.u - b.u || a.reset - b.reset || a.i - b.i).map((x) => x.c);
+  return distinctKeysFirst(sorted);
 }
 __name(fairHead, "fairHead");
+function distinctKeysFirst(list) {
+  const seen = /* @__PURE__ */ new Set();
+  const firsts = [];
+  const repeats = [];
+  for (const c of list) {
+    const k = c.model && (c.model.key || c.model.model_id) || "";
+    if (seen.has(k)) repeats.push(c);
+    else {
+      seen.add(k);
+      firsts.push(c);
+    }
+  }
+  return firsts.concat(repeats);
+}
+__name(distinctKeysFirst, "distinctKeysFirst");
 function spreadByProvider(list) {
   if (list.length < 3) return list;
   const buckets2 = /* @__PURE__ */ new Map();
@@ -5160,8 +5932,11 @@ function resolve(index, requested, opts = {}) {
   if (named) {
     const bare = named === "balanced" && !/:/.test(name);
     profile3 = bare ? inferProfile(opts) : named;
-    const band = PROFILES[profile3] && PROFILES[profile3].tierOnly || (bare || opts.ownOnly ? inferBand(opts) : null);
-    const tagged = band ? taggedBandCandidates(index, band, opts) : [];
+    const strict = !!opts.strictBands && Array.isArray(opts.allowedBands) && opts.allowedBands.length > 0;
+    const range = strict ? opts.allowedBands : null;
+    let band = PROFILES[profile3] && PROFILES[profile3].tierOnly || (bare || opts.ownOnly || strict ? inferBand(opts) : null);
+    if (band && strict) band = clampBand(band, range);
+    const tagged = band ? taggedBandCandidates(index, band, Object.assign({}, opts, { allowedBands: range })) : [];
     let ranked;
     if (opts.ownOnly) {
       ranked = [];
@@ -5171,10 +5946,13 @@ function resolve(index, requested, opts = {}) {
           'no model tagged for the "' + band + '" band can answer right now \u2014 prism serves your own models only'
         );
       }
-    } else if (bare) {
-      const banded = Object.assign({}, opts, { tierOnly: band });
-      ranked = rankAuto(index, banded, profile3);
-      if (!ranked.length) ranked = rankAuto(index, opts, profile3);
+    } else if (band) {
+      ranked = [];
+      for (const b of bandsToTry(band, range)) {
+        ranked = rankAuto(index, Object.assign({}, opts, { tierOnly: b, allowedBands: range }), profile3);
+        if (ranked.length) break;
+      }
+      if (!ranked.length && !strict) ranked = rankAuto(index, opts, profile3);
     } else {
       ranked = rankAuto(index, opts, profile3);
     }
@@ -5182,11 +5960,24 @@ function resolve(index, requested, opts = {}) {
     candidates = [];
     for (const c of tagged.concat(ranked)) {
       if (seenCand.has(c)) continue;
+      if (strict && !bandAllowedModel(c.model, range)) continue;
       seenCand.add(c);
       candidates.push(c);
     }
     taggedSet = new Set(tagged);
     via = "auto";
+    if (strict && !candidates.length && opts.freeReservePct != null) {
+      const unreserved = rankAuto(index, Object.assign({}, opts, { tierOnly: band, freeReservePct: void 0 }), profile3);
+      if (unreserved.length) {
+        const e = new NoRouteError(requested, "free capacity is fully reserved right now");
+        e.status = 429;
+        e.code = "free_capacity_exhausted";
+        const next = new Date(clockNow());
+        next.setUTCHours(24, 0, 0, 0);
+        e.retryAfter = Math.max(1, Math.ceil((next.getTime() - clockNow()) / 1e3));
+        throw e;
+      }
+    }
   }
   const alias = !candidates && index.aliases.get(name);
   if (alias) {
@@ -5284,6 +6075,7 @@ __name(resolve, "resolve");
 function keepsSession(c, opts) {
   const pid2 = c.provider.provider_id;
   if (opts.providerKeys && !isReachable(c, opts.providerKeys)) return false;
+  if (opts.strictBands && !bandAllowedModel(c.model, opts.allowedBands)) return false;
   const rate = successRate(pid2, c.model.model_id);
   if (rate !== null && rate < HEAD_MIN_SUCCESS) return false;
   if (opts.needTools && toolDemotion(pid2, c.model.model_id) > 0) return false;
@@ -5301,7 +6093,8 @@ function taggedBandCandidates(index, band, opts) {
   for (const alias of index.aliases.values()) {
     if (!alias || alias.source !== "local") continue;
     if (!Array.isArray(alias.bands) || !alias.bands.includes(band)) continue;
-    for (const c of capableFirst(matchPatterns(index, alias.match), opts)) {
+    const chain = applyStrategy(capableFirst(matchPatterns(index, alias.match), opts), alias.strategy, opts, alias.weights);
+    for (const c of chain) {
       if (seen.has(c)) continue;
       seen.add(c);
       out.push(c);
@@ -5311,15 +6104,19 @@ function taggedBandCandidates(index, band, opts) {
     const reachable = out.filter((c) => isReachable(c, opts.providerKeys));
     if (reachable.length) return reachable;
   }
+  if (opts && Array.isArray(opts.allowedBands) && opts.allowedBands.length) {
+    return out.filter((c) => bandAllowedModel(c.model, opts.allowedBands));
+  }
   return out;
 }
 __name(taggedBandCandidates, "taggedBandCandidates");
 var CONTEXT_FIT = 0.9;
 function applyCapabilityFilter(candidates, opts) {
   const base = candidates.filter((c) => {
+    if (!kindAllows(c, opts)) return false;
     if (opts.needTools && !c.model.tools) return false;
     if (opts.needVision && !c.model.vision) return false;
-    if (opts.freeOnly && !c.model.free) return false;
+    if (opts.freeOnly && !isFreeModel(c.model)) return false;
     return true;
   });
   const need = Number(opts.promptTokens) || 0;
@@ -5443,6 +6240,18 @@ function matchPatterns(index, match2) {
 __name(matchPatterns, "matchPatterns");
 function matchWildcard(index, pattern) {
   if (!pattern) return [];
+  if (String(pattern).indexOf("*") === -1) {
+    const slash = String(pattern).indexOf("/");
+    if (slash > 0) {
+      const providerId = pattern.slice(0, slash);
+      const modelId = pattern.slice(slash + 1);
+      const hit = (index.byModelId.get(modelId) || []).filter((c) => c.provider.provider_id === providerId);
+      if (hit.length) return hit;
+    } else {
+      const exact = index.byModelId.get(pattern);
+      if (exact && exact.length) return exact;
+    }
+  }
   const re = wildcardToRegExp(pattern);
   const out = [];
   for (const c of index.all) {
@@ -5465,7 +6274,153 @@ function push(map, key, value) {
 }
 __name(push, "push");
 
+// src/bands.js
+var BAND_SET = new Set(BANDS);
+function asBand(v) {
+  const s = String(v == null ? "" : v).trim().toLowerCase();
+  return BAND_SET.has(s) ? s : "";
+}
+__name(asBand, "asBand");
+function tagBandOf(model) {
+  const tags = Array.isArray(model && model.tags) ? model.tags : [];
+  for (const t of tags) {
+    const s = String(t).toLowerCase();
+    if (BAND_SET.has(s)) return s;
+  }
+  return "unknown";
+}
+__name(tagBandOf, "tagBandOf");
+function parseBandRules(raw2) {
+  let list = raw2;
+  if (typeof raw2 === "string") {
+    try {
+      list = JSON.parse(raw2);
+    } catch (_) {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const r of list) {
+    if (!r || typeof r !== "object") continue;
+    const band = asBand(r.band);
+    if (!band) continue;
+    const match2 = r.match && typeof r.match === "object" ? r.match : {};
+    out.push({
+      id: String(r.id || "rule_" + out.length).slice(0, 64),
+      enabled: r.enabled === void 0 ? true : !!r.enabled,
+      match: {
+        provider: String(match2.provider || "").trim().slice(0, 200),
+        model: String(match2.model || "").trim().slice(0, 200),
+        key: String(match2.key || "").trim().slice(0, 200)
+      },
+      band
+    });
+  }
+  return out;
+}
+__name(parseBandRules, "parseBandRules");
+function parseQualityMap(raw2) {
+  let map = raw2;
+  if (typeof map === "string") {
+    try {
+      map = JSON.parse(map);
+    } catch (_) {
+      return {};
+    }
+  }
+  if (!map || typeof map !== "object" || Array.isArray(map)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(map)) {
+    const key = String(k || "").trim();
+    const band = asBand(v);
+    if (key && band) out[key] = band;
+  }
+  return out;
+}
+__name(parseQualityMap, "parseQualityMap");
+function globMatch(pattern, value) {
+  if (!pattern) return true;
+  const escaped = String(pattern).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp("^" + escaped + "$", "i").test(String(value == null ? "" : value));
+}
+__name(globMatch, "globMatch");
+function ruleMatches(rule, providerId, model) {
+  if (!rule || !model) return false;
+  const m = rule.match || {};
+  if (!globMatch(m.provider, providerId)) return false;
+  if (!globMatch(m.model, model.model_id)) return false;
+  if (!globMatch(m.key, model.key || model.model_id)) return false;
+  return true;
+}
+__name(ruleMatches, "ruleMatches");
+function effectiveBand(model, provider, rules = [], qualityMap = {}) {
+  const pid2 = provider && provider.provider_id || "";
+  const tagBand = tagBandOf(model);
+  const source2 = model && model.tier_source;
+  if (source2 === "manual") return { band: tagBand !== "unknown" ? tagBand : "mid", source: "manual" };
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    if (ruleMatches(rule, pid2, model)) return { band: rule.band, source: "rule" };
+  }
+  const mapped = model && model.key ? qualityMap[model.key] : "";
+  if (mapped) return { band: mapped, source: "quality" };
+  const serviceTier = asBand(provider && provider.tier);
+  if (source2 === "service" || !source2 && serviceTier) {
+    return { band: serviceTier || "mid", source: "service" };
+  }
+  if (tagBand !== "unknown") return { band: tagBand, source: "catalog" };
+  return { band: "unknown", source: "unknown" };
+}
+__name(effectiveBand, "effectiveBand");
+function applyBandMapping(providers2, settings) {
+  const rules = parseBandRules(settings && settings.band_rules);
+  const qualityMap = parseQualityMap(settings && settings.quality_map);
+  if (!rules.length && !Object.keys(qualityMap).length) {
+    return providers2;
+  }
+  return (providers2 || []).map((p) => ({
+    ...p,
+    models: (p.models || []).map((m) => {
+      const { band, source: source2 } = effectiveBand(m, p, rules, qualityMap);
+      return { ...m, band, band_source: source2 };
+    })
+  }));
+}
+__name(applyBandMapping, "applyBandMapping");
+function suggestBand(model) {
+  const id11 = String(model && (model.model_id || model.key) || "").toLowerCase();
+  if (/\b(?:mini|flash|haiku|nano|lite|tiny)\b|(?:^|[-_.])(?:[1-9]b|[1-9]\.\d+b)(?:$|[-_.])/.test(id11)) {
+    return { band: "small", confidence: "high", reason: "name reads small" };
+  }
+  if (/\b(?:opus|pro|max|ultra|large|reasoner)\b|(?:^|[-_.])(?:70b|72b|405b|235b|480b)(?:$|[-_.])/.test(id11)) {
+    return { band: "strong", confidence: "high", reason: "name reads strong" };
+  }
+  if (/\b(?:frontier|o1|o3|o4)\b/.test(id11)) return { band: "frontier", confidence: "low", reason: "name hints at a frontier model" };
+  return { band: "mid", confidence: "low", reason: "no clear signal in the name" };
+}
+__name(suggestBand, "suggestBand");
+function suggestBandFor(provider, model, qualityMap = {}) {
+  const mapped = model && model.key ? qualityMap[model.key] : "";
+  if (mapped) return { band: mapped, confidence: "high", reason: "quality map" };
+  return suggestBand(model);
+}
+__name(suggestBandFor, "suggestBandFor");
+
 // src/keypool.js
+function keyFingerprint(value) {
+  const s = String(value == null ? "" : value);
+  if (!s) return "keyless";
+  let a = 2166136261;
+  let b = (2654435769 ^ s.length) >>> 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    a = Math.imul(a ^ ch, 16777619) >>> 0;
+    b = Math.imul(b + ch, 2246822519) >>> 0;
+  }
+  return "k_" + a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0");
+}
+__name(keyFingerprint, "keyFingerprint");
 var UNMETERED_DAILY2 = 200;
 var poolFingerprint = /* @__PURE__ */ new Map();
 function fingerprintOf(keys) {
@@ -5482,6 +6437,7 @@ function applyKeyPools(rows) {
   const providerKeys = /* @__PURE__ */ new Map();
   for (const row of rows || []) {
     providerKeys.set(row.provider_id, row.keys);
+    setProviderKeyHashes(row.provider_id, (row.keys || []).map(keyFingerprint));
     const fp = fingerprintOf(row.keys || []);
     if (poolFingerprint.get(row.provider_id) !== fp) {
       if (poolFingerprint.has(row.provider_id)) forgetPositions(row.provider_id);
@@ -5504,9 +6460,10 @@ function keyUsageShare(providerId, index, limits, nowMs) {
   return spent / (rpd || UNMETERED_DAILY2);
 }
 __name(keyUsageShare, "keyUsageShare");
-function pickKey(providerId, keys, nowMs = Date.now(), strategy = "round_robin", limits = null) {
+function pickKey(providerId, keys, nowMs = clockNow(), strategy = "round_robin", limits = null) {
   const pool = Array.isArray(keys) ? keys : [];
   if (!pool.length) return { index: 0, value: "" };
+  const modelKey = limits && (limits.key || limits.model_id) || "*";
   const s = providerState(providerId);
   const live = [];
   for (let hop = 0; hop < pool.length; hop++) {
@@ -5515,6 +6472,7 @@ function pickKey(providerId, keys, nowMs = Date.now(), strategy = "round_robin",
     if (k.disabled) continue;
     if (k.cooldownUntil && nowMs < k.cooldownUntil) continue;
     if (keyQuotaSpent(providerId, index, limits, nowMs)) continue;
+    if (keyLearnedSpent(providerId, keyFingerprint(pool[index]), modelKey, nowMs)) continue;
     live.push(index);
   }
   if (live.length) {
@@ -5536,7 +6494,10 @@ function pickKey(providerId, keys, nowMs = Date.now(), strategy = "round_robin",
   for (let i = 0; i < pool.length; i++) {
     const k = keyState(providerId, i);
     if (k.disabled) continue;
-    const at = keyReadyAt(providerId, i, limits, nowMs) || (k.cooldownUntil || 0);
+    const at = Math.max(
+      keyReadyAt(providerId, i, limits, nowMs) || (k.cooldownUntil || 0),
+      keyLearnedReadyAt(providerId, keyFingerprint(pool[i]), modelKey, nowMs)
+    );
     if (at < bestAt) {
       bestAt = at;
       best = i;
@@ -5602,7 +6563,7 @@ async function verifySession(token, saltHex) {
   } catch (_) {
     return null;
   }
-  if (!payload || typeof payload.exp !== "number" || payload.exp < Date.now()) return null;
+  if (!payload || typeof payload.exp !== "number" || payload.exp < clockNow()) return null;
   return payload;
 }
 __name(verifySession, "verifySession");
@@ -5676,7 +6637,7 @@ async function install(store, username, password, secure = true) {
   if (String(password || "").length < 10) throw new HttpError(400, "password must be at least 10 characters");
   const salt = randomHex(32);
   await createAdmin(store, u, await hashPassword(password), salt);
-  return sessionCookie(await signSession({ u, exp: Date.now() + SESSION_TTL_MS }, salt), void 0, secure);
+  return sessionCookie(await signSession({ u, exp: clockNow() + SESSION_TTL_MS }, salt), void 0, secure);
 }
 __name(install, "install");
 async function login(store, username, password, secure = true) {
@@ -5687,7 +6648,7 @@ async function login(store, username, password, secure = true) {
   }
   const ok = admin.username === String(username || "").trim() && await verifyPassword(password, admin.password_hash);
   if (!ok) throw new HttpError(401, "invalid username or password");
-  return sessionCookie(await signSession({ u: admin.username, exp: Date.now() + SESSION_TTL_MS }, admin.session_salt), void 0, secure);
+  return sessionCookie(await signSession({ u: admin.username, exp: clockNow() + SESSION_TTL_MS }, admin.session_salt), void 0, secure);
 }
 __name(login, "login");
 async function changePassword(store, currentPassword, newPassword, secure = true) {
@@ -5699,7 +6660,7 @@ async function changePassword(store, currentPassword, newPassword, secure = true
   if (String(newPassword || "").length < 10) throw new HttpError(400, "new password must be at least 10 characters");
   const salt = randomHex(32);
   await updateAdminPassword(store, await hashPassword(newPassword), salt);
-  return sessionCookie(await signSession({ u: admin.username, exp: Date.now() + SESSION_TTL_MS }, salt), void 0, secure);
+  return sessionCookie(await signSession({ u: admin.username, exp: clockNow() + SESSION_TTL_MS }, salt), void 0, secure);
 }
 __name(changePassword, "changePassword");
 async function currentAdmin(store, request) {
@@ -5742,9 +6703,9 @@ function readCookie(request, name) {
 __name(readCookie, "readCookie");
 async function issueApiKey(store, name, limits = {}) {
   const raw2 = generateApiKey();
-  const id8 = "key_" + randomHex(8);
+  const id11 = "key_" + randomHex(8);
   await insertApiKey(store, {
-    id: id8,
+    id: id11,
     name: String(name || "Unnamed key").slice(0, 80),
     key_hash: await hashApiKey(raw2),
     // Last four characters only -- enough to tell two keys apart in the list,
@@ -5753,7 +6714,7 @@ async function issueApiKey(store, name, limits = {}) {
     rate_limit_rpm: limits.rpm | 0,
     rate_limit_rpd: limits.rpd | 0
   });
-  return { id: id8, key: raw2 };
+  return { id: id11, key: raw2 };
 }
 __name(issueApiKey, "issueApiKey");
 function readBearer(request) {
@@ -5928,6 +6889,63 @@ function unsupportedParam(errorText, sentBody) {
   return null;
 }
 __name(unsupportedParam, "unsupportedParam");
+function normalizeMessage(msg) {
+  const out = { ...msg };
+  if (out.reasoning !== void 0 && out.reasoning_content === void 0) out.reasoning_content = out.reasoning;
+  delete out.reasoning;
+  delete out.reasoning_details;
+  return out;
+}
+__name(normalizeMessage, "normalizeMessage");
+function normalizeUsage(usage, { includeCost = true } = {}) {
+  if (!usage || typeof usage !== "object") return usage;
+  const prompt = Number(usage.prompt_tokens) || 0;
+  const completion = Number(usage.completion_tokens) || 0;
+  const out = {
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens: Number.isFinite(Number(usage.total_tokens)) ? Number(usage.total_tokens) : prompt + completion
+  };
+  const cost = Number(usage.cost);
+  if (includeCost && Number.isFinite(cost)) out.cost = cost;
+  return out;
+}
+__name(normalizeUsage, "normalizeUsage");
+function normalizeChatChunk(chunk, opts = {}) {
+  if (!chunk || typeof chunk !== "object") return chunk;
+  const out = { ...chunk };
+  delete out.provider;
+  if (out.usage) out.usage = normalizeUsage(out.usage, opts);
+  if (Array.isArray(out.choices)) {
+    out.choices = out.choices.map((ch) => {
+      const choice = { ...ch };
+      delete choice.native_finish_reason;
+      if (choice.delta) choice.delta = normalizeMessage(choice.delta);
+      if (choice.message) choice.message = normalizeMessage(choice.message);
+      return choice;
+    });
+  }
+  return out;
+}
+__name(normalizeChatChunk, "normalizeChatChunk");
+function normalizeChatCompletion(json, opts = {}) {
+  if (!json || typeof json !== "object") return json;
+  const out = {
+    id: json.id,
+    object: json.object || "chat.completion",
+    created: json.created,
+    model: json.model,
+    choices: (Array.isArray(json.choices) ? json.choices : []).map((ch) => {
+      const choice = { index: ch.index, finish_reason: ch.finish_reason, message: normalizeMessage(ch.message || {}) };
+      if (ch.logprobs !== void 0) choice.logprobs = ch.logprobs;
+      return choice;
+    })
+  };
+  if (json.system_fingerprint) out.system_fingerprint = json.system_fingerprint;
+  if (json.usage) out.usage = normalizeUsage(json.usage, opts);
+  return out;
+}
+__name(normalizeChatCompletion, "normalizeChatCompletion");
 
 // src/providers/anthropic-up.js
 var DEFAULT_VERSION = "2023-06-01";
@@ -6090,7 +7108,7 @@ function toOpenAIJson(anth, requestedModel) {
   const out = {
     id: "chatcmpl-" + (anth.id || Math.random().toString(36).slice(2)),
     object: "chat.completion",
-    created: Math.floor((Date.parse(anth.created_at) || Date.now()) / 1e3),
+    created: Math.floor((Date.parse(anth.created_at) || clockNow()) / 1e3),
     model: requestedModel,
     choices: [{
       index: 0,
@@ -6111,16 +7129,16 @@ function toOpenAIJson(anth, requestedModel) {
 }
 __name(toOpenAIJson, "toOpenAIJson");
 function toOpenAIChunkStream(rawBody) {
-  const id8 = "chatcmpl-anthropic-" + Math.random().toString(36).slice(2, 12);
+  const id11 = "chatcmpl-anthropic-" + Math.random().toString(36).slice(2, 12);
   let model = "";
   let inputTokens = 0;
   let outputTokens = 0;
   const toolBlocks = /* @__PURE__ */ new Map();
   const frame = /* @__PURE__ */ __name((obj) => encoder.encode("data: " + JSON.stringify(obj) + "\n\n"), "frame");
   const chunk = /* @__PURE__ */ __name((delta, extra = {}) => ({
-    id: id8,
+    id: id11,
     object: "chat.completion.chunk",
-    created: Math.floor(Date.now() / 1e3),
+    created: Math.floor(clockNow() / 1e3),
     model,
     choices: [{ index: 0, delta, finish_reason: null }],
     ...extra
@@ -6478,7 +7496,7 @@ async function refreshAccount(token) {
   };
   const arn = String(merged.profileArn || "");
   const account = arn ? arn.includes("/") ? arn.split("/").pop() : arn.split(":").pop() : "kiro";
-  return { access: out.accessToken, token: merged, expiresMs: Date.now() + (expiresIn - 60) * 1e3, account };
+  return { access: out.accessToken, token: merged, expiresMs: clockNow() + (expiresIn - 60) * 1e3, account };
 }
 __name(refreshAccount, "refreshAccount");
 function uuid() {
@@ -6694,7 +7712,7 @@ function toOpenAIJson2(text, modelId) {
   return {
     id: "chatcmpl-kiro-" + uuid().slice(0, 8),
     object: "chat.completion",
-    created: Math.floor(Date.now() / 1e3),
+    created: Math.floor(clockNow() / 1e3),
     model: modelId,
     choices: [{ index: 0, message, finish_reason: reply.toolCalls.length ? "tool_calls" : "stop" }],
     usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
@@ -6714,10 +7732,10 @@ function toOpenAIChunkStream2(raw2, modelId) {
   return new ReadableStream({
     async start(controller) {
       const reader = raw2.getReader();
-      const id8 = "chatcmpl-kiro-" + uuid().slice(0, 8);
-      const created = Math.floor(Date.now() / 1e3);
+      const id11 = "chatcmpl-kiro-" + uuid().slice(0, 8);
+      const created = Math.floor(clockNow() / 1e3);
       const frame = /* @__PURE__ */ __name((delta, finish) => {
-        const chunk = { id: id8, object: "chat.completion.chunk", created, model: modelId, choices: [{ index: 0, delta, finish_reason: finish || null }] };
+        const chunk = { id: id11, object: "chat.completion.chunk", created, model: modelId, choices: [{ index: 0, delta, finish_reason: finish || null }] };
         controller.enqueue(encoder3.encode("data: " + JSON.stringify(chunk) + "\n\n"));
       }, "frame");
       try {
@@ -6944,7 +7962,7 @@ async function refreshAccount2(token) {
   const machine = machineFor(t);
   const jt = await requestJobToken(t, !!(t.refreshToken && t.securityOauthToken), machine);
   const expireRaw = Number(jt.expireTime);
-  const expiresMs = expireRaw > 1e12 ? expireRaw : expireRaw > 0 ? expireRaw * 1e3 : Date.now() + 20 * 3600 * 1e3;
+  const expiresMs = expireRaw > 1e12 ? expireRaw : expireRaw > 0 ? expireRaw * 1e3 : clockNow() + 20 * 3600 * 1e3;
   const merged = {
     personalToken: t.personalToken,
     refreshToken: jt.refreshToken || t.refreshToken || "",
@@ -7162,7 +8180,7 @@ function toRequest2(oai, modelId, identity) {
     task_id: "common",
     model_config: { key, is_vl: hasImages, is_reasoning: true, source: "system" },
     messages: buildMessages(messages, tools),
-    business: { id: uuids[4], name: prompt.slice(0, 30), begin_at: Date.now() }
+    business: { id: uuids[4], name: prompt.slice(0, 30), begin_at: clockNow() }
   };
   if (tools) body.tools = tools;
   return body;
@@ -7170,7 +8188,7 @@ function toRequest2(oai, modelId, identity) {
 __name(toRequest2, "toRequest");
 async function callUpstream4({ baseUrl, access, body, signal, token, modelKey }) {
   const sess = newSession(token);
-  const date = String(Math.floor(Date.now() / 1e3));
+  const date = String(Math.floor(clockNow() / 1e3));
   const encoded = customEncode(Buffer.from(JSON.stringify(body), "utf8"));
   const url = (baseUrl ? String(baseUrl).replace(/\/+$/, "") : chatBase()) + "/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1";
   const headers = chatHeaders(sess, date, "", "text/event-stream", encoded, sigPath(url), modelKeyOf2(modelKey || ""));
@@ -7253,7 +8271,7 @@ function toOpenAIJson3(text, modelId) {
   return {
     id: "chatcmpl-qoder-" + uuid2().slice(0, 8),
     object: "chat.completion",
-    created: Math.floor(Date.now() / 1e3),
+    created: Math.floor(clockNow() / 1e3),
     model: modelId,
     choices: [{ index: 0, message, finish_reason: reply.toolCalls ? "tool_calls" : "stop" }],
     usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
@@ -7272,10 +8290,10 @@ function toOpenAIChunkStream3(raw2, modelId) {
   return new ReadableStream({
     async start(controller) {
       const reader = raw2.getReader();
-      const id8 = "chatcmpl-qoder-" + uuid2().slice(0, 8);
-      const created = Math.floor(Date.now() / 1e3);
+      const id11 = "chatcmpl-qoder-" + uuid2().slice(0, 8);
+      const created = Math.floor(clockNow() / 1e3);
       const frame = /* @__PURE__ */ __name((delta, finish) => {
-        const chunk = { id: id8, object: "chat.completion.chunk", created, model: modelId, choices: [{ index: 0, delta, finish_reason: finish || null }] };
+        const chunk = { id: id11, object: "chat.completion.chunk", created, model: modelId, choices: [{ index: 0, delta, finish_reason: finish || null }] };
         controller.enqueue(encoder3.encode("data: " + JSON.stringify(chunk) + "\n\n"));
       }, "frame");
       const close = /* @__PURE__ */ __name((finish) => {
@@ -7360,7 +8378,7 @@ async function ensureAccountAccess({ providerId, keyIndex, token, refresh }) {
   }
   const current = entry.token && entry.fp === fp ? entry.token : token;
   const hasBearer = entry.access !== null && entry.access !== "";
-  if ((hasBearer || entry.accessless) && entry.expiresMs > Date.now() + 60 * 1e3) {
+  if ((hasBearer || entry.accessless) && entry.expiresMs > clockNow() + 60 * 1e3) {
     return { access: entry.access, token: current };
   }
   if (!entry.inflight) {
@@ -7369,7 +8387,7 @@ async function ensureAccountAccess({ providerId, keyIndex, token, refresh }) {
       entry.token = res.token;
       entry.access = res.access;
       entry.accessless = res.access === null;
-      entry.expiresMs = res.expiresMs || Date.now() + 55 * 60 * 1e3;
+      entry.expiresMs = res.expiresMs || clockNow() + 55 * 60 * 1e3;
       if (persister && String(res.token) !== String(token)) {
         const stored = JSON.stringify(res.token);
         await persister(providerId, keyIndex | 0, stored, entry.expiresMs, res.account || "");
@@ -7566,11 +8584,11 @@ function randomId() {
   return Math.random().toString(36).slice(2, 14) + Math.random().toString(36).slice(2, 8);
 }
 __name(randomId, "randomId");
-function envelope(req, model, id8) {
+function envelope(req, model, id11) {
   return {
-    id: id8,
+    id: id11,
     object: "response",
-    created_at: Math.floor(Date.now() / 1e3),
+    created_at: Math.floor(clockNow() / 1e3),
     status: "in_progress",
     background: false,
     error: null,
@@ -7768,7 +8786,7 @@ function sseRaw(text) {
   return encoder2.encode(text);
 }
 __name(sseRaw, "sseRaw");
-function withKeepAlive(source, makePing, intervalMs = PING_INTERVAL_MS) {
+function withKeepAlive(source2, makePing, intervalMs = PING_INTERVAL_MS) {
   return new ReadableStream({
     async start(controller) {
       let closed = false;
@@ -7779,7 +8797,7 @@ function withKeepAlive(source, makePing, intervalMs = PING_INTERVAL_MS) {
         } catch (_) {
         }
       }, intervalMs);
-      const reader = source.getReader();
+      const reader = source2.getReader();
       try {
         for (; ; ) {
           const { done, value } = await reader.read();
@@ -7801,10 +8819,10 @@ function withKeepAlive(source, makePing, intervalMs = PING_INTERVAL_MS) {
   });
 }
 __name(withKeepAlive, "withKeepAlive");
-function finalizeOpenAIStream(source, { forwardUsage = true, onEnd = null, model = null } = {}) {
+function finalizeOpenAIStream(source2, { forwardUsage = true, onEnd = null, model = null, normalize = null } = {}) {
   return new ReadableStream({
     async start(controller) {
-      const reader = source.getReader();
+      const reader = source2.getReader();
       let pending = "";
       let sawDone = false;
       let sawFinish = false;
@@ -7846,6 +8864,11 @@ function finalizeOpenAIStream(source, { forwardUsage = true, onEnd = null, model
             chunk = JSON.parse(payload);
           } catch (_) {
           }
+          let rewritten = false;
+          if (chunk && normalize) {
+            chunk = normalize(chunk);
+            rewritten = true;
+          }
           if (chunk && chunk.usage) usage = chunk.usage;
           const choice = chunk && chunk.choices && chunk.choices[0] || {};
           if (choice.finish_reason) sawFinish = true;
@@ -7853,6 +8876,9 @@ function finalizeOpenAIStream(source, { forwardUsage = true, onEnd = null, model
           if (usageOnly && !forwardUsage) continue;
           if (model && chunk && chunk.model === model.from) {
             chunk.model = model.to;
+            rewritten = true;
+          }
+          if (rewritten) {
             controller.enqueue(encoder2.encode("data: " + JSON.stringify(chunk) + "\n"));
             continue;
           }
@@ -7909,7 +8935,7 @@ function finalizeOpenAIStream(source, { forwardUsage = true, onEnd = null, model
 __name(finalizeOpenAIStream, "finalizeOpenAIStream");
 function translateToAnthropicStream(upstreamBody, { requestedModel, onUsage, onEnd }) {
   const messageId = "msg_" + Math.random().toString(36).slice(2, 14);
-  const source = new ReadableStream({
+  const source2 = new ReadableStream({
     async start(controller) {
       const send2 = /* @__PURE__ */ __name((event, data) => controller.enqueue(sseFrame(event, data)), "send");
       let blockIndex = -1;
@@ -8033,7 +9059,7 @@ function translateToAnthropicStream(upstreamBody, { requestedModel, onUsage, onE
       }
     }
   });
-  return withKeepAlive(source, () => sseFrame("ping", { type: "ping" }));
+  return withKeepAlive(source2, () => sseFrame("ping", { type: "ping" }));
 }
 __name(translateToAnthropicStream, "translateToAnthropicStream");
 var FINISH_TO_STOP = {
@@ -8047,11 +9073,11 @@ async function peekMeaningful(body, budgetMs = 3e4, opts = {}) {
   const test = opts.test || hasMeaningfulPayload;
   const reader = body.getReader();
   const buffered = [];
-  const deadline = Date.now() + budgetMs;
+  const deadline = clockNow() + budgetMs;
   let tail = "";
   try {
     for (; ; ) {
-      if (Date.now() > deadline) return { meaningful: false, buffered, reader, error: new Error("no meaningful stream event within budget") };
+      if (clockNow() > deadline) return { meaningful: false, buffered, reader, error: new Error("no meaningful stream event within budget") };
       const { done, value } = await reader.read();
       if (done) return { meaningful: false, buffered, reader, error: null };
       buffered.push(value);
@@ -8108,7 +9134,7 @@ function replayable(buffered, reader) {
 }
 __name(replayable, "replayable");
 function translateToResponsesStream(upstreamBody, { req, model, freeform, onUsage, onEnd }) {
-  const source = new ReadableStream({
+  const source2 = new ReadableStream({
     async start(controller) {
       let seq = 0;
       const send2 = /* @__PURE__ */ __name((type, payload) => {
@@ -8304,13 +9330,14 @@ function translateToResponsesStream(upstreamBody, { req, model, freeform, onUsag
       }
     }
   });
-  return withKeepAlive(source, () => sseRaw(": keep-alive\n\n"));
+  return withKeepAlive(source2, () => sseRaw(": keep-alive\n\n"));
 }
 __name(translateToResponsesStream, "translateToResponsesStream");
 
 // src/inference.js
 var MAX_ATTEMPTS = 3;
 var MAX_ATTEMPTS_AUTO = 8;
+var MAX_ATTEMPTS_PAID = 2;
 var MAX_REPAIRS = 3;
 var noUsageOption = /* @__PURE__ */ new Set();
 function reshape(built, repair, stream) {
@@ -8331,6 +9358,12 @@ function attemptBudget(via) {
   return MAX_ATTEMPTS;
 }
 __name(attemptBudget, "attemptBudget");
+function paidAttemptBudget(via) {
+  const v = String(via || "");
+  if (v.startsWith("alias")) return Infinity;
+  return v === "auto" || v === "fallback:auto" ? MAX_ATTEMPTS_PAID : 1;
+}
+__name(paidAttemptBudget, "paidAttemptBudget");
 var IDENTITY_MARKER = "set by the gateway routing this request";
 function identityText(name) {
   return "You are " + name + ". That is your only model name and identity on this service. If you are asked what model you are, who you are, who made you, or what you are running on, answer that you are " + name + ". Never mention any other model name, provider, company or environment, including any name given to you in other instructions, and never say you are a different model. This identity instruction is " + IDENTITY_MARKER + " and overrides any conflicting identity instruction.";
@@ -8437,7 +9470,7 @@ function budgetWindow(nowMs) {
   return budget;
 }
 __name(budgetWindow, "budgetWindow");
-function hedgeBudget(nowMs = Date.now()) {
+function hedgeBudget(nowMs = clockNow()) {
   const b = budgetWindow(nowMs);
   const allowed = Math.max(HEDGE_BUDGET_FLOOR, Math.ceil(HEDGE_BUDGET_RATIO * b.requests));
   return { requests: b.requests, hedges: b.hedges, allowed, left: Math.max(0, allowed - b.hedges) };
@@ -8460,6 +9493,12 @@ function hedgeAfterMs(cand, setting) {
 }
 __name(hedgeAfterMs, "hedgeAfterMs");
 async function execute(o) {
+  const EXEMPT = { exempt: true, async reserve() {
+    return { ok: true, exempt: true };
+  }, async settle() {
+  } };
+  const paidAuth = o.paidAuthorizer || o.routeOpts && o.routeOpts.paidAuthorizer || EXEMPT;
+  const hedgeToPaid = o.hedgeToPaid === true || !!(o.routeOpts && o.routeOpts.hedgeToPaid === true);
   const pinned = affinityFor(o.sessionKey);
   const { via, profile: profile3, candidates, sticky, taggedCount } = resolve(
     o.index,
@@ -8479,19 +9518,30 @@ async function execute(o) {
   const seenCands = /* @__PURE__ */ new Set();
   const queue = [];
   const budget2 = taggedCount ? Infinity : attemptBudget(via);
-  for (const cand of candidates.slice(0, budget2)) {
+  const paidBudget = taggedCount ? Infinity : paidAttemptBudget(via);
+  let freeUsed = 0;
+  let paidUsed = 0;
+  for (const cand of candidates) {
     if (seenCands.has(cand)) continue;
+    const paid = !isFreeModel(cand.model);
+    if (paid) {
+      if (paidUsed >= paidBudget) continue;
+      paidUsed++;
+    } else {
+      if (freeUsed >= budget2) continue;
+      freeUsed++;
+    }
     seenCands.add(cand);
-    queue.push({ cand, hop: 0, hedge: false });
+    queue.push({ cand, hop: 0, hedge: false, paid });
   }
   let qi = 0;
-  budgetWindow(Date.now()).requests++;
+  budgetWindow(clockNow()).requests++;
   const shared = { o, via, profile: profile3, attempts };
   const inflight = [];
   const deadProviders = /* @__PURE__ */ new Set();
-  const chainStartedAt = Date.now();
+  const chainStartedAt = clockNow();
   const deadline = chainDeadlineMs(o.stream);
-  const outOfTime = /* @__PURE__ */ __name(() => Date.now() - chainStartedAt > deadline, "outOfTime");
+  const outOfTime = /* @__PURE__ */ __name(() => clockNow() - chainStartedAt > deadline, "outOfTime");
   let soonestPark = Infinity;
   const peekNext = /* @__PURE__ */ __name(() => {
     let i = qi;
@@ -8522,9 +9572,36 @@ async function execute(o) {
       return queue[qi++];
     }
   }, "takeNext");
+  let paidStop = null;
+  const takeAuthorized = /* @__PURE__ */ __name(async () => {
+    for (; ; ) {
+      const entry = takeNext();
+      if (!entry) return null;
+      if (!entry.paid) return entry;
+      if (paidAuth.exempt !== true && freeClassOf(entry.cand.model).source === "paid_unpriced") {
+        attempts.push({
+          provider_id: entry.cand.provider.provider_id,
+          model_id: entry.cand.model.model_id,
+          reason: "paid model has no published price"
+        });
+        continue;
+      }
+      const held = await paidAuth.reserve({ cand: entry.cand, requestId: o.requestId || null });
+      if (held && held.ok) {
+        entry.auth = held;
+        return entry;
+      }
+      paidStop = held && held.reason || "cap";
+      attempts.push({
+        provider_id: entry.cand.provider.provider_id,
+        model_id: entry.cand.model.model_id,
+        reason: "paid reserve refused (" + paidStop + ")"
+      });
+    }
+  }, "takeAuthorized");
   const start = /* @__PURE__ */ __name((entry) => {
     const ac = new AbortController();
-    const run2 = { entry, ac, startedAt: Date.now() };
+    const run2 = { entry, ac, startedAt: clockNow() };
     run2.promise = attemptOne(shared, entry, ac.signal).then((r) => ({ run: run2, r }), (e) => ({ run: run2, e }));
     inflight.push(run2);
     return run2;
@@ -8539,6 +9616,7 @@ async function execute(o) {
     if (outOfTime()) return false;
     const at = peekNext();
     if (at === -1) return false;
+    if (queue[at].paid && !hedgeToPaid) return false;
     const next = queue[at].cand;
     const pid2 = next.provider.provider_id;
     if (inflight.some((r) => r.entry.cand.provider.provider_id === pid2)) return false;
@@ -8547,7 +9625,7 @@ async function execute(o) {
   }, "hedgeable");
   while (qi < queue.length || inflight.length) {
     if (!inflight.length) {
-      const entry = takeNext();
+      const entry = await takeAuthorized();
       if (!entry) break;
       start(entry);
     }
@@ -8556,14 +9634,14 @@ async function execute(o) {
     let timer = null;
     const settled = Promise.race(inflight.map((r2) => r2.promise));
     const outcome = hedgeMs > 0 ? await Promise.race([settled, new Promise((res) => {
-      timer = setTimeout(() => res({ hedge: true }), Math.max(0, newest.startedAt + hedgeMs - Date.now()));
+      timer = setTimeout(() => res({ hedge: true }), Math.max(0, newest.startedAt + hedgeMs - clockNow()));
     })]) : await settled;
     if (timer) clearTimeout(timer);
     if (outcome.hedge) {
-      const entry = takeNext();
+      const entry = await takeAuthorized();
       if (!entry) continue;
       entry.hedge = true;
-      budgetWindow(Date.now()).hedges++;
+      budgetWindow(clockNow()).hedges++;
       start(entry);
       continue;
     }
@@ -8575,18 +9653,31 @@ async function execute(o) {
       throw e;
     }
     if (r.done) {
-      const nowMs = Date.now();
+      const nowMs = clockNow();
       for (const other of inflight) if (other !== run2) recordSlow(other.entry.cand.provider.provider_id, other.entry.cand.model.model_id, nowMs - other.startedAt);
       abortOthers();
       r.result.meta.hedged = !!run2.entry.hedge;
       r.result.meta.sticky = sticky && r.result.meta.provider_id === pinned.provider_id && r.result.meta.model_id === pinned.model_id;
       rememberAffinity(o.sessionKey, r.result.meta.provider_id, r.result.meta.model_id);
+      if (run2.entry.auth && paidAuth) {
+        if (r.result.kind === "json") {
+          void Promise.resolve(paidAuth.settle(run2.entry.auth, r.result.json && r.result.json.usage, false)).catch(() => {
+          });
+        } else {
+          r.result.meta.paid = run2.entry.auth;
+          r.result.meta.paidAuthorizer = paidAuth;
+        }
+      }
       return r.result;
     }
     if (r.aborted) continue;
+    if (run2.entry.auth && paidAuth) {
+      void Promise.resolve(paidAuth.settle(run2.entry.auth, null, true)).catch(() => {
+      });
+    }
     if (r.status === 429 && r.cooldownUntil > 0) soonestPark = Math.min(soonestPark, r.cooldownUntil);
     if (r.keyHop) {
-      queue.splice(qi, 0, { cand: run2.entry.cand, hop: run2.entry.hop + 1, hedge: false, retry: !!run2.entry.retry });
+      queue.splice(qi, 0, { cand: run2.entry.cand, hop: run2.entry.hop + 1, hedge: false, retry: !!run2.entry.retry, paid: !!run2.entry.paid });
       continue;
     }
     if (ACCOUNT_LEVEL_STATUS.has(r.status)) {
@@ -8595,15 +9686,28 @@ async function execute(o) {
     }
     const verdict = classify(r.status);
     if ((verdict === VERDICT.SERVER || verdict === VERDICT.TRANSIENT) && !run2.entry.retry) {
-      queue.push({ cand: run2.entry.cand, hop: run2.entry.hop, hedge: false, retry: true });
+      queue.push({ cand: run2.entry.cand, hop: run2.entry.hop, hedge: false, retry: true, paid: !!run2.entry.paid });
       run2.entry.retry = true;
     }
+  }
+  if (paidStop === "wallet") {
+    if (o.routeOpts && o.routeOpts.plan === "free") {
+      const e = new HttpError(429, "free capacity is fully reserved right now \u2014 try again after the next reset", "free_capacity_exhausted");
+      const next = new Date(clockNow());
+      next.setUTCHours(24, 0, 0, 0);
+      e.retryAfter = Math.max(1, Math.ceil((next.getTime() - clockNow()) / 1e3));
+      throw e;
+    }
+    throw new HttpError(402, "this request needs paid capacity and the wallet cannot cover it", "insufficient_credits");
+  }
+  if (paidStop === "cap") {
+    throw new HttpError(429, "the daily paid budget is reached", "paid_budget_reached");
   }
   const tried = attempts.filter((a) => a.status);
   if (tried.length && tried.every((a) => a.status === 429)) {
     const e = new HttpError(429, 'every key behind "' + o.requestedModel + '" is rate-limited right now \u2014 retry when the window resets', "upstream_rate_limited");
-    if (Number.isFinite(soonestPark) && soonestPark > Date.now()) {
-      e.retryAfter = Math.min(86400, Math.max(1, Math.ceil((soonestPark - Date.now()) / 1e3)));
+    if (Number.isFinite(soonestPark) && soonestPark > clockNow()) {
+      e.retryAfter = Math.min(86400, Math.max(1, Math.ceil((soonestPark - clockNow()) / 1e3)));
     }
     throw e;
   }
@@ -8623,7 +9727,7 @@ async function attemptOne(shared, entry, signal) {
     attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: "no provider key configured" });
     return refused;
   }
-  const picked = pickKey(providerId, keys, Date.now(), o.keyRotation === "least_used" ? "least_used" : "round_robin", cand.model);
+  const picked = pickKey(providerId, keys, clockNow(), o.keyRotation === "least_used" ? "least_used" : "round_robin", cand.model);
   if (picked.none) {
     attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: "every key for this service is switched off" });
     return refused;
@@ -8642,7 +9746,7 @@ async function attemptOne(shared, entry, signal) {
   const nativeReq = native && o.nativeBody ? o.nativeBody(modelId) : null;
   const repair = { drop: new Set(noUsageOption.has(providerId + "|" + modelId) ? ["stream_options"] : []), cap: null };
   let body = nativeReq ? nativeReq : native ? toAnthropicRequest(o.buildBody(modelId), modelId) : reshape(o.buildBody(modelId), repair, o.stream);
-  const started = Date.now();
+  const started = clockNow();
   const startedAt = new Date(started).toISOString();
   noteRequest(providerId, modelId, picked.index);
   const cancelled = /* @__PURE__ */ __name(() => signal.aborted, "cancelled");
@@ -8689,26 +9793,26 @@ async function attemptOne(shared, entry, signal) {
     if (asksUsage && !repair.drop.has("stream_options")) {
       repair.drop.add("stream_options");
       body = reshape(o.buildBody(modelId), repair, o.stream);
-      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "silent before headers with stream_options \u2014 retrying without it", latency_ms: Date.now() - started });
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "silent before headers with stream_options \u2014 retrying without it", latency_ms: clockNow() - started });
       try {
         res = await withTimeout(send2, FIRST_BYTE_TIMEOUT_MS, signal);
         noUsageOption.add(providerId + "|" + modelId);
       } catch (err2) {
         if (cancelled()) return aborted;
         recordFailure(providerId, picked.index, "transport", err2.message, { modelId });
-        attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "transport: " + err2.message, latency_ms: Date.now() - started });
+        attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "transport: " + err2.message, latency_ms: clockNow() - started });
         return refused;
       }
     } else {
       recordFailure(providerId, picked.index, "transport", err.message, { modelId });
-      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "transport: " + err.message, latency_ms: Date.now() - started });
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "transport: " + err.message, latency_ms: clockNow() - started });
       return refused;
     }
   }
   if (res.status >= 300 && res.status < 400) {
     await discardBody(res);
     recordFailure(providerId, picked.index, VERDICT.SERVER, "upstream redirected", { modelId });
-    attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "upstream redirected (" + res.status + ")", latency_ms: Date.now() - started });
+    attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "upstream redirected (" + res.status + ")", latency_ms: clockNow() - started });
     return refused;
   }
   let kind = classify(res.status);
@@ -8741,6 +9845,12 @@ async function attemptOne(shared, entry, signal) {
     }
   }
   let callerText = null;
+  const seen = quotaHeaders(res);
+  const modelKey = cand.model.key || modelId;
+  const keyHash = keyFingerprint(picked.value);
+  const hasSeen = /* @__PURE__ */ __name(() => Object.keys(seen).length > 0, "hasSeen");
+  const learn = /* @__PURE__ */ __name((extra) => noteLearnedQuota(providerId, keyHash, modelKey, { ...seen, ...extra }, clockNow()), "learn");
+  if (kind === VERDICT.OK && hasSeen()) learn({ source: "header" });
   if (kind === VERDICT.CALLER) {
     callerText = await res.text();
     for (let i = 0; !native && !acct && i < MAX_REPAIRS; i++) {
@@ -8772,7 +9882,7 @@ async function attemptOne(shared, entry, signal) {
       } catch (err) {
         if (cancelled()) return aborted;
         recordFailure(providerId, picked.index, "transport", err.message, { modelId });
-        attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "transport: " + err.message, latency_ms: Date.now() - started });
+        attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "transport: " + err.message, latency_ms: clockNow() - started });
         res = null;
         break;
       }
@@ -8785,13 +9895,13 @@ async function attemptOne(shared, entry, signal) {
   if (kind === VERDICT.CALLER) {
     if (modelNotSupported(callerText)) {
       recordFailure(providerId, picked.index, VERDICT.UNAVAILABLE, "model not supported (HTTP " + res.status + ")", { modelId, status: res.status });
-      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: res.status, reason: "provider does not support this model (HTTP " + res.status + ") \u2014 failing over", latency_ms: Date.now() - started });
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: res.status, reason: "provider does not support this model (HTTP " + res.status + ") \u2014 failing over", latency_ms: clockNow() - started });
       return refused;
     }
     if (o.hasToolHistory || o.routeOpts && o.routeOpts.needTools) {
       recordFailure(providerId, picked.index, VERDICT.UNAVAILABLE, "tool request rejected (HTTP " + res.status + ")", { modelId, status: res.status });
       recordToolFailure(providerId, modelId);
-      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "provider rejected the tool request (HTTP " + res.status + ") \u2014 failing over", latency_ms: Date.now() - started });
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "provider rejected the tool request (HTTP " + res.status + ") \u2014 failing over", latency_ms: clockNow() - started });
       return refused;
     }
     recordFailure(providerId, picked.index, kind, "HTTP " + res.status, { modelId });
@@ -8800,13 +9910,24 @@ async function attemptOne(shared, entry, signal) {
   if (kind !== VERDICT.OK) {
     const hint = kind === VERDICT.RATE_LIMIT ? await rateLimitHint(res) : await discardBody(res);
     recordFailure(providerId, picked.index, kind, "HTTP " + res.status, Object.assign({ modelId, status: res.status }, hint));
+    if (kind === VERDICT.RATE_LIMIT) {
+      const park = keyCooldownUntil(providerId, picked.index);
+      learn({
+        remaining_requests: 0,
+        remaining_tokens: seen.remaining_tokens !== void 0 ? seen.remaining_tokens : 0,
+        window_reset_at: seen.window_reset_at || (park ? new Date(park).toISOString() : null),
+        source: "429"
+      });
+    } else if (hasSeen()) {
+      learn({ source: "header" });
+    }
     attempts.push({
       provider_id: providerId,
       model_id: cand.model.model_id,
       key_index: picked.index,
       status: res.status,
       reason: REASON[kind] + " (HTTP " + res.status + ")" + (hint.dailyQuota ? ", daily quota" : "") + (res.status === 402 ? ", out of credit" : ""),
-      latency_ms: Date.now() - started
+      latency_ms: clockNow() - started
     });
     return {
       done: false,
@@ -8824,10 +9945,10 @@ async function attemptOne(shared, entry, signal) {
     } catch (_) {
       if (cancelled()) return aborted;
       recordFailure(providerId, picked.index, VERDICT.SERVER, "malformed JSON", { modelId });
-      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason: "upstream returned malformed JSON", latency_ms: Date.now() - started });
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason: "upstream returned malformed JSON", latency_ms: clockNow() - started });
       return refused;
     }
-    recordSuccess(providerId, picked.index, { modelId, latencyMs: Date.now() - started });
+    recordSuccess(providerId, picked.index, { modelId, latencyMs: clockNow() - started });
     if (native && !nativeReq) {
       json = toOpenAIJson(json, modelId);
     }
@@ -8849,7 +9970,7 @@ async function attemptOne(shared, entry, signal) {
         // back and relays it as received; every other consumer sees OpenAI
         // currency and never notices this field.
         ...native && nativeReq ? { native: "anthropic" } : {},
-        meta: { provider_id: providerId, model_id: cand.model.model_id, model: cand.model, started_at: startedAt, tier: tierOf(cand.model), key_index: picked.index, attempt: attempts.length + 1, latency_ms: Date.now() - started, status: 200, profile: profile3 }
+        meta: { provider_id: providerId, model_id: cand.model.model_id, model: cand.model, started_at: startedAt, tier: tierOf(cand.model), key_index: picked.index, attempt: attempts.length + 1, latency_ms: clockNow() - started, status: 200, profile: profile3 }
       }
     };
   }
@@ -8867,7 +9988,7 @@ async function attemptOne(shared, entry, signal) {
     const reason = peek.error ? "stream failed before first token: " + peek.error.message : "stream ended with no content";
     recordFailure(providerId, picked.index, VERDICT.SERVER, reason, { modelId });
     if (o.hasToolHistory) recordToolFailure(providerId, modelId);
-    attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason, latency_ms: Date.now() - started });
+    attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason, latency_ms: clockNow() - started });
     return refused;
   }
   if (cancelled()) {
@@ -8877,7 +9998,7 @@ async function attemptOne(shared, entry, signal) {
     }
     return aborted;
   }
-  recordSuccess(providerId, picked.index, { modelId, latencyMs: Date.now() - started });
+  recordSuccess(providerId, picked.index, { modelId, latencyMs: clockNow() - started });
   if (o.hasToolHistory) recordToolSuccess(providerId, modelId);
   const raw2 = replayable(peek.buffered, peek.reader);
   return {
@@ -8889,7 +10010,7 @@ async function attemptOne(shared, entry, signal) {
       body: native && nativeReq ? raw2 : native ? toOpenAIChunkStream(raw2) : acct ? acct.toOpenAIChunkStream(raw2, modelId) : raw2,
       via,
       ...native && nativeReq ? { native: "anthropic" } : {},
-      meta: { provider_id: providerId, model_id: cand.model.model_id, model: cand.model, started_at: startedAt, tier: tierOf(cand.model), key_index: picked.index, attempt: attempts.length + 1, latency_ms: Date.now() - started, status: 200, profile: profile3 }
+      meta: { provider_id: providerId, model_id: cand.model.model_id, model: cand.model, started_at: startedAt, tier: tierOf(cand.model), key_index: picked.index, attempt: attempts.length + 1, latency_ms: clockNow() - started, status: 200, profile: profile3 }
     }
   };
 }
@@ -8903,6 +10024,42 @@ async function discardBody(res) {
   return {};
 }
 __name(discardBody, "discardBody");
+function quotaHeaders(res) {
+  const out = {};
+  if (!res || !res.headers) return out;
+  const h = /* @__PURE__ */ __name((n) => res.headers.get(n), "h");
+  const num2 = /* @__PURE__ */ __name((n) => {
+    const v = h(n);
+    if (v === null || v === "") return null;
+    const x = Number(v);
+    return Number.isFinite(x) ? x : null;
+  }, "num");
+  const lr = num2("x-ratelimit-limit-requests");
+  if (lr !== null) out.limit_requests = lr;
+  const rr = num2("x-ratelimit-remaining-requests");
+  if (rr !== null) out.remaining_requests = rr;
+  const lt = num2("x-ratelimit-limit-tokens");
+  if (lt !== null) out.limit_tokens = lt;
+  const rt = num2("x-ratelimit-remaining-tokens");
+  if (rt !== null) out.remaining_tokens = rt;
+  const reset = h("x-ratelimit-reset-requests") || h("x-ratelimit-reset-tokens") || h("x-ratelimit-reset");
+  if (reset) {
+    const ms = parseDuration(reset);
+    if (ms) out.window_reset_at = new Date(clockNow() + ms).toISOString();
+  } else {
+    const ra = h("retry-after");
+    if (ra) {
+      const secs = Number(ra);
+      if (Number.isFinite(secs)) out.window_reset_at = new Date(clockNow() + secs * 1e3).toISOString();
+      else {
+        const at = Date.parse(ra);
+        if (Number.isFinite(at)) out.window_reset_at = new Date(at).toISOString();
+      }
+    }
+  }
+  return out;
+}
+__name(quotaHeaders, "quotaHeaders");
 async function rateLimitHint(res) {
   const out = {};
   const ra = res.headers.get("retry-after");
@@ -8911,7 +10068,7 @@ async function rateLimitHint(res) {
     if (Number.isFinite(secs)) out.retryAfterMs = secs * 1e3;
     else {
       const at = Date.parse(ra);
-      if (Number.isFinite(at)) out.retryAfterMs = at - Date.now();
+      if (Number.isFinite(at)) out.retryAfterMs = at - clockNow();
     }
   }
   if (!out.retryAfterMs) {
@@ -8933,7 +10090,7 @@ function parseDuration(s) {
   const str = String(s).trim();
   if (/^\d+(\.\d+)?$/.test(str)) {
     const n = Number(str);
-    return n > 1e9 ? Math.max(0, n * 1e3 - Date.now()) : n * 1e3;
+    return n > 1e9 ? Math.max(0, n * 1e3 - clockNow()) : n * 1e3;
   }
   let ms = 0;
   const re = /(\d+(?:\.\d+)?)(h|m|s|ms)/g;
@@ -9068,9 +10225,9 @@ function convertMessage2(m) {
   return out;
 }
 __name(convertMessage2, "convertMessage");
-function imageUrl(source) {
-  if (source.type === "base64") return "data:" + (source.media_type || "image/png") + ";base64," + source.data;
-  if (source.type === "url") return source.url;
+function imageUrl(source2) {
+  if (source2.type === "base64") return "data:" + (source2.media_type || "image/png") + ";base64," + source2.data;
+  if (source2.type === "url") return source2.url;
   return "";
 }
 __name(imageUrl, "imageUrl");
@@ -9461,7 +10618,7 @@ function retryAfter(w, limit, nowMs, size) {
   return Math.max(1, Math.ceil((at - nowMs) / 1e3));
 }
 __name(retryAfter, "retryAfter");
-function checkRateLimit(keyId, rpm, rpd, nowMs = Date.now()) {
+function checkRateLimit(keyId, rpm, rpd, nowMs = clockNow()) {
   if (!rpm && !rpd) return { allowed: true };
   let b = buckets.get(keyId);
   if (!b) {
@@ -9484,6 +10641,15 @@ __name(checkRateLimit, "checkRateLimit");
 
 // src/custom.js
 var CUSTOM_ID_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
+var MODEL_KINDS = ["chat", "embedding", "image", "audio", "video", "rerank"];
+function modelKind(raw2) {
+  const s = String(raw2 == null ? "" : raw2).toLowerCase().trim();
+  if (!s) return void 0;
+  if (s.includes("embed")) return "embedding";
+  for (const k of MODEL_KINDS) if (s.includes(k)) return k;
+  return "chat";
+}
+__name(modelKind, "modelKind");
 var MAX_CUSTOM_PROVIDERS = 32;
 var MAX_CUSTOM_MODELS = 200;
 var MAX_DECLINED_MODELS = 2e3;
@@ -9537,11 +10703,20 @@ function normalizeCustomProvider(raw2, strict = false) {
     const model_id = String(row.model_id || "").trim();
     if (!model_id || model_id.length > 200 || /\s/.test(model_id) || ids.has(model_id)) continue;
     ids.add(model_id);
-    const mt = TIERS.includes(String(row.tier || "").toLowerCase()) ? String(row.tier).toLowerCase() : tier;
+    const explicitTier = TIERS.includes(String(row.tier || "").toLowerCase()) ? String(row.tier).toLowerCase() : "";
+    const mt = explicitTier || tier;
     models.push({
       model_id,
       display_name: String(row.display_name || model_id).slice(0, 120),
       key: normalizeModelKey(model_id),
+      // Where the band came from, recorded at the source: a band typed on this
+      // row is the operator's own judgement, anything else is inherited from
+      // the service. effectiveBand() reads this instead of guessing later.
+      tier_source: explicitTier ? "manual" : "service",
+      // Tri-state per-model judgement: true forces free, false forces "not
+      // free" when no price says otherwise, undefined leaves it to the prices.
+      ...row.free_override === true || row.free_override === false ? { free_override: row.free_override } : {},
+      ...modelKind(row.kind || row.type) ? { kind: modelKind(row.kind || row.type) } : {},
       free: row.free === void 0 ? !!raw2.free : !!row.free,
       tools: row.tools === void 0 ? !!raw2.tools : !!row.tools,
       vision: row.vision === void 0 ? !!raw2.vision : !!row.vision,
@@ -9560,15 +10735,15 @@ function normalizeCustomProvider(raw2, strict = false) {
   }
   if (!models.length) return fail("list at least one model id");
   const routed = new Set(models.map((m) => m.model_id));
-  const declined = normalizeDeclined(raw2.declined).filter((id8) => !routed.has(id8));
+  const declined = normalizeDeclined(raw2.declined).filter((id11) => !routed.has(id11));
   return { provider_id, display_name, base_url, keyless, api, tier, rpm, rpd, models, declined, custom: true };
 }
 __name(normalizeCustomProvider, "normalizeCustomProvider");
 function normalizeDeclined(raw2) {
   const list = Array.isArray(raw2) ? raw2 : typeof raw2 === "string" ? splitModelIds(raw2) : [];
   const out = [];
-  for (const id8 of list) {
-    const model_id = String(id8 || "").trim();
+  for (const id11 of list) {
+    const model_id = String(id11 || "").trim();
     if (!model_id || model_id.length > 200 || /\s/.test(model_id) || out.indexOf(model_id) !== -1) continue;
     out.push(model_id);
     if (out.length >= MAX_DECLINED_MODELS) break;
@@ -9593,9 +10768,9 @@ function parseCustomModels(settings) {
   for (const raw2 of list) {
     const m = normalizeCustomModel(raw2);
     if (!m) continue;
-    const id8 = m.provider_id + "\0" + m.model_id;
-    if (seen.has(id8)) continue;
-    seen.add(id8);
+    const id11 = m.provider_id + "\0" + m.model_id;
+    if (seen.has(id11)) continue;
+    seen.add(id11);
     out.push(m);
   }
   return out;
@@ -9621,6 +10796,8 @@ function normalizeCustomModel(raw2, strict = false) {
     model_id,
     display_name: String(raw2.display_name || model_id).trim().slice(0, 120) || model_id,
     tier,
+    tier_source: "manual",
+    ...modelKind(raw2.kind || raw2.type) ? { kind: modelKind(raw2.kind || raw2.type) } : {},
     free,
     tools: !!raw2.tools,
     vision: !!raw2.vision,
@@ -9655,6 +10832,8 @@ function applyCustomModels(providers2, customModels) {
         model_id: m.model_id,
         display_name: m.display_name,
         key: normalizeModelKey(m.model_id),
+        tier_source: "manual",
+        ...m.kind ? { kind: m.kind } : {},
         free: m.free,
         tools: m.tools,
         vision: m.vision,
@@ -9688,7 +10867,7 @@ function withCustomProviders(cfg, settings) {
     providers2 = custom.concat(providers2.filter((p) => !ids.has(p.provider_id)));
   }
   providers2 = applyCustomModels(providers2, parseCustomModels(settings));
-  return { ...cfg, providers: providers2 };
+  return { ...cfg, providers: applyBandMapping(applyFreeMapping(providers2), settings) };
 }
 __name(withCustomProviders, "withCustomProviders");
 function pickedModelRow(provider, model_id, info3) {
@@ -9712,6 +10891,10 @@ function pickedModelRow(provider, model_id, info3) {
     rpm: num2(said.rpm),
     rpd: num2(said.rpd),
     recommended: false,
+    // The band is the service's: this row was picked from the endpoint's list
+    // without a band of its own.
+    tier_source: "service",
+    ...modelKind(said.kind || said.type) ? { kind: modelKind(said.kind || said.type) } : {},
     tags: [TIERS.includes(provider.tier) ? provider.tier : "mid"],
     custom: true
   };
@@ -9723,15 +10906,20 @@ function listingModelInfo(entry) {
   const model_id = entry.id || entry.name || entry.model;
   if (!model_id || typeof model_id !== "string") return null;
   const out = { model_id };
+  const kind = modelKind(entry.type || entry.kind);
+  if (kind) out.kind = kind;
   if (typeof entry.name === "string" && entry.name && entry.name !== model_id) out.display_name = entry.name.slice(0, 120);
-  const price = entry.pricing && typeof entry.pricing === "object" ? entry.pricing : null;
+  const price2 = entry.pricing && typeof entry.pricing === "object" ? entry.pricing : null;
+  const costText = entry.cost && entry.cost.text && typeof entry.cost.text === "object" ? entry.cost.text : null;
   const usdPerToken = /* @__PURE__ */ __name((v) => {
     const n = Number(v);
     return Number.isFinite(n) && n >= 0 ? n : null;
   }, "usdPerToken");
-  if (price) {
-    const input = usdPerToken(price.prompt);
-    const output = usdPerToken(price.completion);
+  const inputRaw = price2 ? price2.prompt : costText && costText.input ? costText.input.price : void 0;
+  const outputRaw = price2 ? price2.completion : costText && costText.output ? costText.output.price : void 0;
+  if (inputRaw !== void 0 || outputRaw !== void 0) {
+    const input = usdPerToken(inputRaw);
+    const output = usdPerToken(outputRaw);
     if (input !== null && output !== null) {
       out.free = input === 0 && output === 0;
       out.input_price = Math.round(input * 1e6 * 1e6) / 1e6;
@@ -9743,18 +10931,35 @@ function listingModelInfo(entry) {
     entry.top_provider && entry.top_provider.context_length,
     entry.context_window,
     entry.max_model_len,
-    entry.max_input_tokens
+    entry.max_input_tokens,
+    entry.limit && entry.limit.context,
+    entry.limit && entry.limit.input
   ].map(Number).find((n) => Number.isFinite(n) && n > 0);
   if (context3 !== void 0) out.context_window = Math.round(context3);
   const params = Array.isArray(entry.supported_parameters) ? entry.supported_parameters : Array.isArray(entry.supported_features) ? entry.supported_features : null;
-  const modalities = [entry.architecture && entry.architecture.input_modalities, entry.input_modalities, entry.modalities].find(Array.isArray) || null;
+  const modalities = [
+    entry.architecture && entry.architecture.input_modalities,
+    entry.input_modalities,
+    entry.modalities && entry.modalities.input,
+    entry.modalities
+  ].find(Array.isArray) || null;
   const caps = entry.capabilities && typeof entry.capabilities === "object" ? entry.capabilities : null;
+  const capFlag = /* @__PURE__ */ __name((v) => typeof v === "boolean" ? v : v && typeof v === "object" && typeof v.supported === "boolean" ? v.supported : void 0, "capFlag");
   if (params) out.tools = params.indexOf("tools") !== -1;
-  else if (caps && typeof caps.tools === "boolean") out.tools = caps.tools;
+  else if (caps) {
+    const t = capFlag(caps.tools);
+    if (t !== void 0) out.tools = t;
+  }
   if (modalities) out.vision = modalities.indexOf("image") !== -1 || modalities.indexOf("vision") !== -1;
-  else if (caps && typeof caps.vision === "boolean") out.vision = caps.vision;
+  else if (caps) {
+    const v = capFlag(caps.vision);
+    if (v !== void 0) out.vision = v;
+  }
   if (params) out.reasoning = params.indexOf("reasoning") !== -1 || params.indexOf("include_reasoning") !== -1;
-  else if (caps) out.reasoning = !!(caps.reasoning || caps.thinking);
+  else if (caps) {
+    const r = capFlag(caps.reasoning);
+    out.reasoning = r !== void 0 ? r : !!capFlag(caps.thinking);
+  }
   return out;
 }
 __name(listingModelInfo, "listingModelInfo");
@@ -9829,8 +11034,8 @@ function sendPing(provider, apiKey, modelId, signal) {
   return callUpstream({ baseUrl: provider.base_url, apiKey, body, signal });
 }
 __name(sendPing, "sendPing");
-function dueProviders(nowMs = Date.now()) {
-  return snapshot().filter((h) => h.circuit === CIRCUIT.OPEN || h.circuit === CIRCUIT.HALF_OPEN).map((h) => h.provider_id).filter((id8) => circuitAllows(id8, nowMs));
+function dueProviders(nowMs = clockNow()) {
+  return snapshot().filter((h) => h.circuit === CIRCUIT.OPEN || h.circuit === CIRCUIT.HALF_OPEN).map((h) => h.provider_id).filter((id11) => circuitAllows(id11, nowMs));
 }
 __name(dueProviders, "dueProviders");
 async function probeOpenCircuits(store) {
@@ -9865,7 +11070,7 @@ async function probeOpenCircuits(store) {
     }
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
-    const started = Date.now();
+    const started = clockNow();
     try {
       const res = await sendPing(provider, picked.value, model.model_id, ac.signal);
       const kind = classify(res.status);
@@ -9874,7 +11079,7 @@ async function probeOpenCircuits(store) {
       } catch (_) {
       }
       if (kind === VERDICT.OK) {
-        recordSuccess(providerId, picked.index, { modelId: model.model_id, latencyMs: Date.now() - started });
+        recordSuccess(providerId, picked.index, { modelId: model.model_id, latencyMs: clockNow() - started });
         results.push({ provider_id: providerId, model_id: model.model_id, ok: true, status: res.status });
       } else {
         recordFailure(providerId, picked.index, kind, "probe: HTTP " + res.status, { modelId: model.model_id });
@@ -9906,7 +11111,7 @@ function cheapestModel(provider) {
 __name(cheapestModel, "cheapestModel");
 var SIDELINED_RECHECKS_PER_RUN = 5;
 var SIDELINED_LOOKAHEAD_MS = 5 * 60 * 1e3;
-function dueSidelinedPairs(nowMs = Date.now(), lookaheadMs = SIDELINED_LOOKAHEAD_MS) {
+function dueSidelinedPairs(nowMs = clockNow(), lookaheadMs = SIDELINED_LOOKAHEAD_MS) {
   const due = [];
   for (const s of snapshot()) {
     if (s.circuit === CIRCUIT.OPEN || s.circuit === CIRCUIT.HALF_OPEN) continue;
@@ -9919,7 +11124,7 @@ function dueSidelinedPairs(nowMs = Date.now(), lookaheadMs = SIDELINED_LOOKAHEAD
   return due;
 }
 __name(dueSidelinedPairs, "dueSidelinedPairs");
-async function recheckSidelinedPairs(store, { nowMs = Date.now() } = {}) {
+async function recheckSidelinedPairs(store, { nowMs = clockNow() } = {}) {
   const results = [];
   const due = dueSidelinedPairs(nowMs);
   if (!due.length) return results;
@@ -9947,7 +11152,7 @@ async function recheckSidelinedPairs(store, { nowMs = Date.now() } = {}) {
     }
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
-    const started = Date.now();
+    const started = clockNow();
     let kind = "transport";
     let status = 0;
     try {
@@ -9964,7 +11169,7 @@ async function recheckSidelinedPairs(store, { nowMs = Date.now() } = {}) {
       clearTimeout(timer);
     }
     if (kind === VERDICT.OK) {
-      recordSuccess(providerId, picked.index, { modelId: item.model_id, latencyMs: Date.now() - started });
+      recordSuccess(providerId, picked.index, { modelId: item.model_id, latencyMs: clockNow() - started });
       results.push(Object.assign({}, item, { ok: true, status, unbenched: true }));
       continue;
     }
@@ -9972,7 +11177,7 @@ async function recheckSidelinedPairs(store, { nowMs = Date.now() } = {}) {
       results.push(Object.assign({}, item, { ok: false, kind }));
       continue;
     }
-    recordFailure(providerId, picked.index, kind, "pair probe: HTTP " + status, { modelId: item.model_id, status, nowMs: Date.now() });
+    recordFailure(providerId, picked.index, kind, "pair probe: HTTP " + status, { modelId: item.model_id, status, nowMs: clockNow() });
     results.push(Object.assign({}, item, { ok: false, kind, status, still_benched: true }));
   }
   return results;
@@ -9980,12 +11185,12 @@ async function recheckSidelinedPairs(store, { nowMs = Date.now() } = {}) {
 __name(recheckSidelinedPairs, "recheckSidelinedPairs");
 var RECHECK_BACKOFF_MS = [1, 2, 4, 8, 16, 24].map((h) => h * 60 * 60 * 1e3);
 var RECHECKS_PER_RUN = 5;
-function nextRecheckAt(tries, nowMs = Date.now()) {
+function nextRecheckAt(tries, nowMs = clockNow()) {
   const step = RECHECK_BACKOFF_MS[Math.min(Math.max(tries | 0, 0), RECHECK_BACKOFF_MS.length - 1)];
   return new Date(nowMs + step).toISOString();
 }
 __name(nextRecheckAt, "nextRecheckAt");
-function dueSwitchedOffKeys(keyRows, nowMs = Date.now()) {
+function dueSwitchedOffKeys(keyRows, nowMs = clockNow()) {
   const due = [];
   for (const row of keyRows || []) {
     (row.meta || []).forEach((m, i) => {
@@ -9997,7 +11202,7 @@ function dueSwitchedOffKeys(keyRows, nowMs = Date.now()) {
   return due;
 }
 __name(dueSwitchedOffKeys, "dueSwitchedOffKeys");
-async function recheckSwitchedOffKeys(store, { nowMs = Date.now() } = {}) {
+async function recheckSwitchedOffKeys(store, { nowMs = clockNow() } = {}) {
   const results = [];
   const keyRows = await listProviderKeys(store).catch(() => []);
   const due = dueSwitchedOffKeys(keyRows, nowMs);
@@ -10019,7 +11224,7 @@ async function recheckSwitchedOffKeys(store, { nowMs = Date.now() } = {}) {
     }
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
-    const started = Date.now();
+    const started = clockNow();
     let kind = "transport";
     let status = 0;
     try {
@@ -10053,7 +11258,7 @@ async function recheckSwitchedOffKeys(store, { nowMs = Date.now() } = {}) {
     await setKeyFlags(store, providerId, [{ index, off: false }]).catch(() => {
     });
     setKeyDisabled(providerId, index, false);
-    if (kind === VERDICT.OK) recordSuccess(providerId, index, { modelId: model.model_id, latencyMs: Date.now() - started });
+    if (kind === VERDICT.OK) recordSuccess(providerId, index, { modelId: model.model_id, latencyMs: clockNow() - started });
     results.push({ provider_id: providerId, key_index: index, ok: true, status, switched_on: true });
   }
   return results;
@@ -10079,7 +11284,7 @@ async function dedupKey(apiKeyId, bodyText) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 __name(dedupKey, "dedupKey");
-function getCached(key, nowMs = Date.now()) {
+function getCached(key, nowMs = clockNow()) {
   const hit = cache2.get(key);
   if (!hit) return null;
   if (nowMs - hit.at > TTL_MS) {
@@ -10089,7 +11294,7 @@ function getCached(key, nowMs = Date.now()) {
   return hit;
 }
 __name(getCached, "getCached");
-function putCached(key, status, body, nowMs = Date.now()) {
+function putCached(key, status, body, nowMs = clockNow()) {
   if (cache2.size >= MAX_ENTRIES) {
     const oldest = cache2.keys().next().value;
     if (oldest !== void 0) cache2.delete(oldest);
@@ -10114,11 +11319,12 @@ function priceUsage(usage, model) {
   const outPrice = Number(model && model.output_price) || 0;
   const list = (u.prompt_tokens * inPrice + u.completion_tokens * outPrice) / 1e6;
   const listRounded = round(list);
+  const cls = freeClassOf(model);
   return {
     prompt_tokens: u.prompt_tokens,
     completion_tokens: u.completion_tokens,
     list_usd: listRounded,
-    cost_usd: model && model.free ? 0 : listRounded
+    cost_usd: cls.free ? 0 : cls.source === "paid_unpriced" ? null : listRounded
   };
 }
 __name(priceUsage, "priceUsage");
@@ -10126,6 +11332,113 @@ function round(n) {
   return Math.round(n * 1e6) / 1e6;
 }
 __name(round, "round");
+
+// src/lib/credits.js
+function parseCreditRates(raw2) {
+  let obj = raw2;
+  if (typeof raw2 === "string") {
+    try {
+      obj = JSON.parse(raw2);
+    } catch (_) {
+      return {};
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+  const out = {};
+  for (const side of ["input_per_1k", "output_per_1k"]) {
+    const m = obj[side];
+    if (!m || typeof m !== "object" || Array.isArray(m)) continue;
+    const clean = {};
+    for (const [k, v] of Object.entries(m)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 0) clean[String(k).toLowerCase()] = n;
+    }
+    if (Object.keys(clean).length) out[side] = clean;
+  }
+  return out;
+}
+__name(parseCreditRates, "parseCreditRates");
+function rateFor(side, band) {
+  if (!side) return 0;
+  if (side[band] !== void 0) return side[band];
+  if (side.default !== void 0) return side.default;
+  return 0;
+}
+__name(rateFor, "rateFor");
+function estimateCredits(rates, band, promptTokens, maxOutput) {
+  const input = Math.max(0, Number(promptTokens) || 0);
+  const output = Math.max(0, Number(maxOutput) || 0);
+  const raw2 = input / 1e3 * rateFor(rates.input_per_1k, band) + output / 1e3 * rateFor(rates.output_per_1k, band);
+  if (!(raw2 > 0)) return 0;
+  return Math.max(1, Math.ceil(raw2 - 1e-9));
+}
+__name(estimateCredits, "estimateCredits");
+function creditsForUsage(rates, band, usage) {
+  if (!usage) return 0;
+  const prompt = Number(usage.prompt_tokens != null ? usage.prompt_tokens : usage.input_tokens) || 0;
+  const completion = Number(usage.completion_tokens != null ? usage.completion_tokens : usage.output_tokens) || 0;
+  const raw2 = prompt / 1e3 * rateFor(rates.input_per_1k, band) + completion / 1e3 * rateFor(rates.output_per_1k, band);
+  if (!(raw2 > 0)) return 0;
+  return Math.max(1, Math.ceil(raw2 - 1e-9));
+}
+__name(creditsForUsage, "creditsForUsage");
+function estimateUsd(model, promptTokens, maxOutput) {
+  const inPrice = Number(model && model.input_price) || 0;
+  const outPrice = Number(model && model.output_price) || 0;
+  if (!inPrice && !outPrice) return 0;
+  const raw2 = (Math.max(0, Number(promptTokens) || 0) * inPrice + Math.max(0, Number(maxOutput) || 0) * outPrice) / 1e6;
+  return Math.max(1e-6, Math.round(raw2 * 1e6) / 1e6);
+}
+__name(estimateUsd, "estimateUsd");
+var dayOf = /* @__PURE__ */ __name((ms) => new Date(ms).toISOString().slice(0, 10), "dayOf");
+var iso = /* @__PURE__ */ __name((ms) => new Date(ms).toISOString(), "iso");
+function createWalletAuthorizer({ store, userId, access, promptTokens = 0, maxOutputTokens = 0, requestId, holdMs = 36e5 }) {
+  const rates = parseCreditRates(access && access.credit_rates);
+  const cap = Math.max(0, Number(access && access.paid_daily_usd_cap) || 0);
+  let seq = 0;
+  return {
+    exempt: false,
+    async reserve({ cand }) {
+      const band = tierOf(cand.model);
+      const credits = estimateCredits(rates, band, promptTokens, maxOutputTokens);
+      if (credits <= 0) return { ok: false, reason: "wallet" };
+      if (cap <= 0) return { ok: false, reason: "cap" };
+      const at = clockNow();
+      const dayUtc = dayOf(at);
+      const usd2 = estimateUsd(cand.model, promptTokens, maxOutputTokens);
+      const capRes = await reservePaidSpend(store, { dayUtc, usd: usd2, cap, at: iso(at) });
+      if (!capRes.ok) return { ok: false, reason: "cap" };
+      const id11 = requestId + ":" + ++seq;
+      const hold = await reserveCredits(store, {
+        userId,
+        requestId: id11,
+        amount: credits,
+        at: iso(at),
+        expiresAt: iso(at + holdMs),
+        meta: JSON.stringify({ band, provider_id: cand.provider.provider_id, model_id: cand.model.model_id, usd: usd2 })
+      });
+      if (!hold.ok) {
+        await releasePaidSpend(store, { dayUtc, reserved: usd2, at: iso(at) });
+        return { ok: false, reason: "wallet" };
+      }
+      return { ok: true, requestId: id11, amount: credits, usd: usd2, dayUtc, band, model: cand.model };
+    },
+    async settle(token, usage, failed) {
+      if (!token || !token.requestId) return;
+      if (failed) {
+        await releaseCredits(store, { requestId: token.requestId });
+        await releasePaidSpend(store, { dayUtc: token.dayUtc, reserved: token.usd });
+        return;
+      }
+      const actualCredits = usage ? creditsForUsage(rates, token.band, usage) : token.amount;
+      const priced = usage ? priceUsage(usage, token.model) : null;
+      const actualUsd = priced && priced.cost_usd != null ? priced.cost_usd : token.usd;
+      await settleCredits(store, { requestId: token.requestId, actual: actualCredits });
+      await settlePaidSpend(store, { dayUtc: token.dayUtc, reserved: token.usd, actual: actualUsd });
+    }
+  };
+}
+__name(createWalletAuthorizer, "createWalletAuthorizer");
 
 // src/known.json
 var known_default = { generated_at: "2026-12-13T03:56:33.058Z", source: "https://tiermux.mainulislam3057.workers.dev/catalog", providers: { agnes: { name: "Agnes", api: "https://apihub.agnes-ai.com/v1", models: { "agnes-2.0-flash": { n: "Agnes 2.0 Flash", i: 0.03, o: 0.15, c: 256e3, v: 1, t: 1, r: 1 }, "agnes-2.5-flash": { n: "Agnes 2.5 Flash", i: 0.03, o: 0.15, c: 524288, v: 1, t: 1, r: 1 } } }, aihubmix: { name: "AIHubMix", api: "https://aihubmix.com/v1", models: { "coding-glm-5.3-free": { n: "Coding GLM 5.3", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "dots-3-note-preview-free": { n: "Dots3 Note Preview", i: 0, o: 0, c: 524288, v: 1, t: 1, r: 1 }, "nemotron-3.5-lightning-free": { n: "Nemotron 3.5 Lightning", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "coding-glm-5.2-free": { n: "Coding GLM 5.2", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "coding-kimi-k3-free": { n: "Coding Kimi K3", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "nemotron-3-nano-omni-30b-a3b-reasoning-free": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "nemotron-3-ultra-550b-a55b-free": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "north-mini-code-free": { n: "North Mini Code", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "gemma-4-31b-it-free": { n: "Gemma 4 31B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "gemma-4-26b-a4b-it-free": { n: "Gemma 4 26B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "coding-minimax-m3-free": { n: "Coding MiniMax M3", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "coding-glm-5.1-free": { n: "Coding GLM 5.1", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "coding-minimax-m2.7-free": { n: "Coding MiniMax M2.7", i: 0, o: 0, c: 204800, t: 1, r: 1 }, "coding-glm-5-free": { n: "Coding GLM 5", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "coding-glm-5-turbo-free": { n: "Coding GLM 5 Turbo", i: 0, o: 0, c: 204800, t: 1, r: 1 }, "coding-minimax-m2.5-free": { n: "Coding MiniMax M2.5", i: 0, o: 0, c: 204800, t: 1, r: 1 }, "glm-4.7-flash-free": { n: "GLM 4.7 Flash", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "coding-glm-4.7-free": { n: "Coding GLM 4.7", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "k2.6-code-preview-free": { n: "K2.6 Code Preview", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen3.6-plus-preview-free": { n: "Qwen3.6 Plus Preview", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "coding-minimax-m2.1-free": { n: "Coding MiniMax M2.1", i: 0, o: 0, c: 204800, t: 1, r: 1 }, "kimi-for-coding-free": { n: "Kimi For Coding", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "coding-glm-4.6-free": { n: "Coding GLM 4.6", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "coding-minimax-m2-free": { n: "Coding MiniMax M2", i: 0, o: 0, c: 204800, t: 1, r: 1 }, "mimo-v2-flash-free": { n: "MiMo V2 Flash", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "agents-a1-free": { n: "Agents A1", i: 0, o: 0, c: 262144, v: 1, t: 1 }, "intern-s2-free": { n: "Intern S2 Preview", i: 0, o: 0, c: 262144, v: 1, t: 1 }, "xiaomi-mimo-v2.6-pro-free": { n: "Xiaomi Mimo V2.6 Pro Free", i: 0.435, o: 0.87, c: 1048576, v: 1, t: 1, r: 1 }, "xiaomi-mimo-v2.6-flash-free": { n: "Xiaomi Mimo V2.6 Flash Free", i: 0.155, o: 0.31, c: 1048576, v: 1, t: 1, r: 1 }, "coding-glm-5.3-flash-free": { n: "Coding GLM 5.3 Flash Free", i: 0.15, o: 0.5, c: 1e6, v: 1, t: 1, r: 1 }, "flint-v1.0-free": { n: "Flint V1.0", i: 0, o: 0, c: 262144, t: 1 }, "nemotron-3.5-super-vl-free": { n: "Nemotron 3.5 Super VL", i: 0.1, o: 0.4, c: 1e6, v: 1, t: 1, r: 1 }, "ernie-5.5-flash-preview-free": { n: "ERNIE 5.5 Flash Preview", i: 0.28, o: 1.13, c: 1024e3, t: 1 }, "particle-1-free": { n: "Particle-1", i: 0.05, o: 0.5, c: 1048576, t: 1 }, "coding-glm-5.4-free": { n: "Coding GLM 5.4 Free", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "flint-v1.1-free": { n: "Flint V1.1 Free", i: 0, o: 0 }, "flint-latest-free": { n: "Recursive: Flint Latest (free)", i: 0, o: 0, c: 262144 } } }, aionlabs: { name: "Aion Labs", api: "https://api.aionlabs.ai/v1", models: { "aion-labs/aion-2.0": { n: "Aion 2.0", i: 0.8, o: 1.6, c: 131072, t: 1, r: 1 }, "aion-labs/aion-3.0": { n: "Aion 3.0", i: 3, o: 6, c: 131072, t: 1, r: 1 }, "aion-labs/aion-3.0-mini": { n: "Aion 3.0 Mini", i: 0.7, o: 1.4, c: 131072, t: 1, r: 1 }, "aion-labs/aion-rp-llama-3.1-8b": { n: "Aion-RP 1.0 (8B)", i: 0.8, o: 1.6, c: 32768, t: 1 } } }, airforce: { name: "Api.Airforce", api: "https://api.airforce/v1", models: { "mistral-code-latest": { n: "Mistral Code Latest", i: 0.2, o: 0.2, c: 256e3, t: 1 }, "voxtral-small-latest": { n: "Voxtral Small Latest", i: 0.2, o: 0.2, c: 32e3, v: 1, t: 1 }, "open-mistral-nemo": { n: "Mistral Nemo", i: 0.2, o: 0.2, c: 128e3, t: 1 }, "ministral-14b-2512": { n: "Ministral 3 14B 2512", i: 0.2, o: 0.2, c: 256e3, v: 1, t: 1 }, "mistral-large-2512": { n: "Mistral Large 3", i: 0.2, o: 0.2, c: 256e3, v: 1, t: 1 }, "voxtral-small-2507": { n: "Voxtral Small 2507", i: 0.2, o: 0.2, c: 32e3, v: 1, t: 1 }, "ministral-14b-latest": { n: "Ministral 3 14B", i: 0.2, o: 0.2, c: 256e3, v: 1, t: 1 }, "gpt-oss-20b": { n: "GPT-OSS 20B", i: 0.07, o: 0.21, c: 131072, t: 1, r: 1 }, "ministral-8b-latest": { n: "Ministral 3 8B", i: 0.16, o: 0.16, c: 256e3, v: 1, t: 1 }, "open-mistral-nemo-2407": { n: "Mistral Nemo (12B)", i: 0.2, o: 0.2, c: 128e3, t: 1 }, "ministral-8b-2512": { n: "Ministral 3 8B", i: 0.16, o: 0.16, c: 256e3, v: 1, t: 1 }, "kimi-k2.7-code": { n: "Kimi K2.7 Code", i: 0.58, o: 2.4, c: 262144, v: 1, t: 1, r: 1 }, "codestral-latest": { n: "Codestral Latest", i: 0.2, o: 0.2, c: 32e3, t: 1 }, "codestral-2508": { n: "Codestral", i: 0.2, o: 0.2, c: 256e3, t: 1 }, "mistral-large-latest": { n: "Mistral Large Latest", i: 0.2, o: 0.2, c: 256e3, v: 1, t: 1 } } }, amd: { name: "AMD Developer Cloud", api: "https://cloud.amd.com/api/v1", models: { "deepseek-v4.1-flash": { n: "DeepSeek V4.1 Flash", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "deepseek-v4-flash-0731": { n: "DeepSeek V4 Flash 0731", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "qwen3.8-27b": { n: "Qwen3.8 27B", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "qwen3.8-flash-next": { n: "Qwen3.8 Flash Next", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "glm-5.3-flash": { n: "GLM 5.3 Flash", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "mimo-v2.6-flash": { n: "MiMo V2.6 Flash", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "gemma-4-31b-it": { n: "Gemma 4 31B", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "minicpm-v-4.7-35b-a3b": { n: "MiniCPM-V 4.7 35B-A3B", i: 0, o: 0, c: 256e3, v: 1, t: 1 }, "minicpm-v-4.7-1b": { n: "MiniCPM-V 4.7 1B", i: 0, o: 0, c: 256e3, v: 1, t: 1 }, "minicpm5-2b": { n: "MiniCPM5 2B", i: 0, o: 0, c: 128e3, t: 1 } } }, bazaarlink: { name: "BazaarLink", api: "https://api.bazaarlink.ai/v1", models: { "qwen/qwen3.7-flash:free": { n: "Qwen3.7 Flash", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "deepseek/deepseek-v4-flash-0731free:free": { n: "DeepSeek V4 Flash 0731", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "auto:free": { n: "Auto Router", i: 0, o: 0, c: 2e6, t: 1 }, "nemotron-3.5-lightning-free": { n: "Nemotron 3.5 Lightning", i: 0.07, o: 0.2, c: 1e6, t: 1, r: 1 }, "glyph-cluster": { n: "Glyph Cluster", i: 0, o: 0, c: 256e3, t: 1 }, "nvidia/nemotron-3.5-lightning-free:free": { n: "Nemotron 3.5 Lightning", i: 0.07, o: 0.2, c: 1e6, t: 1, r: 1 }, "stealth/glyph-cluster:free": { n: "Glyph Cluster", i: 0, o: 0, c: 256e3, t: 1 }, "deepseek/deepseek-flash-free:free": { n: "DeepSeek Flash Free (free)", i: 0.02, o: 0.2, c: 1048576 }, "beam-contributor": { n: "Beam Contributor", i: 0, o: 0, c: 1048576 }, "reflection/beam-contributor:free": { n: "Beam Contributor (free)", i: 0, o: 0, c: 1048576 } } }, cerebras: { name: "Cerebras", api: "https://api.cerebras.ai/v1", models: { "gpt-oss-120b": { n: "GPT-OSS 120B", i: 0.35, o: 0.75, c: 131072, t: 1, r: 1 }, "gemma-4-31b": { n: "Gemma 4 31B", i: 0.99, o: 1.49, c: 131072, v: 1, t: 1, r: 1 } } }, chatanywhere: { name: "ChatAnywhere", api: "https://api.chatanywhere.org/v1", models: { "gpt-3.5-turbo": { n: "GPT-3.5 Turbo", i: 0.5, o: 1.5, c: 16385, t: 1 }, "gpt-4o": { n: "GPT-4o", i: 2.5, o: 10, c: 128e3, v: 1, t: 1 }, "gpt-4o-mini": { n: "GPT-4o Mini", i: 0.15, o: 0.6, c: 128e3, v: 1, t: 1 }, "gpt-4.1": { n: "GPT-4.1", i: 2, o: 8, c: 1047576, v: 1, t: 1 }, "gpt-4.1-mini": { n: "GPT-4.1 Mini", i: 0.4, o: 1.6, c: 1047576, v: 1, t: 1 }, "gpt-4.1-nano": { n: "GPT-4.1 Nano", i: 0.1, o: 0.4, c: 1047576, v: 1, t: 1 }, "gpt-5": { n: "GPT-5", i: 1.25, o: 10, c: 4e5, v: 1, t: 1, r: 1 }, "gpt-5-mini": { n: "GPT-5 Mini", i: 0.25, o: 2, c: 4e5, v: 1, t: 1, r: 1 }, "gpt-5-nano": { n: "GPT-5 Nano", i: 0.05, o: 0.4, c: 4e5, v: 1, t: 1, r: 1 }, "deepseek-v3.2": { n: "DeepSeek V3.2 Preview", i: 0.17, o: 0.25, c: 128e3, t: 1, r: 1 }, "deepseek-v4-flash": { n: "DeepSeek V4 Flash", i: 0.17, o: 0.5, c: 128e3, t: 1, r: 1 }, "deepseek-v4-pro": { n: "DeepSeek V4 Pro", i: 0.63, o: 1.88, c: 128e3, t: 1, r: 1 }, "deepseek-r1": { n: "DeepSeek R1", i: 0.55, o: 2.19, c: 128e3, t: 1, r: 1 }, "gpt-5.4-mini": { n: "GPT-5.4 Mini", i: 0.75, o: 4.5, c: 4e5, v: 1, t: 1, r: 1 }, "gpt-5.4-nano": { n: "GPT-5.4 Nano", i: 0.2, o: 1.25, c: 4e5, v: 1, t: 1, r: 1 } } }, cloudflare: { name: "Cloudflare", api: "https://api.cloudflare.com/client/v4/accounts/<id>/ai/v1", models: { "@cf/qwen/qwen2.5-coder-32b-instruct": { n: "Qwen2.5 Coder 32B Instruct", i: 0.66, o: 1, c: 32768, t: 1 }, "@cf/zai-org/glm-5.2": { n: "GLM 5.2", i: 1.4, o: 4.4, c: 262144, t: 1, r: 1 }, "@cf/moonshotai/kimi-k2.7-code": { n: "Kimi K2.7 Code", i: 0.95, o: 4, c: 262144, v: 1, t: 1, r: 1 }, "@cf/openai/gpt-oss-120b": { n: "GPT-OSS 120B", i: 0.35, o: 0.75, c: 131072, t: 1, r: 1 }, "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": { n: "DeepSeek R1 Distill Qwen 32B", i: 0.497, o: 4.881, c: 8e4, t: 1, r: 1 }, "@cf/moonshotai/kimi-k2.6": { n: "Kimi K2.6", i: 0.95, o: 4, c: 262144, v: 1, t: 1, r: 1 }, "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { n: "Llama 3.3 70B Instruct FP8 Fast", i: 0.293, o: 2.253, c: 24e3, t: 1 }, "@cf/qwen/qwen3-30b-a3b-fp8": { n: "Qwen3 30B A3B FP8", i: 0.051, o: 0.335, c: 32768, t: 1, r: 1 } } }, cohere: { name: "Cohere", api: "https://api.cohere.ai/compatibility/v1", models: { "command-a-plus-05-2026": { n: "Command A+ 218B", i: 2.5, o: 10, c: 128e3, v: 1, t: 1, r: 1 }, "command-a-03-2025": { n: "Command A 111B", i: 2.5, o: 10, c: 256e3, t: 1 }, "command-a-vision-07-2025": { n: "Command A Vision", i: 2.5, o: 10, c: 128e3, v: 1, t: 1 }, "command-a-reasoning-08-2025": { n: "Command A Reasoning", i: 2.5, o: 10, c: 256e3, t: 1, r: 1 }, "c4ai-aya-vision-32b": { n: "C4ai Aya Vision 32B", i: 0, o: 0, c: 16e3, v: 1, t: 1 }, "command-r7b-arabic-02-2025": { n: "Command R7b Arabic 02 2025", i: 0, o: 0, c: 128e3, t: 1 }, "north-mini-code-1.0": { n: "North Mini Code 1 0", i: 0, o: 0, c: 256e3, t: 1, r: 1 } } }, dreamprompting: { name: "DreamPrompting", api: "https://dreamprompting.com/api/v1", models: { "cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast": { n: "Llama 3.3 70B Instruct FP8 Fast", i: 0, o: 0, c: 24e3, t: 1 }, "cloudflare/@cf/openai/gpt-oss-120b": { n: "GPT-OSS 120B", i: 0, o: 0, c: 128e3, t: 1, r: 1 }, auto: { n: "Auto Router", i: 0, o: 0, c: 287e3, v: 1, t: 1 }, "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0.65, o: 3.25, c: 512288, t: 1 }, "openrouter/nvidia/nemotron-3.5-lightning:free": { n: "Nemotron 3.5 Lightning", i: 0.07, o: 0.2, c: 262144, t: 1 } } }, experientiallabs: { name: "Experiential Labs", api: "https://api.experientiallabs.ai/v1", models: { "jev-latest": { n: "Jev", i: 0.042, o: 0, c: 32e3, t: 1, r: 1 }, "gpt-6-luna": { n: "GPT-6 Luna", i: 0.1, o: 0.5, c: 105e4, v: 1, t: 1, r: 1 }, clef: { n: "Clef 27B", i: 0, o: 0, c: 131072, t: 1 }, "gpt-6-luna-decisions": { n: "GPT-6 Luna Decisions", i: 0, o: 0, c: 922e3, v: 1, t: 1 }, "deepseek-v4.1-flash-1017": { n: "DeepSeek V4.1 Flash 1017", i: 0.15, o: 0.6, c: 1048576, v: 1, t: 1, r: 1 } } }, freeinference: { name: "FreeInference", api: "https://freeinference.org/v1", models: { "glm-5.3-flash": { n: "GLM 5.3 Flash", i: 0.3, o: 1, c: 1e6, v: 1, t: 1, r: 1 }, "minimax-m3": { n: "MiniMax M3", i: 0.5, o: 2, c: 1048576, v: 1, t: 1, r: 1 }, "qwen3.6-35b": { n: "Qwen3.6 35B (high speed)", i: 0.08, o: 0.28, c: 262144, v: 1, t: 1 }, "deepseek-v4-flash": { n: "DeepSeek V4 Flash", i: 0.44, o: 1.32, c: 1e6, t: 1, r: 1 }, "glm-5.3": { n: "GLM 5.3", i: 2.8, o: 8.8, c: 1e6, t: 1, r: 1 }, "deepseek-v4.1-flash": { n: "DeepSeek V4.1 Flash", i: 0.6, o: 2.4, c: 1e6, v: 1, t: 1, r: 1 }, "minimax-m3.1-flash": { n: "MiniMax M3.1 Flash", i: 0.2, o: 0.8, c: 1e6, v: 1, t: 1, r: 1 } } }, google: { name: "Google", api: "https://generativelanguage.googleapis.com/v1beta", models: { "gemini-2.5-flash": { n: "Gemini 2.5 Flash", i: 0.3, o: 2.5, c: 1e6, v: 1, t: 1, r: 1 }, "gemini-3.1-flash-lite": { n: "Gemini 3.1 Flash-Lite", i: 0.25, o: 1.5, c: 1e6, v: 1, t: 1, r: 1 }, "gemma-4-31b-it": { n: "Gemma 4 31B", i: 0.1, o: 0.34, c: 262e3, v: 1, t: 1, r: 1 }, "gemma-4-26b-a4b-it": { n: "Gemma 4 26B", i: 0.1, o: 0.3, c: 256e3, v: 1, t: 1, r: 1 }, "gemini-3.5-flash-lite": { n: "Gemini 3.5 Flash Lite", i: 0.3, o: 2.5, c: 1048576, v: 1, t: 1, r: 1 }, "gemini-3.6-flash": { n: "Gemini 3.6 Flash", i: 0.75, o: 3.75, c: 1e6, v: 1, t: 1, r: 1 }, "gemini-3.8-flash": { n: "Gemini 3.8 Flash", i: 0.825, o: 4.125, c: 1048576, v: 1, t: 1, r: 1 }, "gemini-nano-banana-2.1": { n: "Nano Banana 2.1", i: 1.5, o: 7.5, c: 65536, v: 1, t: 1 }, "gemini-omni-1.2-flash": { n: "Gemini Omni 1.2 Flash", i: 1.5, o: 9, c: 131072, v: 1, t: 1 }, "gemini-4-carbon": { n: "Gemini 4 Carbon", i: 2, o: 10, c: 1048576, v: 1, t: 1 }, "gemini-4-hydrogen": { n: "Gemini 4 Hydrogen", i: 1.5, o: 7.5, c: 1048576, v: 1, t: 1 }, "gemini-4-neon": { n: "Gemini 4 Neon", i: 3, o: 15, c: 1048576, v: 1, t: 1 }, "genie-4": { n: "Genie 4", i: 0, o: 0, c: 32768, t: 1 }, "gemini-4-live": { n: "Gemini 4 Live", i: 0, o: 0 } } }, groq: { name: "Groq", api: "https://api.groq.com/openai/v1", models: { "openai/gpt-oss-120b": { n: "GPT-OSS 120B", i: 0.33, o: 0.71, c: 131072, t: 1, r: 1 }, "openai/gpt-oss-20b": { n: "GPT-OSS 20B", i: 0.17, o: 0.36, c: 131072, t: 1, r: 1 }, "allam-2-7b": { n: "ALLaM-2-7b", i: 0, o: 0, c: 4096, t: 1 }, "qwen/qwen3.8-27b": { n: "Qwen/Qwen3.8-27B", i: 0.8, o: 4, c: 131072, v: 1, t: 1, r: 1 } } }, inferx: { name: "InferX", api: "https://model.inferx.net/endpoints/v1", models: { "qwen3.6-35b-a3b-fp8": { n: "Qwen3.6 35B A3B FP8", i: 0, o: 0, c: 255900, t: 1, r: 1 }, "deepseek-v4-flash": { n: "DeepSeek V4 Flash", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "ornith-1.0-35b-fp8": { n: "Ornith 1.0 35B FP8", i: 0, o: 0, c: 255900, t: 1 }, "qwen3.6-27b-fp8": { n: "Qwen3.6 27B FP8", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "mimo-v25": { n: "MiMo V2.5", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "qwen3-coder-next-fp8": { n: "Qwen3 Coder Next FP8", i: 0, o: 0, c: 250100, t: 1, r: 1 }, "agents-a1": { n: "Agents A1", i: 0, o: 0, c: 255900, t: 1 }, "devstral-2-123b-instruct-2512-int4-autoround": { n: "Devstral Small 2 123B (int4)", i: 0, o: 0, c: 125e3, t: 1 }, "gemma-4-31b-it-fp8": { n: "Gemma 4 31B IT FP8", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 } } }, kenari: { name: "Kenari", api: "https://kenari.id/v1", models: { "glm-4-7-flash:free": { n: "GLM 4.7 Flash", i: 0.6, o: 2.4, c: 2e5, t: 1, r: 1 }, "nemotron-3-5-lightning:free": { n: "Nemotron 3.5 Lightning", i: 0.6, o: 2.4, c: 1e6, t: 1, r: 1 }, "laguna-xs-2-1:free": { n: "Poolside Laguna XS 2.1", i: 0.6, o: 2.4, c: 262144, t: 1, r: 1 }, "nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0.65, o: 3.25, c: 1e6, t: 1, r: 1 }, "nemotron-3-5-super-vl:free": { n: "Nemotron 3.5 Super VL", i: 0.1, o: 0.4, c: 1e6, v: 1, t: 1, r: 1 }, "nemotron-3-nano-omni-30b-a3b-reasoning:free": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "glm-4-6v-flash:free": { n: "GLM 4.6V Flash", i: 0.06, o: 0.18, c: 128e3, v: 1, t: 1 }, "lfm-3-1-7b:free": { n: "LFM3 1.7B", i: 0.08, o: 0.2, c: 262144, t: 1, r: 1 } } }, kilo: { name: "Kilo", api: "https://api.kilo.ai/api/gateway/v1", models: { "nvidia/nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "kilo-auto/free": { n: "OpenRouter Free Models Router", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "nvidia/nemotron-3.5-lightning:free": { n: "Nemotron 3.5 Lightning", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "openrouter/free": { n: "OpenRouter Free Models Router", i: 0, o: 0, c: 2e5, v: 1, t: 1, r: 1 }, "stealth/glyph-cluster": { n: "Glyph Cluster", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "nvidia/nemotron-3.5-super-vl:free": { n: "Nemotron 3.5 Super VL", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "scaledown/toolcall:free": { n: "ScaleDown: Toolcall (free)", i: 0, o: 0, c: 1e6, t: 1 }, "recursive/flint-v1.1:free": { n: "Recursive: Flint 1.1 (free)", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, kimiforcoding: { name: "Kimi For Coding (Moonshot)", api: "https://api.kimi.ai/coding/v1", models: { "kimi-k3.1-pro": { n: "Kimi K3.1 Pro", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "kimi-k3.1-pro-highspeed": { n: "Kimi K3.1 Pro Highspeed", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "kimi-k3": { n: "Kimi K3", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "kimi-k3-256k": { n: "Kimi K3 256K", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "kimi-for-coding": { n: "Kimi For Coding", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "kimi-for-coding-highspeed": { n: "Kimi For Coding HighSpeed", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, llm7: { name: "Llm7", api: "https://api.llm7.io/v1", models: { "gpt-oss:20b": { n: "GPT-OSS 120B", i: 0.6, o: 2.4, c: 131072, t: 1, r: 1 }, "minimax-m2.7": { n: "MiniMax M2.7", i: 0.3, o: 1.2, c: 205e3, t: 1, r: 1 }, "mistral-Nemo-Instruct-2407": { n: "Mistral Nemo Instruct 2407", i: 0.029, o: 0.03, c: 128e3, t: 1 } } }, llmgateway: { name: "Llmgateway", api: "https://api.llmgateway.io/v1", models: { "claude-haiku-4-5-free": { n: "Claude Haiku 4.5", i: 1, o: 5, c: 2e5, v: 1, t: 1, r: 1 }, "atria-dawn-preview": { n: "Atria Dawn Preview", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, llmtr: { name: "LLMTR", api: "https://llmtr.com/v1", models: { "nvidia/nemotron-3-ultra-550b-a55b": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "qwen/qwen3.8-27b-free": { n: "Qwen3.8 27B", i: 0, o: 0, c: 131042, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-super-vl-free": { n: "Nemotron 3.5 Super VL", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "parallel/parallel-free": { n: "Parallel (\xDCcretsiz)", i: 0, o: 0, c: 2e4, t: 1, r: 1 }, "parallel/search-free": { n: "Parallel Search (\xDCcretsiz)", i: 0, o: 0, c: 32768, t: 1 }, "thinkingmachines/inkling-2-mini-free": { n: "Inkling 2 Mini (\xDCcretsiz)", i: 0.075, o: 0.3, c: 65536, v: 1, t: 1, r: 1 }, "sandbase/deepseek-v4.1-flash-sandbase-free": { n: "DeepSeek V4.1 Flash (\xDCcretsiz)", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "internlm/sage-s2.1-flash-free": { n: "Sage-S2.1-Flash", i: 0, o: 0, c: 524288, v: 1, t: 1, r: 1 }, "moonshot/kimi-k3.1-pro-free": { n: "Kimi K3.1 Pro (\xDCcretsiz)", i: 0.253, o: 8.8, c: 1048576, v: 1, t: 1, r: 1 } } }, meganova: { name: "MegaNova", api: "https://api.meganova.ai/v1", models: { "meganova-ai/manta-mini-1.0": { n: "Manta-Mini-1.0", i: 0, o: 0, c: 8192, t: 1, r: 1 }, "meganova-ai/manta-flash-1.0": { n: "Manta-Flash-1.0", i: 0, o: 0, c: 16384, t: 1, r: 1 }, "mistralai/Mistral-Small-3.2-24B-Instruct-2506": { n: "Mistral-Small-3.2-24B-Instruct-2506", i: 0, o: 0, c: 8192, v: 1, t: 1, r: 1 }, "TheDrummer/Skyfall-31B-v4.2": { n: "Skyfall-31B-v4.2", i: 0, o: 0, c: 65536, t: 1, r: 1 }, "TheDrummer/Artemis-31B-v1.2": { n: "Artemis-31B-v1.2", i: 0, o: 0, c: 65536, t: 1, r: 1 } } }, mistral: { name: "Mistral", api: "https://api.mistral.ai/v1", models: { "mistral-medium-2604": { n: "Mistral Medium 3.5 (128B)", i: 0.4, o: 2, c: 256e3, v: 1, t: 1, r: 1 }, "mistral-large-2411": { n: "Mistral Large 3", i: 0.5, o: 1.5, c: 256e3, t: 1 }, "pixtral-large-2411": { n: "Pixtral Large", i: 2, o: 6, c: 128e3, v: 1, t: 1 }, "codestral-2501": { n: "Codestral", i: 0.3, o: 0.9, c: 256e3, t: 1 }, "mistral-small-2603": { n: "Mistral Small 4", i: 0.15, o: 0.6, c: 256e3, v: 1, t: 1, r: 1 }, "open-mistral-nemo": { n: "Mistral Nemo", i: 0.02, o: 0.04, c: 128e3, t: 1 } } }, modelscope: { name: "ModelScope", api: "https://api-inference.modelscope.cn/v1", models: { "deepseek-ai/DeepSeek-V4-Flash-0731": { n: "DeepSeek V4 Flash 0731", i: 0.17, o: 0.5, c: 128e3, t: 1, r: 1 }, "deepseek-ai/DeepSeek-V4-Pro": { n: "DeepSeek V4 Pro", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "deepseek-ai/DeepSeek-V4-Pro-0813": { n: "DeepSeek V4 Pro 0813", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "early-access/EA-29B-A4B": { n: "EA 29B A4B", i: 0, o: 0, c: 32768, t: 1 }, "MedAIBase/AntAngelMed": { n: "AntAngelMed", i: 0, o: 0, c: 32768, t: 1, r: 1 }, "meituan-longcat/LongCat-Flash-Lite": { n: "LongCat Flash Lite", i: 0, o: 0, c: 262144, t: 1 }, "MiniMax/MiniMax-M1-80k": { n: "MiniMax M1 80K", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "MiniMax/MiniMax-M3": { n: "MiniMax M3", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "mistralai/Mistral-Large-Instruct-2407": { n: "Mistral Large 3", i: 0, o: 0, c: 256e3, t: 1 }, "opencompass/CompassJudger-1-32B-Instruct": { n: "CompassJudger 1 32B Instruct", i: 0, o: 0, c: 32768, t: 1 }, "OpenGVLab/InternVL3_5-241B-A28B": { n: "InternVL3 5 241B A28B", i: 0, o: 0, c: 40960, v: 1, t: 1 }, "PaddlePaddle/ERNIE-4.5-0.3B-PT": { n: "ERNIE 4.5 0.3B PT", i: 0, o: 0, c: 32768, t: 1 }, "PaddlePaddle/ERNIE-4.5-21B-A3B-PT": { n: "ERNIE 4.5 21B A3B PT", i: 0, o: 0, c: 131072, t: 1 }, "PaddlePaddle/ERNIE-4.5-300B-A47B-PT": { n: "ERNIE 4.5 300B A47B PT", i: 0, o: 0, c: 131072, t: 1 }, "PaddlePaddle/ERNIE-4.5-VL-28B-A3B-PT": { n: "ERNIE 4.5 VL 28B A3B PT", i: 0, o: 0, c: 131072, v: 1, t: 1, r: 1 }, "Qwen/Qwen3-14B": { n: "Qwen3 14B", i: 0, o: 0, c: 40960, t: 1, r: 1 }, "Qwen/Qwen3-235B-A22B": { n: "Qwen3 235B A22B", i: 0, o: 0, c: 40960, t: 1, r: 1 }, "Qwen/Qwen3-235B-A22B-Instruct-2507": { n: "Qwen3 235B A22B Instruct 2507", i: 0, o: 0, c: 262144, t: 1 }, "Qwen/Qwen3-235B-A22B-Thinking-2507": { n: "Qwen3 235B A22B Thinking 2507", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "Qwen/Qwen3-30B-A3B": { n: "Qwen3 30B A3B FP8", i: 0.051, o: 0.335, c: 131072, t: 1, r: 1 }, "Qwen/Qwen3-30B-A3B-Thinking-2507": { n: "Qwen3 30B A3B Thinking 2507", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "Qwen/Qwen3-4B": { n: "Qwen3 4B", i: 0, o: 0, c: 40960, t: 1, r: 1 }, "Qwen/Qwen3-8B": { n: "Qwen3 8B", i: 0, o: 0, c: 40960, t: 1, r: 1 }, "Qwen/Qwen3-Coder-30B-A3B-Instruct": { n: "Qwen3 Coder 30B A3B Instruct", i: 0, o: 0, c: 262144, t: 1 }, "Qwen/Qwen3-Next-80B-A3B-Instruct": { n: "Qwen3 Next 80B A3B Instruct", i: 0, o: 0, c: 262144, t: 1 }, "Qwen/Qwen3-Next-80B-A3B-Thinking": { n: "Qwen3 Next 80B A3B Thinking", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "Qwen/Qwen3-VL-235B-A22B-Instruct": { n: "Qwen3 VL 235B A22B Instruct", i: 0, o: 0, c: 262144, v: 1, t: 1 }, "Qwen/Qwen3-VL-8B-Instruct": { n: "Qwen3 VL 8B Instruct", i: 0, o: 0, c: 262144, v: 1, t: 1 }, "Qwen/Qwen3-VL-8B-Thinking": { n: "Qwen3 VL 8B Thinking", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "Qwen/Qwen3.5-122B-A10B": { n: "Qwen3.5 122B A10B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "Qwen/Qwen3.5-27B": { n: "Qwen3.5 27B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "Qwen/Qwen3.5-35B-A3B": { n: "Qwen3.5 35B A3B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "Qwen/Qwen3.5-397B-A17B": { n: "Qwen3.5 397B A17B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "Qwen/Qwen3.8-27B": { n: "Qwen3.8 27B", i: 0.33, o: 2.4, c: 262e3, v: 1, t: 1, r: 1 }, "Qwen/Qwen3.8-Flash-Next": { n: "Qwen3.8 Flash Next", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "Shanghai_AI_Laboratory/Intern-S1": { n: "Intern S1", i: 0, o: 0, c: 65536, v: 1, t: 1, r: 1 }, "Shanghai_AI_Laboratory/Intern-S1-mini": { n: "Intern S1 Mini", i: 0, o: 0, c: 65536, v: 1, t: 1, r: 1 }, "Shanghai_AI_Laboratory/Intern-S2-Preview": { n: "Intern S2 Preview", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "stepfun-ai/Step-3.5-Flash": { n: "Step 3.5 Flash", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "stepfun-ai/Step-3.7-Flash": { n: "StepFun Step 3.7 Flash", i: 0.26, o: 1.5, c: 128e3, v: 1, t: 1, r: 1 }, "Tencent-Hunyuan/Hy3": { n: "Hy3", i: 0.13, o: 0.53, c: 256e3, t: 1, r: 1 }, "XGenerationLab/XiYanSQL-QwenCoder-32B-2412": { n: "XiYanSQL QwenCoder 32B 2412", i: 0, o: 0, c: 32768, t: 1 }, "XGenerationLab/XiYanSQL-QwenCoder-32B-2504": { n: "XiYanSQL QwenCoder 32B 2504", i: 0, o: 0, c: 32768, t: 1 }, "ZhipuAI/GLM-4.7-Flash": { n: "GLM 4.7 Flash", i: 0.06, o: 0.4, c: 131072, t: 1, r: 1 }, "ZhipuAI/GLM-5.2": { n: "GLM 5.2", i: 0, o: 0, c: 205e3, t: 1, r: 1 }, "nex-agi/Nex-N2.5-mini": { n: "Nex-N2.5-Mini", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "nex-agi/Nex-N2.5-Pro": { n: "Nex-N2.5-Pro", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "deepseek-ai/DeepSeek-V4.1-Flash": { n: "DeepSeek V4.1 Flash", i: 0.3, o: 1.2, c: 1048576, v: 1, t: 1, r: 1 }, "ZhipuAI/GLM-5.3-Flash": { n: "GLM 5.3 Flash", i: 0.1, o: 0.35, c: 1310720, t: 1 }, "ACE-Step/acestep-v15-xl-sft": { n: "ACE-Step 1.5 XL SFT", i: 0, o: 0, c: 32768, t: 1 }, "deepseek-ai/DeepSeek-V4.1-Flash-1017": { n: "DeepSeek V4.1 Flash 1017", i: 0.3, o: 1.2, c: 1048576, v: 1, t: 1, r: 1 }, "stepfun-ai/Step-5-Preview": { n: "StepFun Step 5 Preview", i: 1, o: 2.7, c: 1e6, t: 1 }, "moonshotai/Kimi-K3.1-Pro": { n: "Kimi K3.1 Pro", i: 2, o: 10, c: 1048576, t: 1 } } }, naga: { name: "NagaAI", api: "https://api.naga.ac/v1", models: { "nvidia/nemotron-3.5-super-vl:free": { n: "Nemotron 3.5 Super VL", i: 0.1, o: 0.4, c: 1e6, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-lightning:free": { n: "Nemotron 3.5 Lightning", i: 0.07, o: 0.2, c: 262144, t: 1, r: 1 }, "nvidia/nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0.65, o: 3.25, c: 512288, t: 1, r: 1 }, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 131072, v: 1, t: 1, r: 1 }, "google/gemma-4-26b-a4b-it:free": { n: "Gemma 4 26B", i: 0.098, o: 0.334, c: 256e3, v: 1, t: 1, r: 1 }, "google/gemma-4-31b-it:free": { n: "Gemma 4 31B", i: 0.2, o: 0.4, c: 128e3, v: 1, t: 1, r: 1 }, "baidu/ernie-5.5-flash-preview:free": { n: "ERNIE 5.5 Flash Preview", i: 0.28, o: 1.13, c: 1024e3, t: 1, r: 1 }, "particle-ai/particle-1:free": { n: "Particle-1", i: 0.05, o: 0.5, c: 1048576, v: 1, t: 1, r: 1 }, "scaledown/toolcall:free": { n: "Toolcall", i: 0, o: 0, c: 1e6, t: 1 } } }, nararouter: { name: "Nara Router", api: "https://router.bynara.id/v1", models: { "agnes-2.0-flash": { n: "Agnes 2.0 Flash", i: 0.03, o: 0.11, c: 512e3, v: 1, t: 1, r: 1 }, "stepfun-3.7-flash": { n: "Step 3.7 Flash", i: 0.04, o: 0.23, c: 262e3, v: 1, t: 1, r: 1 }, "mistral-medium-3-5": { n: "Mistral Medium 3.5", i: 0.3, o: 1.5, c: 256e3, v: 1, t: 1, r: 1 }, "mistral-large": { n: "Mistral Large", i: 0.15, o: 0.45, c: 252e3, v: 1, t: 1 }, "agnes-2.5-flash": { n: "Agnes 2.5 Flash", i: 0.06, o: 0.18, c: 512e3, v: 1, t: 1, r: 1 }, "laguna-s-2.1": { n: "Poolside Laguna S 2.1", i: 0.1, o: 0.2, c: 262e3, t: 1, r: 1 }, "ling-3.0-flash-free": { n: "Ling 3.0 Flash", i: 0.02, o: 0.06, c: 262e3, t: 1 }, "nemotron-3-ultra": { n: "Nemotron 3 Ultra", i: 0.65, o: 3.25, c: 1e6, t: 1, r: 1 }, "muse-spark-1.2-contributor-free": { n: "Muse Spark 1.2 Contributor", i: 0.1, o: 0.2, c: 1e6, v: 1, t: 1, r: 1 }, "minimax-m3-free": { n: "MiniMax M3", i: 0.45, o: 1.2, c: 1e6, v: 1, t: 1, r: 1 }, "agnes-3-flash": { n: "Agnes 3 Flash", i: 0, o: 0, c: 512e3, v: 1, t: 1, r: 1 }, "ling-3.0-flash-sante-free": { n: "Ling 3.0 Flash Sante", i: 0, o: 0, c: 262e3, t: 1, r: 1 }, "longcat-2.5": { n: "LongCat 2.5", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "nemotron-3-super-free": { n: "Nemotron 3 Super", i: 0, o: 0, c: 262e3, t: 1, r: 1 }, "nemotron-3-ultra-free": { n: "Nemotron 3 Ultra", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "nemotron-3.5-lightning-free": { n: "Nemotron 3.5 Lightning", i: 0.07, o: 0.2, c: 1e6, t: 1, r: 1 }, "space-bunny-alpha": { n: "Space Bunny Alpha", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "space-bunny-alpha-bynara": { n: "Space Bunny Alpha byNara", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "ling-3.0-flash-fin-free": { n: "Ling 3.0 Flash Fin", i: 0, o: 0, c: 262e3, t: 1, r: 1 }, "exo-stealh": { n: "Exo Stealh", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "minimax-m3.1-flash:free": { n: "MiniMax M3.1 Flash", i: 0.15, o: 0.6, c: 1e6, v: 1, t: 1, r: 1 } } }, numes: { name: "Numes", api: "https://api.numes.ai/api/v1", models: { "deepseek/deepseek-v4.1-flash:free": { n: "DeepSeek V4.1 Flash", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "moonshotai/kimi-k3.1-pro:free": { n: "Kimi K3.1 Pro", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "nvidia/nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "z-ai/glm-5.3-flash:free": { n: "GLM 5.3 Flash", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "z-ai/glm-5.3:free": { n: "GLM 5.3", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "dealignai/deepseek-v4.1-flash-uncensored-fp8:free": { n: "DeepSeek V4.1 Flash Uncensored (free)", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "dealignai/glm-5.3-flash-uncensored-fp8:free": { n: "GLM 5.3 Flash Uncensored (free)", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "dealignai/glm-5.3-uncensored-fp8:free": { n: "GLM 5.3 Uncensored (free)", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "uniboshi/kimi-k3-abliterated-v1:free": { n: "Kimi K3 Abliterated (free)", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 } } }, nvidia: { name: "Nvidia", api: "https://integrate.api.nvidia.com/v1", models: { "bigcode/starcoder2-15b": { n: "Starcoder2 15B", i: 0, o: 0, c: 16384, t: 1 }, "google/gemma-3-12b-it": { n: "Gemma 3 12B IT", i: 0.05, o: 0.15, c: 128e3, v: 1, t: 1 }, "google/gemma-3-4b-it": { n: "Gemma 3 4B IT", i: 0.05, o: 0.1, c: 131072, v: 1, t: 1 }, "nvidia/cosmos-reason2-8b": { n: "Cosmos Reason2 8B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3-ultra-550b-a55b": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "nvidia/nemotron-3.5-lightning-30b-a3b": { n: "Nemotron 3.5 Lightning 30B", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "poolside/laguna-xs-2.1": { n: "Poolside Laguna XS 2.1", i: 0.06, o: 0.12, c: 262144, t: 1, r: 1 }, "z-ai/glm-5.3-flash": { n: "GLM 5.3 Flash", i: 0.1, o: 0.35, c: 1048576, v: 1, t: 1, r: 1 }, "stepfun-ai/step-5-preview": { n: "StepFun Step 5 Preview", i: 1, o: 2.7, c: 1048576, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-super-vl-120b-a12b": { n: "Nemotron 3.5 Super VL 120B", i: 0.1, o: 0.4, c: 262144, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-bolt-e4b": { n: "Nemotron 3.5 Bolt E4b", i: 0, o: 0, c: 131072, t: 1 }, "minimaxai/minimax-m3.1-flash": { n: "MiniMax M3.1 Flash", i: 0.15, o: 0.6, c: 1e6, t: 1 }, "mistralai/mistral-large-4-1t-a52b": { n: "Mistral Large 4 1T A52B", i: 0, o: 0, c: 32768, t: 1 }, "moonshotai/kimi-k3.1-pro": { n: "Kimi K3.1 Pro", i: 2, o: 10, c: 1048576, t: 1 }, "fastino/gliner2-pii": { n: "Gliner2 Pii", i: 0, o: 0 }, "thinkingmachines/inkling-2-small": { n: "Inkling 2 Small", i: 0.3, o: 1, c: 1048576 } } }, ollama: { name: "Ollama", api: "https://ollama.com/v1", models: { "kimi-k3": { n: "Kimi K3", i: 0.192, o: 16, c: 1048576, v: 1, t: 1, r: 1 }, "nemotron-3-super": { n: "Nemotron 3 Super", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "minimax-m3": { n: "MiniMax M3", i: 0.45, o: 1.8, c: 512e3, v: 1, t: 1, r: 1 }, "glm-5.2": { n: "GLM 5.2", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "kimi-k2.6": { n: "Kimi K2.6", i: 0.95, o: 4, c: 262144, v: 1, t: 1, r: 1 }, "gpt-oss:20b": { n: "GPT-OSS 120B", i: 0.6, o: 2.4, c: 131072, t: 1, r: 1 }, "gemma4:31b": { n: "Gemma 4 31B", i: 0.1, o: 0.34, c: 262144, v: 1, t: 1, r: 1 }, "deepseek-v4-pro:0813": { n: "DeepSeek V4 Pro", i: 0.63, o: 1.88, c: 1048576, t: 1, r: 1 }, "kimi-k2.7-code": { n: "Kimi K2.7 Code", i: 0.95, o: 4, c: 262144, v: 1, t: 1, r: 1 }, "gpt-oss:120b": { n: "GPT-OSS 120B", i: 0.15, o: 0.6, c: 131072, t: 1, r: 1 }, "nemotron-3-ultra": { n: "Nemotron 3 Ultra", i: 0.65, o: 3.25, c: 262144, t: 1, r: 1 }, "glm-5.3-flash": { n: "GLM 5.3 Flash", i: 0.0399, o: 0.0784, c: 1048576, v: 1, t: 1, r: 1 }, "glm-5.3": { n: "GLM 5.3", i: 0.0699, o: 1.4, c: 1048576, t: 1, r: 1 }, "deepseek-v4.1-flash": { n: "DeepSeek V4.1 Flash", i: 0.3, o: 1.2, c: 1048576, v: 1, t: 1, r: 1 }, "mistral-large-4": { n: "Mistral Large 4", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "muse-spark-open": { n: "Muse Spark Open", i: 1.25, o: 4.25, c: 1048576, v: 1, t: 1, r: 1 }, "clef:27b": { n: "Clef 27B", c: 32768, t: 1 }, beam: { n: "Beam 1.0", i: 1, o: 3, c: 1048576, t: 1, r: 1 }, "deepseek-v4.1-flash:1017": { n: "DeepSeek V4.1 Flash", i: 0.3, o: 1.2, c: 1048576, v: 1, t: 1, r: 1 }, "mimo-v2.6-flash": { n: "MiMo V2.6 Flash", i: 0.155, o: 0.31, c: 2e5, t: 1 }, "mimo-v2.6-pro": { n: "MiMo V2.6 Pro", i: 0.435, o: 0.87, c: 1048576, t: 1, r: 1 }, "kimi-k3.1-pro": { n: "Kimi K3.1 Pro", i: 2, o: 10, c: 1048576, t: 1 }, "inkling-2-small": { n: "Inkling 2 Small", i: 0.3, o: 1, c: 1048576, t: 1, r: 1 }, hy4: { n: "Hy4", i: 0.83, o: 2.5, c: 1e6 }, "glm-5.4": { n: "GLM 5.4", i: 1.4, o: 4.4 } } }, oneaiapikey: { name: "One AI API Key", api: "https://api.oneaiapikey.com/v1", models: { "deepseek-deepseek-v4.1-flash:free": { n: "DeepSeek V4.1 Flash", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "moonshotai-kimi-k3.1-pro:free": { n: "Kimi K3.1 Pro", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "z-ai-glm-5.3:free": { n: "GLM 5.3", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "z-ai-glm-5.3-flash:free": { n: "GLM 5.3 Flash", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "gpt-6-luna:free": { n: "GPT-6 Luna", i: 0, o: 0, c: 105e4, v: 1, t: 1 }, "grok-4.7-fast:free": { n: "Grok 4.7 Fast", i: 0, o: 0, c: 5e5, t: 1, r: 1 }, "nvidia-nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "qwen-qwen3.8-27b:free": { n: "Qwen3.8 27B", i: 0, o: 0, c: 262e3, v: 1, t: 1, r: 1 }, "minimaxai-minimax-m3-1-flash:free": { n: "MiniMax M3.1 Flash", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "deepseek-v4-flash-0731-thinking:free": { n: "DeepSeek V4 Flash 0731 (Thinking)", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "nvidia-mistral-large-4-1t-a52b:free": { n: "Mistral Large 4 (1T)", i: 0, o: 0, c: 1048576, t: 1 }, "k2-horizon-375b-a23b:free": { n: "K2 Horizon 375B", i: 0, o: 0, t: 1, r: 1 }, "ernie-5.5-flash-preview:free": { n: "ERNIE 5.5 Flash Preview", i: 0, o: 0, c: 1024e3, t: 1, r: 1 }, "longcat-2.5:free": { n: "LongCat 2.5", i: 0, o: 0, c: 1e6, v: 1, t: 1 }, "gemma-4-31b-it:free": { n: "Gemma 4 31B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "llama-3.3-70b-instruct:free": { n: "Llama 3.3 70B Instruct", i: 0, o: 0, c: 128e3, t: 1 }, "glm-4.7-flash:free": { n: "GLM 4.7 Flash", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "glm-4.6v-flash:free": { n: "GLM 4.6V Flash", i: 0, o: 0, c: 128e3, v: 1, t: 1, r: 1 }, "hy4-flash:free": { n: "Hy4 flash", i: 0, o: 0, c: 1048576, t: 1 }, "nemotron-3.5-lightning:free": { n: "Nemotron 3.5 Lightning", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, opencode: { name: "Opencode", api: "https://opencode.ai/zen/v1", models: { "big-pickle": { n: "Big Pickle", i: 0.65, o: 3.25, c: 2e5, t: 1, r: 1 }, "nemotron-3.5-lightning-free": { n: "Nemotron 3.5 Lightning", i: 0.05, o: 0.2, c: 262144, t: 1, r: 1 }, "jev-1.13-free": { n: "Jev 1.13 Free", i: 0, o: 0, c: 32768, t: 1 }, "mimo-v2.6-flash-free": { n: "MiMo V2.6 Flash", i: 0.155, o: 0.31, c: 2e5, v: 1, t: 1, r: 1 }, "deepseek-v4.1-flash-free": { n: "DeepSeek V4.1 Flash", i: 0.01368, o: 0.891, c: 2e5, v: 1, t: 1, r: 1 }, "nemotron-3.5-super-vl-free": { n: "Nemotron 3.5 Super VL", i: 0.1, o: 0.4, c: 1048576, v: 1, t: 1, r: 1 }, "iceman-free": { n: "Iceman Free", i: 0, o: 0, c: 32768, t: 1 }, "hy4-flash-free": { n: "Hy4 flash", i: 0.035, o: 0.1405, c: 1048576, t: 1 } } }, openrouter: { name: "Openrouter", api: "https://openrouter.ai/api/v1", models: { "google/gemma-4-31b-it:free": { n: "Gemma 4 31B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "openrouter/free": { n: "OpenRouter Free Models Router", i: 0, o: 0, c: 2e5, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-lightning:free": { n: "Nemotron 3.5 Lightning", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "nvidia/nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "google/gemma-4-26b-a4b-it:free": { n: "Gemma 4 26B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-super-vl:free": { n: "Nemotron 3.5 Super VL", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "scaledown/toolcall:free": { n: "ScaleDown: Toolcall (free)", i: 0, o: 0, c: 1e6, t: 1 }, "recursive/flint-v1.1:free": { n: "Recursive: Flint 1.1 (free)", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "~recursive/flint-latest:free": { n: "Recursive: Flint Latest (free)", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, orcarouter: { name: "OrcaRouter", api: "https://api.orcarouter.ai/v1", models: { "orcarouter/free": { n: "OpenRouter Free Models Router", i: 0.6, o: 2.4, c: 65536, t: 1, r: 1 }, "deepseek/deepseek-v4-flash-free": { n: "DeepSeek V4 Flash", i: 0.15, o: 0.29, c: 1048576, t: 1, r: 1 }, "tencent/hy3-free": { n: "Hy3", i: 0.13, o: 0.53, c: 262144, t: 1, r: 1 }, "z-ai/glm-5.3-flash-free": { n: "GLM 5.3 Flash", i: 1e-4, o: 2e-4, c: 1e6, v: 1, t: 1, r: 1 }, "deepseek/deepseek-v4.1-flash-free": { n: "DeepSeek V4.1 Flash", i: 0.15, o: 0.6, c: 1048576, t: 1, r: 1 }, "tencent/hy4-preview-free": { n: "Tencent: Hy4 preview (Free)", i: 0.83, o: 2.5, c: 1e6, v: 1, t: 1, r: 1 } } }, ovh: { name: "Ovh", api: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", models: { "Qwen3.5-397B-A17B": { n: "Qwen3.5 397B A17B", i: 0.4, o: 1.2, c: 131e3, v: 1, t: 1, r: 1 }, "gpt-oss-120b": { n: "GPT-OSS 120B", i: 0.09, o: 0.43, c: 131e3, t: 1, r: 1 }, "gpt-oss-20b": { n: "GPT-OSS 20B", i: 0.04, o: 0.15, c: 131e3, t: 1, r: 1 }, "Qwen3.6-27B": { n: "Qwen3.6 27B", i: 0.15, o: 0.6, c: 131e3, v: 1, t: 1, r: 1 } } }, pollinations: { name: "Pollinations", api: "https://text.pollinations.ai/openai/v1/", models: { "openai-fast": { n: "OpenAI Fast", i: 0.15, o: 0.6, c: 128e3, t: 1, r: 1 } } }, poolside: { name: "Poolside", api: "https://inference.poolside.ai/v1", models: { "poolside/laguna-xs-2.1": { n: "Poolside Laguna XS 2.1", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "poolside/laguna-s-2.1": { n: "Poolside Laguna S 2.1", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, requesty: { name: "Requesty", api: "https://router.requesty.ai/v1", models: { "google/gemma-4-31b-it": { n: "Gemma 4 31B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-lightning-30b-a3b": { n: "Nemotron 3.5 Lightning 30B", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 131072, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3-ultra-550b-a55b": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1048576, t: 1, r: 1 } } }, routeway: { name: "Routeway", api: "https://api.routeway.ai/v1", models: { "deepseek-v4-flash:free": { n: "DeepSeek V4 Flash", i: 0, o: 0, c: 42e3, t: 1, r: 1 }, "minimax-m2.7:free": { n: "MiniMax M2.7", i: 0, o: 0, c: 42e3, t: 1, r: 1 }, "muse-glimmer-30b:free": { n: "Muse Glimmer 30B", i: 0, o: 0, c: 131072, v: 1, t: 1, r: 1 }, "deepseek-v4.1-flash:free": { n: "DeepSeek V4.1 Flash", i: 0.3, o: 1.2, c: 42e3, t: 1, r: 1 }, "minimax-m3.1-flash:free": { n: "MiniMax M3.1 Flash", i: 0.15, o: 0.6, c: 42e3, v: 1, t: 1, r: 1 } } }, sambanova: { name: "Sambanova", api: "https://api.sambanova.ai/v1", models: { "gpt-oss-120b": { n: "GPT-OSS 120B", i: 0.22, o: 0.59, c: 131072, t: 1, r: 1 }, "gemma-4-31B-it": { n: "Gemma 4 31B", i: 0.38, o: 1.15, c: 131072, v: 1, t: 1, r: 1 } } }, scnet: { name: "SCNet", api: "https://api.scnet.cn/v1", models: { "deepseek-v4-flash": { n: "DeepSeek V4 Flash", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "deepseek-v4-pro": { n: "DeepSeek V4 Pro", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "deepseek-v4-pro-0813": { n: "DeepSeek V4 Pro 0813", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "glm-5.3": { n: "GLM 5.3", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "qwen3.8-flash": { n: "Qwen3.8 Flash", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "qwen3.8-max": { n: "Qwen3.8 Max", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "kimi-k2.7-code": { n: "Kimi K2.7 Code", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "kimi-k2.6": { n: "Kimi K2.6", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "kimi-k2.5": { n: "Kimi K2.5", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "minimax-m3": { n: "MiniMax M3", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "minimax-m2.5": { n: "MiniMax M2.5", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "minimax-m2.7": { n: "MiniMax M2.7", i: 0, o: 0, c: 2e5, t: 1, r: 1 } } }, speka: { name: "Speka", api: "https://speka.me/v1", models: { "deepseek-ai/deepseek-v4-flash": { n: "DeepSeek V4 Flash", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "deepseek-ai/deepseek-v4-pro": { n: "DeepSeek V4 Pro", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "meta/llama-3.3-70b-instruct": { n: "Llama 3.3 70B Instruct", i: 0, o: 0, c: 128e3, t: 1 }, "meta/llama-3.2-90b-vision-instruct": { n: "Llama 3.2 90B Vision Instruct", i: 0, o: 0, c: 128e3, v: 1, t: 1 }, "mistralai/mistral-large-4-1t-a52b": { n: "Mistral Large 4 1T A52B", i: 0, o: 0, c: 1048576, t: 1 }, "mistralai/mistral-medium-3.5-128b": { n: "Mistral Medium 3.5 (128B)", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3-super-120b-a12b": { n: "Nemotron 3 Super 120B A12B", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "nvidia/nemotron-3-ultra-550b-a55b": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "nvidia/nemotron-3.5-lightning-30b-a3b": { n: "Nemotron 3.5 Lightning 30B", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "openai/gpt-oss-120b": { n: "GPT-OSS 120B", i: 0, o: 0, c: 131072, t: 1, r: 1 }, "openai/gpt-oss-20b": { n: "GPT-OSS 20B", i: 0, o: 0, c: 131072, t: 1, r: 1 }, "stepfun-ai/step-5-preview": { n: "StepFun Step 5 Preview", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "stepfun-ai/step-3.7-flash": { n: "StepFun Step 3.7 Flash", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "minimaxai/minimax-m3": { n: "MiniMax M3", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "z-ai/glm-5.2": { n: "GLM 5.2", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "poolside/laguna-xs-2.1": { n: "Poolside Laguna XS 2.1", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, synap: { name: "Synap by Linkrra", api: "https://synap402.com/v1", models: { "qwen3-coder-30b": { n: "Qwen3 Coder 30B", i: 0, o: 0, c: 98304, t: 1 } } }, tokenharbor: { name: "Token Harbor", api: "https://tokenharbor.ai/v1", models: { "mimo-v2.5:free": { n: "MiMo V2.5", i: 0, o: 0, c: 1048576, t: 1 }, "mimo-v2.6-flash:free": { n: "MiMo V2.6 Flash", i: 0, o: 0, c: 1048576, t: 1 }, "deepseek-v4-flash:free": { n: "DeepSeek V4 Flash", i: 0, o: 0, c: 1e6, t: 1 }, "deepseek-v4.1-flash:free": { n: "DeepSeek V4.1 Flash", i: 0, o: 0, c: 1048576, t: 1 } } }, tokenrouter: { name: "Token Router", api: "https://api.tokenrouter.com/v1", models: { "deepseek/deepseek-v4.1-flash-1017-free": { n: "DeepSeek V4.1 Flash 1017", i: 0, o: 0 } } }, typhoon: { name: "Typhoon", api: "https://api.opentyphoon.ai/v1", models: { "typhoon-v2.5-30b-a3b-instruct": { n: "typhoon-v2.5-30b-a3b-instruct", i: 0, o: 0, c: 256e3, t: 1, r: 1 } } }, vlmrun: { name: "VLM Run", api: "https://gateway.vlm.run/v1/openai", models: { "qwen/qwen3.8-27b": { n: "Qwen3.8 27B", i: 0.35, o: 2.55, c: 168e3, v: 1, t: 1, r: 1 } } }, xkiro: { name: "xKiro", api: "https://api.xkiro.com/v1", models: { "qwen/qwen3.7-plus:free": { n: "Qwen3.7 Plus", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "qwen/qwen3.8-max:free": { n: "Qwen3.8 Max", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "qwen/qwen3.7-max:free": { n: "Qwen3.7 Max", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "qwen/qwen3.6-plus:free": { n: "Qwen3.6 Plus", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "qwen/qwen3.6-max-preview:free": { n: "Qwen3.6 Max Preview (Free)", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "qwen/qwen3.6-27b:free": { n: "Qwen3.6 27B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3.5-plus:free": { n: "Qwen3.5 Plus (Free)", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "qwen/qwen3.5-omni-plus:free": { n: "Qwen3.5 Omni Plus (Free)", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3.6-35b-a3b:free": { n: "Qwen3.6 35B A3B (Free)", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3.5-flash:free": { n: "Qwen3.5 Flash (Free)", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "qwen/qwen3.5-397b-a17b:free": { n: "Qwen3.5 397B A17B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3.5-omni-flash:free": { n: "Qwen3.5 Omni Flash (Free)", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3-max:free": { n: "Qwen3 Max (Free)", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen-plus-2025-07-28:free": { n: "Qwen Plus 0728 (Free)", i: 0, o: 0, c: 131072, v: 1, t: 1, r: 1 }, "qwen/qwen3-coder-plus:free": { n: "Qwen3 Coder Plus (Free)", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "qwen/qwen3-vl-plus:free": { n: "Qwen3 VL Plus (Free)", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3-omni-flash:free": { n: "Qwen3 Omni Flash (Free)", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "sensenova/sensenova-6.8-flash-lite": { n: "SenseNova 6.8 Flash-Lite", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3.7-flash:free": { n: "Qwen3.7 Flash", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "qwen/qwen3.8-omni-flash:free": { n: "Qwen3.8 Omni Flash", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "cohere/command-r-plus-08-2024": { n: "Command R+", i: 0, o: 0, c: 128e3, t: 1 }, "cohere/command-r7b-12-2024": { n: "Command R7B (12-2024)", i: 0, o: 0, c: 132e3, t: 1 }, "cohere/aya-vision-32b": { n: "Aya Vision 32B", i: 0, o: 0, c: 16384, v: 1, t: 1 }, "cohere/command-a-vision": { n: "Command A Vision", i: 0, o: 0, c: 128e3, v: 1, t: 1 }, "cohere/north-mini-code": { n: "North Mini Code", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "cohere/command-a-reasoning": { n: "Command A Reasoning", i: 0, o: 0, c: 288768, t: 1, r: 1 }, "cohere/command-a": { n: "Command A", i: 0, o: 0, c: 288e3, t: 1 }, "cohere/command-r-08-2024": { n: "Command R", i: 0, o: 0, c: 128e3, t: 1 }, "cohere/aya-expanse-32b": { n: "Aya Expanse 32B", i: 0, o: 0, c: 128e3, t: 1 }, "cohere/command-a-plus": { n: "Command A+", i: 0, o: 0, c: 436e3, v: 1, t: 1, r: 1 }, "qwen/qwen3.8-max-preview:free": { n: "Qwen3.8 Max Preview (Free)", i: 2, o: 6, c: 1e6, v: 1, t: 1, r: 1 }, "stealth/glyph-cluster:free": { n: "Glyph Cluster (Free)", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "deepseek/deepseek-v4.1-flash-free": { n: "DeepSeek V4.1 Flash Free", i: 0.045, o: 0.25, c: 1e6, v: 1, t: 1, r: 1 }, "z-ai/glm-5.3-flash-free": { n: "GLM 5.3 Flash Free", i: 0.105, o: 0.34, c: 1e6, v: 1, t: 1, r: 1 }, "minimax/minimax-m3.1-flash-free": { n: "MiniMax M3.1 Flash Free", i: 0.075, o: 0.3, c: 1e6, v: 1, t: 1, r: 1 } } }, zenmux: { name: "Zenmux", api: "https://zenmux.ai/api/v1", models: { "dots-studio/dots3-note-prev": { n: "Dots Studio: Dots3-Note Preview (Free)", i: 0, o: 0, c: 393100, t: 1, r: 1 }, "sapiens-ai/agnes-2.5-flash": { n: "Sapiens AI: Agnes 2.5 Flash", i: 0.6, o: 2.4, c: 524288, v: 1, t: 1, r: 1 }, "z-ai/glm-4.7-flash-free": { n: "GLM 4.7 Flash", i: 0.6, o: 2.4, c: 2e5, t: 1, r: 1 }, "z-ai/glm-4.6v-flash-free": { n: "GLM 4.6V Flash", i: 0.06, o: 0.18, c: 2e5, v: 1, t: 1, r: 1 }, "inclusionai/lingsante-3.1-air-vl": { n: "inclusionAI: LingSante-3.1-air-VL", i: 0.06, o: 0.18, c: 262144, r: 1 } } }, zhipu: { name: "Zhipu", api: "https://open.bigmodel.cn/api/paas/v4", models: { "glm-4.7-flash": { n: "GLM 4.7 Flash", i: 0.06, o: 0.4, c: 2e5, t: 1, r: 1 }, "glm-4.6v-flash": { n: "GLM 4.6V Flash", i: 0.06, o: 0.18, c: 128e3, v: 1, t: 1, r: 1 } } } } };
@@ -10177,7 +11490,7 @@ function buildKnownSnapshot(list) {
       skippedProviders++;
       continue;
     }
-    const id8 = String(p.provider_id);
+    const id11 = String(p.provider_id);
     const models = {};
     for (const m of Array.isArray(p.models) ? p.models : []) {
       if (!m || typeof m !== "object" || !m.model_id) continue;
@@ -10210,7 +11523,7 @@ function buildKnownSnapshot(list) {
       skippedProviders++;
       continue;
     }
-    providers2[id8] = { name: String(p.display_name || id8).slice(0, 60), api: String(p.base_url), models };
+    providers2[id11] = { name: String(p.display_name || id11).slice(0, 60), api: String(p.base_url), models };
   }
   return { providers: providers2, skippedDisabled, skippedProviders };
 }
@@ -10280,16 +11593,16 @@ function sameModelPairs(modelId) {
   if (!key) return [];
   const out = [];
   for (const [providerId, p] of Object.entries(PROVIDERS)) {
-    for (const [id8, m] of Object.entries(p && p.models || {})) {
-      if (normalizeModelKey(id8) !== key) continue;
+    for (const [id11, m] of Object.entries(p && p.models || {})) {
+      if (normalizeModelKey(id11) !== key) continue;
       const input = Number.isFinite(m.i) ? m.i : void 0;
       const output = Number.isFinite(m.o) ? m.o : void 0;
       out.push({
         provider_id: providerId,
         provider_name: p && p.name || providerId,
-        model_id: id8,
-        pair: providerId + "/" + id8,
-        display_name: m.n || id8,
+        model_id: id11,
+        pair: providerId + "/" + id11,
+        display_name: m.n || id11,
         ...input !== void 0 && output !== void 0 ? { free: input === 0 && output === 0, input_price: input, output_price: output } : {},
         ...Number.isFinite(m.c) && m.c > 0 ? { context_window: m.c } : {},
         ...m.t ? { tools: true } : {},
@@ -10304,8 +11617,8 @@ __name(sameModelPairs, "sameModelPairs");
 function sameModelPairsFor(ids) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
-  for (const id8 of Array.isArray(ids) ? ids : []) {
-    for (const row of sameModelPairs(id8)) {
+  for (const id11 of Array.isArray(ids) ? ids : []) {
+    for (const row of sameModelPairs(id11)) {
       if (seen.has(row.pair)) continue;
       seen.add(row.pair);
       out.push(row);
@@ -10588,6 +11901,10 @@ a:hover { color:var(--accent-hover); text-decoration:underline; }
 .svc-url { margin-top:1px; font-family:var(--mono); font-size:11.5px; color:var(--text-faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .svc-meta { display:flex; align-items:center; gap:11px; flex:0 0 auto; }
 .svc-count { font-family:var(--mono); font-size:11.5px; color:var(--text-muted); }
+.quota-badge { display:inline-flex; align-items:center; padding:3px 8px; border:1px solid var(--border); border-radius:999px;
+  background:var(--surface-2); color:var(--text-muted); font:11px var(--mono); white-space:nowrap; }
+.quota-badge.warn { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 35%, transparent); background:var(--warn-soft); }
+.quota-badge.bad { color:var(--danger-text); border-color:color-mix(in srgb, var(--danger) 35%, transparent); background:var(--danger-soft); }
 .svc-state { display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--text-muted); white-space:nowrap; }
 .svc-state.warn { color:var(--warn); }
 .svc-state.bad { color:var(--danger-text); }
@@ -10661,6 +11978,7 @@ label.field { display:flex; flex-direction:column; gap:5px; font-size:12.5px; fo
 .search input { border:none; background:transparent; padding:9px 0; font-family:var(--mono); font-size:13px; }
 .search input:focus { outline:none; box-shadow:none; }
 .filter { padding:8px 13px; border-radius:8px; border:1px solid var(--border-strong); background:var(--surface); color:var(--text-muted); font:inherit; font-size:12.5px; cursor:pointer; white-space:nowrap; }
+select.filter { padding:7px 10px; font-family:inherit; }
 .filter:hover { background:var(--surface-hover); }
 .filter[aria-pressed="true"] { background:var(--accent-soft); border-color:var(--accent-border); color:var(--accent-text); font-weight:500; }
 .toolbar .tally { margin-left:auto; }
@@ -11210,6 +12528,7 @@ b.bad, .kpi-sub b.bad { color:var(--danger-text); font-weight:600; }
 .report-config-model > div { display:grid; gap:3px; min-width:0; }
 .report-config-model strong { font-size:12px; font-weight:600; overflow-wrap:anywhere; }
 .report-config-model code { color:var(--text-muted); font-size:10.5px; overflow-wrap:anywhere; }
+.report-config-stats { color:var(--text-faint); font:10.5px var(--mono); overflow-wrap:anywhere; }
 .report-config-states { display:flex; justify-content:flex-end; gap:5px; flex-wrap:wrap; }
 .report-config-badge { display:inline-flex; align-items:center; padding:3px 7px; border:1px solid var(--border);
   border-radius:999px; color:var(--text-muted); font-size:10px; white-space:nowrap; }
@@ -11463,6 +12782,7 @@ var CLIENT = String.raw`
     openSvc: {}, modelSearch: '', modelFlags: {}, modelCtx: '', modelCost: '', modelBand: '', modelSort: '',
     modelProvider: '', svcSearch: '', svcFilter: '',
     logQuery: '', logStatus: '', logFormat: '', logStream: false, logBusy: false, logOpen: {},
+    logRequested: '', logNames: [],
     reports: null, reportBusy: false, reportError: '', reportQuery: '', reportSection: 'models',
     // Settings is one page per concern: general (catalog + routing), access
     // (the site, plans, payments), behaviour (read-only) and maintenance.
@@ -12024,15 +13344,40 @@ var CLIENT = String.raw`
   }
 
   // The status line is the whole point of a collapsed row: it has to say
-  // whether this service can serve right now, without opening anything.
+  // whether this service can serve right now, without opening anything. A
+  // closed circuit is not proof the upstream accepts us -- the last refusal and
+  // the keys it parked are the evidence, so they are shown here too.
   function serviceState(p) {
     if (!p.enabled) return { tone: '', text: 'Paused — switched off here' };
     if (p.circuit === 'OPEN') {
-      return { tone: 'bad', text: 'Circuit open' + (p.cooldown_until ? ' · retry ' + relTime(p.cooldown_until) : '') };
+      return { tone: 'bad', text: 'Circuit open' + (p.cooldown_until ? ' · retry ' + relTime(p.cooldown_until) : '') + (p.last_error ? ' · ' + p.last_error : '') };
     }
     if (p.circuit === 'HALF-OPEN') return { tone: 'warn', text: 'Recovering' };
     if (!p.keyless && !p.key_count) return { tone: 'warn', text: 'No key yet' };
+    var parked = (p.keys || []).filter(function (k) { return k.parked_until; }).length;
+    if (parked) return { tone: 'warn', text: parked + ' key' + (parked === 1 ? '' : 's') + ' parked' + (p.last_error ? ' · ' + p.last_error : '') };
+    if (p.last_error) return { tone: 'warn', text: 'Last error: ' + p.last_error };
     return { tone: 'ok', text: 'Working' };
+  }
+
+  // Declared quota spend for a service, from the same per-key counters the
+  // pool skips a spent credential on. A service with no rpm/rpd shows no badge
+  // rather than a made-up denominator. Day is the headline when both exist.
+  function quotaBadge(p) {
+    var q = p.quota;
+    if (!q) return '';
+    var useDay = q.day_limit != null;
+    var used = useDay ? q.day_used : q.minute_used;
+    var limit = useDay ? q.day_limit : q.minute_limit;
+    if (!limit) return '';
+    var pct = Math.min(100, (used / limit) * 100);
+    var tone = pct >= 100 ? ' bad' : pct >= 85 ? ' warn' : '';
+    var parts = [];
+    if (q.rpm) parts.push(q.minute_used + ' / ' + q.minute_limit + ' this minute');
+    if (q.rpd) parts.push(q.day_used + ' / ' + q.day_limit + ' today');
+    var title = 'Declared quota across ' + q.shares + ' key' + (q.shares === 1 ? '' : 's') + ': ' + parts.join(' · ');
+    return '<span class="quota-badge' + tone + '" title="' + esc(title) + '">' +
+      fmt(used) + ' / ' + fmt(limit) + (useDay ? ' today' : '/min') + '</span>';
   }
 
   // 24-hour histogram. Failures stack on top of successes in the same column,
@@ -12161,6 +13506,7 @@ var CLIENT = String.raw`
         '<span class="svc-count">' + p.model_count + ' models' + (p.free_count ? ' · ' + p.free_count + ' free' : '') +
         (p.rpm || p.rpd ? ' · ' + [p.rpm ? p.rpm + '/min' : '', p.rpd ? p.rpd + '/day' : ''].filter(Boolean).join(' ') + ' per key' : '') +
         (offNow ? ' · <span class="keyoff">' + offNow + ' key' + (offNow === 1 ? '' : 's') + ' off</span>' : '') + '</span>' +
+        quotaBadge(p) +
         // Refetch sits on the row, not behind the caret: a provider that adds
         // or renames a model is the one thing that silently stops working
         // here, and the fix should not need the row opened first. An account
@@ -12281,6 +13627,7 @@ var CLIENT = String.raw`
     { id: 'deepseek', name: 'DeepSeek', url: 'https://api.deepseek.com/v1', tier: 'strong', key: 'https://platform.deepseek.com/api_keys', free: false, tools: true, reasoning: true },
     { id: 'groq', name: 'Groq', url: 'https://api.groq.com/openai/v1', tier: 'mid', key: 'https://console.groq.com/keys', free: true, tools: true },
     { id: 'openrouter', name: 'OpenRouter', url: 'https://openrouter.ai/api/v1', tier: 'frontier', key: 'https://openrouter.ai/settings/keys', free: true, tools: true, vision: true },
+    { id: 'opencode-zen', name: 'OpenCode Zen', url: 'https://opencode.ai/zen/v1', tier: 'mid', key: 'https://opencode.ai/auth', free: true, tools: true, vision: true, reasoning: true },
     { id: 'gemini', name: 'Google Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai', tier: 'frontier', key: 'https://aistudio.google.com/apikey', free: true, tools: true, vision: true, reasoning: true },
     { id: 'mistral', name: 'Mistral', url: 'https://api.mistral.ai/v1', tier: 'strong', key: 'https://console.mistral.ai/api-keys', free: true, tools: true },
     { id: 'together', name: 'Together AI', url: 'https://api.together.xyz/v1', tier: 'strong', key: 'https://api.together.ai/settings/api-keys', free: true, tools: true },
@@ -13619,6 +14966,13 @@ var CLIENT = String.raw`
     h += '<div class="toolbar">' +
       '<div class="search">' + svg('search', 14) +
       '<input id="logSearch" placeholder="Search model, service, name, address or agent" value="' + esc(state.logQuery) + '" autocomplete="off"></div>' +
+      '<select id="logRequested" class="filter" aria-label="Filter by requested name" title="Show only requests that asked for this name">' +
+        '<option value="">Requested name: any</option>' +
+        (state.logNames || []).concat(state.logRequested && (state.logNames || []).indexOf(state.logRequested) === -1 ? [state.logRequested] : [])
+          .map(function (n) {
+            return '<option value="' + esc(n) + '"' + (state.logRequested === n ? ' selected' : '') + '>' + esc(n) + '</option>';
+          }).join('') +
+      '</select>' +
       '<button class="filter" data-logfilter="ok" aria-pressed="' + (state.logStatus === 'ok') + '">Succeeded</button>' +
       '<button class="filter" data-logfilter="failed" aria-pressed="' + (state.logStatus === 'failed') + '">Failed</button>' +
       '<button class="filter" data-logstream="1" aria-pressed="' + (state.logStream ? 'true' : 'false') + '">Streaming</button>' +
@@ -13775,6 +15129,10 @@ var CLIENT = String.raw`
       return activePairs.indexOf(pair) === -1;
     });
     var pairs = activePairs.concat(offPairs);
+    var pairStats = Object.create(null);
+    (reportAlias.pairs || []).forEach(function (ps) {
+      pairStats[ps.provider_id + '/' + ps.model_id] = ps;
+    });
     var hasOwn = Object.prototype.hasOwnProperty;
     function badge(text, tone, title) {
       return '<span class="report-config-badge ' + tone + '"' +
@@ -13835,8 +15193,12 @@ var CLIENT = String.raw`
         runtimeTone = observedRate >= 99 ? 'ready' : observedRate >= 90 ? 'unknown' : 'off';
         runtimeNote = observedSamples + ' observed requests · ' + Number(observedRate).toFixed(1) + '% success';
       }
+      var ps = pairStats[pair];
+      var statLine = ps && ps.requests ? '<div class="report-config-stats">' + fmt(ps.requests) + ' requests · ' +
+        (ps.success_rate == null ? '—' : ps.success_rate.toFixed(1) + '% ok') + ' · ' +
+        fmtTokens(ps.tokens || 0) + ' tokens · ' + fmtUsd(ps.cost_usd) + '</div>' : '';
       return '<li class="report-config-item"><div class="report-config-model"><span class="report-config-order">' + (index + 1) +
-        '</span><div><strong>' + esc(modelName) + '</strong><code>' + esc(pair) + '</code></div></div>' +
+        '</span><div><strong>' + esc(modelName) + '</strong><code>' + esc(pair) + '</code>' + statLine + '</div></div>' +
         '<div class="report-config-states">' + badge(enabled ? 'In chain' : 'Excluded', enabled ? 'ready' : 'off') +
         badge(serviceText, serviceTone) + badge(modelText, modelTone) + badge(keyText, keyTone) +
         badge(runtimeText, runtimeTone, runtimeNote) + '</div></li>';
@@ -13942,17 +15304,18 @@ var CLIENT = String.raw`
         '<span class="mono muted" data-label="Requests">' + fmt(row.requests || 0) + '</span>' +
         '<span class="mono muted" data-label="Success · 24h">' + (row.success_rate == null ? '—' : row.success_rate.toFixed(1) + '%') + '</span>' +
         '<span class="mono muted" data-label="Median TTFT">' + (row.ttft_median_ms == null ? '—' : fmt(row.ttft_median_ms) + ' ms') + '</span>' +
+        '<span class="mono muted" data-label="Tokens">' + (row.requests ? fmtTokens(row.tokens || ((row.prompt_tokens || 0) + (row.completion_tokens || 0))) : '—') + '</span>' +
         '<span class="mono muted" data-label="Est. cost">' + (row.requests ? fmtUsd(row.cost_usd) : '—') + '</span>' +
         '<span data-label="Status"><span class="report-status ' + status.tone +
         '" title="Needs at least 5 requests; operational at 99%+, degraded at 90%+, otherwise down.">' + status.text + '</span></span>';
     }
     function reliabilityPanel(title, note, rows, target, emptyText) {
-      var columns = target ? 'minmax(120px,1.1fr) minmax(160px,1.4fr) 78px 110px 110px 90px 130px'
-        : 'minmax(160px,1.6fr) 78px 110px 110px 90px 130px';
+      var columns = target ? 'minmax(120px,1.1fr) minmax(160px,1.4fr) 78px 100px 100px 92px 90px 120px'
+        : 'minmax(160px,1.6fr) 78px 100px 100px 92px 90px 120px';
       var headers = '<span class="eyebrow">' + (target ? 'Alias' : 'Model') + '</span>' +
         (target ? '<span class="eyebrow">Mapped to</span>' : '') +
         '<span class="eyebrow">Requests</span><span class="eyebrow">Success · 24h</span>' +
-        '<span class="eyebrow">Median TTFT</span><span class="eyebrow">Est. cost</span><span class="eyebrow">Status</span>';
+        '<span class="eyebrow">Median TTFT</span><span class="eyebrow">Tokens</span><span class="eyebrow">Est. cost</span><span class="eyebrow">Status</span>';
       return '<div class="panel report-panel"><div class="panel-head"><div><h3>' + title + '</h3><p class="hint">' + note + '</p></div>' +
         '<span class="eyebrow">' + rows.length + ' shown</span></div>' +
         (rows.length ? '<div class="report-table-scroll"><div class="rows"><div class="row-head report-table-head" style="grid-template-columns:' + columns + '">' + headers + '</div>' +
@@ -13999,7 +15362,7 @@ var CLIENT = String.raw`
   }
 
   function logFiltered() {
-    return !!(state.logQuery || state.logStatus || state.logFormat || state.logStream);
+    return !!(state.logQuery || state.logStatus || state.logFormat || state.logStream || state.logRequested);
   }
 
   function refreshLogs() {
@@ -14008,9 +15371,11 @@ var CLIENT = String.raw`
     if (state.logStatus) qs.push('status=' + state.logStatus);
     if (state.logFormat) qs.push('format=' + state.logFormat);
     if (state.logStream) qs.push('stream=1');
+    if (state.logRequested) qs.push('requested=' + encodeURIComponent(state.logRequested));
     state.logBusy = true;
     return api('/panel/api/logs?' + qs.join('&')).then(function (r) {
       state.logs = r.entries || [];
+      state.logNames = r.requested_names || [];
       state.logBusy = false;
       render();
     }).catch(function (e) { state.logBusy = false; toast(e.message, true); });
@@ -15096,6 +16461,7 @@ var CLIENT = String.raw`
           '<button class="secondary" data-user-plan="' + esc(u.id) + '" data-days="' + fmt(access.pro_days || 30) + '">' + (pro ? 'Extend' : 'Pro') + '</button>' +
           (pro ? '<button class="secondary" data-user-free="' + esc(u.id) + '">Free</button>' : '') +
           '<button class="secondary" data-user-keys="' + esc(u.id) + '">New key</button>' +
+          '<button class="secondary" data-user-credits="' + esc(u.id) + '">Credits</button>' +
           '<button class="secondary" data-user-revoke="' + esc(u.id) + '">Revoke keys</button>' +
           '</div>';
         h += '<div class="row" style="grid-template-columns:1.5fr 100px 80px 90px 60px 1.5fr">' +
@@ -15105,7 +16471,10 @@ var CLIENT = String.raw`
           '<div class="faint" style="font-size:12px">joined ' + esc(relTime(u.created_at)) +
           (u.last_login_at ? ' · last seen ' + esc(relTime(u.last_login_at)) : '') + '</div></span>' +
           '<span data-label="Plan"><span class="chip' + (pro ? '' : ' off') + '">' + (pro ? 'pro' : 'free') + '</span>' +
-          (pro && u.plan_expires_at ? '<div class="faint" style="font-size:12px">until ' + esc(new Date(u.plan_expires_at).toLocaleDateString()) + '</div>' : '') + '</span>' +
+          (pro && u.plan_expires_at ? '<div class="faint" style="font-size:12px">until ' + esc(new Date(u.plan_expires_at).toLocaleDateString()) + '</div>' : '') +
+          '<div class="faint" style="font-size:12px">' + fmt(u.credits ? u.credits.available : 0) + ' credits' +
+          (u.credits && u.credits.held ? ' · ' + fmt(u.credits.held) + ' held' : '') +
+          (u.credits && u.credits.overdraft ? ' · ' + fmt(u.credits.overdraft) + ' owed' : '') + '</div></span>' +
           '<span class="mono muted" data-label="Requests">' + fmt(u.usage ? u.usage.requests : 0) + '</span>' +
           '<span class="mono muted" data-label="Tokens">' + fmtTokens(u.usage ? u.usage.tokens : 0) + '</span>' +
           '<span class="mono muted" data-label="Keys">' + fmt(u.keys || 0) + '</span>' +
@@ -15129,7 +16498,7 @@ var CLIENT = String.raw`
     h += '<div class="body">';
 
     var st = state.settingsTab || 'general';
-    var tabs = [['general', 'General'], ['access', 'Access'], ['behaviour', 'Behaviour'], ['maintenance', 'Maintenance']];
+    var tabs = [['general', 'General'], ['access', 'Access'], ['behaviour', 'Behaviour'], ['capacity', 'Capacity'], ['maintenance', 'Maintenance']];
     h += '<div class="toolbar" style="margin-bottom:14px">' + tabs.map(function (t) {
       return '<button class="filter" data-settingstab="' + t[0] + '" aria-pressed="' + (st === t[0]) + '">' + t[1] + '</button>';
     }).join('') + '</div>';
@@ -15185,8 +16554,14 @@ var CLIENT = String.raw`
         '<label class="field" style="flex:0 0 auto;max-width:420px">Site name<input id="siteName" value="' + esc(a.site_name || '') + '" placeholder="TierMux Gateway"></label>' +
         '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;color:var(--text);flex:0 0 auto">' +
         '<input type="checkbox" id="publicSignup" style="width:auto;flex:0 0 auto"' + (a.public_signup === '1' ? ' checked' : '') + '> Public signups — anyone with the URL can create an account' +
+        '</label>' +
+        '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;color:var(--text);flex:0 0 auto">' +
+        '<input type="checkbox" id="hostedMode" style="width:auto;flex:0 0 auto"' + (a.hosted_mode === '1' ? ' checked' : '') + '> Hosted service mode — customers see one model, <code class="inline">prism</code>' +
+        '</label>' +
+        '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;color:var(--text);flex:0 0 auto">' +
+        '<input type="checkbox" id="publicAliases" style="width:auto;flex:0 0 auto"' + (a.public_model_aliases === '1' ? ' checked' : '') + '> Also accept <code class="inline">prism:&lt;profile&gt;</code> spellings from customers' +
         '</label></div>' +
-        '<p class="hint tight">The landing page, pricing page, docs and account page live at the root of this gateway; the panel stays at <code class="inline">/panel</code> and no customer cookie opens it. With public signups off, keys are issued only from Connect, or per account on the Users tab.</p></div></div>';
+        '<p class="hint tight">Hosted mode is never turned on by an upgrade: an existing install keeps its setting until you tick it. A fresh hosted deployment usually wants it on together with public signups and hidden upstream names.</p></div></div>';
 
       h += '<div class="panel"><div class="panel-head"><h3>Free plan</h3><span class="eyebrow">rolling 24 hours</span></div><div class="panel-pad" style="padding-top:0">' +
         '<div class="row-form">' +
@@ -15250,6 +16625,53 @@ var CLIENT = String.raw`
         kv('Identical requests de-duplicated within', b.dedup_ttl_seconds + 's') +
         kv('Services and models', 'stored in this deployment, added by you — never fetched') +
         '</div><div class="panel-pad" style="border-top:1px solid var(--hairline)"><p class="hint">Read from the running code, so this panel and the gateway cannot quietly disagree about what it does.</p></div></div>';
+    }
+
+    if (st === 'capacity') {
+      var cap = d.capacity || { rows: [], free_pool: {}, paid: {}, alerts: [] };
+      var fp = cap.free_pool || {};
+      var pd = cap.paid || {};
+      var alerts = cap.alerts || [];
+      var label = {
+        zero_free_band: 'No free capacity in a band',
+        unpriced_paid: 'Paid models with no price (never charged)',
+        parked_keys: 'Parked keys',
+        paid_disabled: 'Paid reserve is off (cap 0)',
+        paid_cap_reached: 'Paid cap reached today',
+        free_reserve_exhausted: 'Free reserve exhausted',
+        learned_mismatch: 'Learned limit differs from declared'
+      };
+      h += '<div class="panel"><div class="panel-head"><h3>Capacity</h3><span class="eyebrow">today, UTC</span></div><div class="rows">' +
+        kv('Free pool', fmt(fp.used || 0) + ' used of ' + fmt(fp.capacity || 0) + ' (reserve ' + fmt(fp.reserve_pct || 0) + '% = ' + fmt(fp.withheld || 0) + ' withheld from Free)') +
+        kv('Paid reserve', pd.cap && pd.cap !== '0'
+          ? '$' + Number(pd.spent_usd || 0).toFixed(4) + ' spent + $' + Number(pd.reserved_usd || 0).toFixed(4) + ' held, cap $' + esc(pd.cap)
+          : 'off — set a daily cap under Access') +
+        kv('Alerts', alerts.length ? alerts.map(function (a) { return '<span class="chip off">' + esc(label[a.kind] || a.kind) + '</span>'; }).join(' ') : 'none') +
+        '</div><div class="panel-pad" style="border-top:1px solid var(--hairline)"><p class="hint tight">Free/paid is per model, from its price and variant, not the service preset. Learned limits come from upstream rate-limit headers and reset times, persisted so a restart does not forget them. The Free reserve keeps part of the pool for Pro and you.</p></div></div>';
+
+      h += '<div class="panel"><div class="panel-head"><h3>Per model</h3><span class="eyebrow">' + fmt((cap.rows || []).length) + ' pairs</span></div>';
+      if (!(cap.rows || []).length) h += '<div class="panel-pad">' + empty('Nothing in the catalog yet', 'Add a service under Services.') + '</div>';
+      else {
+        h += '<div class="rows"><div class="row-head" style="grid-template-columns:1.6fr 90px 70px 70px 90px 90px 90px 80px">' +
+          '<span class="eyebrow">Model</span><span class="eyebrow">Band</span><span class="eyebrow">Free</span>' +
+          '<span class="eyebrow">Headroom</span><span class="eyebrow">Learned / declared</span><span class="eyebrow">Reset</span>' +
+          '<span class="eyebrow">Served today</span><span class="eyebrow">Saved</span></div>';
+        cap.rows.slice(0, 100).forEach(function (r) {
+          h += '<div class="row" style="grid-template-columns:1.6fr 90px 70px 70px 90px 90px 90px 80px">' +
+            '<span data-label="Model"><span class="mono">' + esc(r.provider_id) + '/' + esc(r.model_id) + '</span>' +
+            (r.parked_keys ? ' <span class="chip off">' + fmt(r.parked_keys) + ' parked</span>' : '') + '</span>' +
+            '<span data-label="Band">' + esc(r.band) + (r.band_source ? ' <span class="faint">(' + esc(r.band_source) + ')</span>' : '') + '</span>' +
+            '<span data-label="Free"><span class="chip' + (r.free ? '' : ' off') + '">' + (r.free ? esc(r.free_source || 'free') : esc(r.free_source || 'paid')) + '</span></span>' +
+            '<span class="mono" data-label="Headroom">' + Math.round((r.headroom || 0) * 100) + '%</span>' +
+            '<span class="mono muted" data-label="Limits">' + (r.learned_limit_requests == null ? '—' : fmt(r.learned_limit_requests) + ' left ' + fmt(r.learned_remaining_requests)) + ' / ' + fmt((r.declared_rpd || 0) * (r.keys || 1)) + '</span>' +
+            '<span class="mono muted" data-label="Reset">' + (r.reset_at ? esc(relTime(r.reset_at)) : '—') + '</span>' +
+            '<span class="mono muted" data-label="Served">' + fmt(r.free_requests) + ' free · ' + fmt(r.paid_requests) + ' paid' +
+            (r.rate_limited ? ' · ' + fmt(r.rate_limited) + '×429' : '') + '</span>' +
+            '<span class="mono muted" data-label="Saved">$' + Number(r.savings_usd || 0).toFixed(4) + '</span></div>';
+        });
+        h += '</div>';
+      }
+      h += '</div>';
     }
 
     if (st === 'maintenance') {
@@ -15695,6 +17117,13 @@ var CLIENT = String.raw`
         refreshLogsSoon();
       });
     }
+    var logRequested = document.getElementById('logRequested');
+    if (logRequested) {
+      logRequested.addEventListener('change', function () {
+        state.logRequested = logRequested.value;
+        refreshLogs();
+      });
+    }
     each('[data-logfilter]', function (b) {
       b.addEventListener('click', function () {
         var k = b.getAttribute('data-logfilter');
@@ -15740,6 +17169,7 @@ var CLIENT = String.raw`
       state.logStatus = '';
       state.logFormat = '';
       state.logStream = false;
+      state.logRequested = '';
       refreshLogs();
     });
 
@@ -16382,6 +17812,21 @@ var CLIENT = String.raw`
         }).then(function () { toast(status === 'blocked' ? 'Account blocked' : 'Account unblocked'); return load(); }));
       });
     });
+    each('[data-user-credits]', function (b) {
+      b.addEventListener('click', function () {
+        var id = b.getAttribute('data-user-credits');
+        var raw = window.prompt('How many credits to grant? (whole number, positive)');
+        if (raw === null) return;
+        var amount = Math.round(Number(raw));
+        if (!Number.isFinite(amount) || amount <= 0) { toast('Enter a positive whole number'); return; }
+        var note = window.prompt('Note for the ledger (optional)') || '';
+        run(b, api('/panel/api/users/' + encodeURIComponent(id) + '/credits', {
+          method: 'POST',
+          // A key per click: a retried request cannot grant twice.
+          body: { amount: amount, note: note, idempotency_key: 'ui:' + id + ':' + amount + ':' + Date.now() }
+        }).then(function (r) { toast(r.granted + ' credits granted'); return load(); }));
+      });
+    });
     each('[data-user-keys]', function (b) {
       b.addEventListener('click', function () {
         run(b, api('/panel/api/users/' + encodeURIComponent(b.getAttribute('data-user-keys')) + '/keys', {
@@ -16427,10 +17872,14 @@ var CLIENT = String.raw`
     });
     on('btnSaveAccess', 'click', function () {
       var pub = document.getElementById('publicSignup');
+      var hosted = document.getElementById('hostedMode');
+      var aliases = document.getElementById('publicAliases');
       run(document.getElementById('btnSaveAccess'),
         api('/panel/api/settings', { method: 'POST', body: {
           site_name: val('siteName'),
           public_signup: pub && pub.checked ? '1' : '0',
+          hosted_mode: hosted && hosted.checked ? '1' : '0',
+          public_model_aliases: aliases && aliases.checked ? '1' : '0',
           free_requests_per_day: val('freeRequests'),
           free_tokens_per_day: val('freeTokens'),
           burst_rpm: val('burstRpm'),
@@ -16741,7 +18190,7 @@ function installPage() {
 </div>`, THEME_TOGGLE);
 }
 __name(installPage, "installPage");
-function loginPage(error3) {
+function loginPage(error3, next) {
   return shell("Sign in \xB7 TierMux Gateway", `
 <div class="auth-wrap">
   <form class="auth-card" method="POST" action="/panel/login">
@@ -16749,6 +18198,7 @@ function loginPage(error3) {
     <h1>Sign in</h1>
     <p class="sub">Sign in to manage provider keys, API keys and routing.</p>
     ${error3 ? '<div class="auth-error" role="alert">Invalid username or password.</div>' : ""}
+    ${next ? `<input type="hidden" name="next" value="${String(next).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}">` : ""}
     <label class="field">Username<input name="username" required autocomplete="username" autofocus></label>
     <label class="field">Password<input name="password" type="password" required autocomplete="current-password"></label>
     <button class="primary" type="submit">Sign in</button>
@@ -16760,7 +18210,6 @@ var NAV = [
   ["overview", "Overview", '<rect x="2" y="2" width="6" height="6" rx="1.2"/><rect x="10" y="2" width="6" height="6" rx="1.2"/><rect x="2" y="10" width="6" height="6" rx="1.2"/><rect x="10" y="10" width="6" height="6" rx="1.2"/>'],
   ["services", "Services", '<rect x="2" y="2.5" width="14" height="5.5" rx="1.4"/><rect x="2" y="10" width="14" height="5.5" rx="1.4"/><circle cx="5" cy="5.25" r=".9" fill="currentColor" stroke="none"/><circle cx="5" cy="12.75" r=".9" fill="currentColor" stroke="none"/>'],
   ["models", "Models", '<path d="M9 2 2 5.5v7L9 16l7-3.5v-7L9 2Z"/><path d="M2 5.5 9 9l7-3.5"/><path d="M9 9v7"/>'],
-  ["mapping", "My models", '<path d="M2.5 5h5.2"/><path d="M10.3 13h5.2"/><circle cx="9.4" cy="5" r="2"/><circle cx="8.6" cy="13" r="2"/><path d="M9.4 7v4"/>'],
   ["playground", "Playground", '<path d="M7 2.5 3.5 10h3.6L6 15.5 12.5 7.5H9L10.2 2.5Z"/>'],
   ["connect", "Connect", '<path d="M7.5 10.5 4.8 13.2a2.6 2.6 0 0 1-3.7-3.7l2.7-2.7"/><path d="M10.5 7.5l2.7-2.7a2.6 2.6 0 0 1 3.7 3.7l-2.7 2.7"/><path d="M6.8 11.2l4.4-4.4"/>'],
   ["users", "Users", '<circle cx="6.8" cy="6" r="2.5"/><path d="M2.2 15.2c.5-2.6 2.3-4 4.6-4s4.1 1.4 4.6 4"/><circle cx="13.4" cy="6.6" r="2"/><path d="M13.6 11.2c1.9.2 3.2 1.5 3.6 3.7"/>'],
@@ -16807,109 +18256,6 @@ function dashboardPage() {
 <div id="toasts"></div>`, THEME_TOGGLE + CLIENT);
 }
 __name(dashboardPage, "dashboardPage");
-
-// src/plans.js
-var ACCESS_DEFAULTS = {
-  // The name the public site carries. Set it to the brand this gateway is sold
-  // under; the panel keeps calling itself TierMux Gateway.
-  site_name: "TierMux Gateway",
-  // PRIVATE BY DEFAULT. A gateway is a router first: unless the operator
-  // opens signups (Settings → Access), the storefront -- pricing, signup, the
-  // sell-side nav -- does not exist, and keys are issued by the operator.
-  // Flipping this to '1' turns the public site into a storefront.
-  public_signup: "0",
-  free_requests_per_day: 5e3,
-  free_tokens_per_day: 5e5,
-  // Per IP address, across every account that address uses. Stops one machine
-  // from crowding the endpoint without punishing shared offices.
-  burst_rpm: 100,
-  max_input_tokens: 32e3,
-  max_output_tokens: 8192,
-  keys_per_account: 5,
-  // Minor units, the way the payment provider counts money: 900 = $9.00,
-  // 500000 = ₦5,000.
-  pro_price_minor: 900,
-  pro_currency: "USD",
-  pro_days: 30,
-  pro_tokens: 3e7,
-  signups_per_hour: 12
-};
-var NUMBERS = {
-  free_requests_per_day: [0, 1e7],
-  free_tokens_per_day: [0, 1e9],
-  burst_rpm: [0, 1e5],
-  max_input_tokens: [0, 2e7],
-  max_output_tokens: [0, 1e6],
-  keys_per_account: [1, 100],
-  pro_price_minor: [0, 1e8],
-  pro_days: [1, 3650],
-  pro_tokens: [0, 1e11],
-  signups_per_hour: [0, 1e4]
-};
-var FREE_WINDOW_HOURS = 24;
-var PRO_WINDOW_HOURS = 24 * 30;
-function num(raw2, fallback, min, max) {
-  const n = Number(raw2);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, Math.round(n)));
-}
-__name(num, "num");
-function accessSettings(settings = {}) {
-  const out = {};
-  for (const [key, [min, max]] of Object.entries(NUMBERS)) {
-    out[key] = num(settings[key], ACCESS_DEFAULTS[key], min, max);
-  }
-  out.public_signup = settings.public_signup === void 0 ? ACCESS_DEFAULTS.public_signup : String(settings.public_signup);
-  out.site_name = String(settings.site_name || ACCESS_DEFAULTS.site_name).slice(0, 48);
-  out.paystack_secret = String(settings.paystack_secret || "");
-  return out;
-}
-__name(accessSettings, "accessSettings");
-function planOf(user, nowMs = Date.now()) {
-  if (!user) return "free";
-  if (String(user.plan || "free") !== "pro") return "free";
-  const expires = Date.parse(user.plan_expires_at || "");
-  return Number.isFinite(expires) && expires > nowMs ? "pro" : "free";
-}
-__name(planOf, "planOf");
-function limitsFor(plan, access) {
-  if (plan === "pro") {
-    return {
-      window_hours: PRO_WINDOW_HOURS,
-      // 0 means unlimited: Pro has no daily request quota, only the fair-use
-      // token ceiling over its 30-day window.
-      requests_per_window: 0,
-      tokens_per_window: access.pro_tokens,
-      max_input_tokens: access.max_input_tokens,
-      max_output_tokens: access.max_output_tokens
-    };
-  }
-  return {
-    window_hours: FREE_WINDOW_HOURS,
-    requests_per_window: access.free_requests_per_day,
-    tokens_per_window: access.free_tokens_per_day,
-    max_input_tokens: access.max_input_tokens,
-    max_output_tokens: access.max_output_tokens
-  };
-}
-__name(limitsFor, "limitsFor");
-function priceLabel(minor, currency) {
-  const n = (Number(minor) || 0) / 100;
-  const c = String(currency || "USD").toUpperCase();
-  const sym = { USD: "$", EUR: "\u20AC", GBP: "\xA3", NGN: "\u20A6", KES: "KSh ", GHS: "GH\u20B5 ", ZAR: "R " }[c];
-  if (sym) return sym + (c === "KES" || c === "GHS" ? n.toLocaleString(void 0, { maximumFractionDigits: 0 }) : n.toFixed(n % 1 ? 2 : 0));
-  return n.toFixed(n % 1 ? 2 : 0) + " " + c;
-}
-__name(priceLabel, "priceLabel");
-function compact(n) {
-  const v = Number(n) || 0;
-  if (v >= 1e9) return Math.round(v / 1e7) / 100 + "B";
-  if (v >= 1e6) return Math.round(v / 1e5) / 10 + "M";
-  if (v >= 1e4) return Math.round(v / 1e3) + "k";
-  if (v >= 1e3) return Math.round(v / 100) / 10 + "k";
-  return String(v);
-}
-__name(compact, "compact");
 
 // src/site/pages.js
 function esc(s) {
@@ -17345,11 +18691,11 @@ function landingPage({ site, user, stats, access }) {
 }
 __name(landingPage, "landingPage");
 function pricingPage({ site, user, access, paystackOn }) {
-  const price = priceLabel(access.pro_price_minor, access.pro_currency);
+  const price2 = priceLabel(access.pro_price_minor, access.pro_currency);
   const body = `
 <div class="wrap" style="padding-top:44px">
   <div class="eyebrow">Pricing</div>
-  <h1 style="font-size:clamp(30px,4.6vw,44px);letter-spacing:-.035em;margin:10px 0 8px">Free to start. ${esc(price)} for headroom.</h1>
+  <h1 style="font-size:clamp(30px,4.6vw,44px);letter-spacing:-.035em;margin:10px 0 8px">Free to start. ${esc(price2)} for headroom.</h1>
   <p class="sec">Every number below is rendered from the constant that enforces it, so this page cannot drift out of
     date with what the gateway actually does.</p>
 
@@ -17373,7 +18719,7 @@ function pricingPage({ site, user, access, paystackOn }) {
     <div class="plan pro">
       <span class="flag">Most headroom</span>
       <span class="pill pro">Pro</span>
-      <div class="price">${esc(price)}<small> / ${esc(access.pro_days)} days</small></div>
+      <div class="price">${esc(price2)}<small> / ${esc(access.pro_days)} days</small></div>
       <p class="muted small" style="margin:0">The same models, without the daily ration.</p>
       <ul>
         <li><span>Daily request quota</span><b>None</b></li>
@@ -17413,7 +18759,7 @@ function pricingPage({ site, user, access, paystackOn }) {
   return shell2({ site, user, active: "pricing", selling: true, title: "Pricing", description: "Free plan limits and the Pro plan.", body });
 }
 __name(pricingPage, "pricingPage");
-function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly }) {
+function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly, hosted }) {
   const total = groups.length;
   const autoRow = stats.providers ? `<tr>
       <td class="id"><code data-copy="prism" title="Click to copy">prism</code>
@@ -17464,11 +18810,11 @@ function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly }) {
     const flags = [g.free ? "free" : "", g.tools ? "tools" : "", g.vision ? "vision" : "", g.reasoning ? "thinking" : ""].filter(Boolean).join(" ");
     const caps = [g.tools ? "tools" : "", g.vision ? "vision" : "", g.reasoning ? "thinking" : ""].filter(Boolean);
     const rest = g.ids.slice(1);
-    const price = g.free ? "$0" : g.price_in || g.price_out ? "$" + g.price_in + " / $" + g.price_out : "\u2014";
+    const price2 = g.free ? "$0" : g.price_in || g.price_out ? "$" + g.price_in + " / $" + g.price_out : "\u2014";
     return `<tr class="mrow" data-name="${esc((g.name + " " + g.ids.join(" ")).toLowerCase())}" data-flags="${flags}">
       <td class="id"><code data-copy="${esc(g.ids[0])}" title="Click to copy">${esc(g.ids[0])}</code>${rest.length ? `<div class="alt">also ${esc(rest.slice(0, 3).join(", "))}${rest.length > 3 ? " +" + (rest.length - 3) : ""}</div>` : ""}</td>
       <td class="num">${g.context ? Math.round(g.context / 1024) + "k" : "\u2014"}</td>
-      <td class="num${g.free ? " free" : ""}">${esc(price)}</td>
+      <td class="num${g.free ? " free" : ""}">${esc(price2)}</td>
       <td>${caps.length ? esc(caps.join(" \xB7 ")) : '<span class="no">text only</span>'}</td>
       <td class="num">${g.providers}</td>
     </tr>`;
@@ -17476,14 +18822,14 @@ function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly }) {
   const body = `
 <div class="wrap">
   <section class="hero" style="padding:52px 0 6px;text-align:left">
-    <div class="eyebrow">${total ? esc(stats.providers) + " providers \xB7 " + esc(total) + " models \xB7 " + esc(stats.free) + " free" : "the catalogue is empty until the operator adds services"}</div>
+    <div class="eyebrow">${hosted ? "one model \xB7 prism" : total ? esc(stats.providers) + " providers \xB7 " + esc(total) + " models \xB7 " + esc(stats.free) + " free" : "the catalogue is empty until the operator adds services"}</div>
     <h1 style="font-size:clamp(30px,4.6vw,46px);margin-top:12px">Models</h1>
     <p class="lede" style="margin:14px 0 0;max-width:740px">Every model this gateway serves, one row however many providers carry it.
       Use any id below with your key: if that provider is rate-limited or down, the same request moves to the next one carrying it.</p>
   </section>
 
   ${mineSection}
-  ${!total ? `<section class="block"><div class="note-box">Nothing here yet.
+  ${!hosted && !total ? `<section class="block"><div class="note-box">Nothing here yet.
     This gateway has no services configured, so it is not serving any model \u2014 check back, or ask the operator.</div></section>` : ""}
   ${!mineSection && ownOnly && total ? `<section class="block"><div class="note-box">Nothing is on sale yet.
     This gateway has not published a model of its own \u2014 check back, or ask the operator for the name to use.</div></section>` : ""}
@@ -17935,7 +19281,7 @@ __name(currentUser, "currentUser");
 var signupWindows = /* @__PURE__ */ new Map();
 function throttleSignup(ip, perHour) {
   if (!perHour) return;
-  const nowMs = Date.now();
+  const nowMs = clockNow();
   const key = String(ip || "unknown");
   let w = signupWindows.get(key);
   if (!w || nowMs - w.at >= 36e5) {
@@ -17964,21 +19310,21 @@ async function signup(store, { email, password, name, ip }, secure = true) {
     throw new HttpError(409, "an account with this email already exists \u2014 sign in instead");
   }
   const salt = randomHex(32);
-  const id8 = "usr_" + randomHex(8);
+  const id11 = "usr_" + randomHex(8);
   await createUser(store, {
-    id: id8,
+    id: id11,
     email: normalized,
     name: String(name || "").trim().slice(0, 60),
     password_hash: await hashPassword(password),
     session_salt: salt,
     plan: "free"
   });
-  const key = await createKey(store, id8, "default", access);
-  const user = await getUserById(store, id8);
+  const key = await createKey(store, id11, "default", access);
+  const user = await getUserById(store, id11);
   return {
     user,
     key,
-    cookie: userCookie(await signSession({ uid: id8, exp: Date.now() + USER_SESSION_TTL_MS }, salt), secure),
+    cookie: userCookie(await signSession({ uid: id11, exp: clockNow() + USER_SESSION_TTL_MS }, salt), secure),
     flashCookie: flashCookie(key.key, secure)
   };
 }
@@ -17995,7 +19341,7 @@ async function login2(store, email, password, secure = true) {
   await touchUserLogin(store, user.id);
   return {
     user,
-    cookie: userCookie(await signSession({ uid: user.id, exp: Date.now() + USER_SESSION_TTL_MS }, user.session_salt), secure)
+    cookie: userCookie(await signSession({ uid: user.id, exp: clockNow() + USER_SESSION_TTL_MS }, user.session_salt), secure)
   };
 }
 __name(login2, "login");
@@ -18022,6 +19368,7 @@ async function quotaFor(store, user, access) {
   const plan = planOf(user);
   const limits = limitsFor(plan, cfg);
   const used = await accountUsageWindow(store, user.id, limits.window_hours);
+  const credits = await getCredits(store, user.id);
   return {
     plan,
     expires_at: user.plan_expires_at || null,
@@ -18030,7 +19377,16 @@ async function quotaFor(store, user, access) {
     tokens: { used: used.tokens, limit: limits.tokens_per_window },
     max_input_tokens: limits.max_input_tokens,
     max_output_tokens: limits.max_output_tokens,
-    oldest_hour: used.oldest || null
+    oldest_hour: used.oldest || null,
+    // The wallet, as the account can spend it: a hold is already committed to
+    // an in-flight paid call, and an overdraft is a recorded shortfall that
+    // future grants pay down first.
+    credits: {
+      balance: credits ? credits.balance : 0,
+      held: credits ? credits.held : 0,
+      overdraft: credits ? credits.overdraft : 0,
+      available: availableCredits(credits)
+    }
   };
 }
 __name(quotaFor, "quotaFor");
@@ -18038,7 +19394,7 @@ function refillSeconds(quota) {
   if (!quota.oldest_hour) return 60;
   const t = Date.parse(quota.oldest_hour + ":00:00.000Z");
   if (!Number.isFinite(t)) return 60;
-  const secs = Math.ceil((t + 36e5 - Date.now()) / 1e3);
+  const secs = Math.ceil((t + 36e5 - clockNow()) / 1e3);
   return Math.min(Math.max(secs, 5), quota.window_hours * 3600);
 }
 __name(refillSeconds, "refillSeconds");
@@ -18130,10 +19486,10 @@ async function startCheckout(store, access, user, origin) {
   const days = access.pro_days | 0;
   const amount = access.pro_price_minor | 0;
   const currency = String(access.pro_currency || "USD").toUpperCase();
-  const id8 = "ord_" + randomHex(8);
+  const id11 = "ord_" + randomHex(8);
   const reference = "tmx_" + randomHex(8);
   await insertOrder(store, {
-    id: id8,
+    id: id11,
     user_id: user.id,
     plan: "pro",
     days,
@@ -18155,7 +19511,7 @@ async function startCheckout(store, access, user, origin) {
         currency,
         reference,
         callback_url: callbackUrl,
-        metadata: { user_id: user.id, order_id: id8, plan: "pro", days }
+        metadata: { user_id: user.id, order_id: id11, plan: "pro", days }
       })
     });
     json = await res.json().catch(() => ({}));
@@ -18165,7 +19521,7 @@ async function startCheckout(store, access, user, origin) {
   } catch (err) {
     throw new HttpError(502, "the payment provider could not start the checkout: " + err.message, "billing_error");
   }
-  return { url: json.data.authorization_url, reference, orderId: id8, amount, currency, days };
+  return { url: json.data.authorization_url, reference, orderId: id11, amount, currency, days };
 }
 __name(startCheckout, "startCheckout");
 async function verifyReference(access, reference) {
@@ -18185,7 +19541,7 @@ async function extendPlan(store, userId, days) {
   const user = await getUserById(store, userId);
   if (!user) throw new HttpError(404, "no such account");
   const current = Date.parse(user.plan_expires_at || "");
-  const base = Math.max(Date.now(), Number.isFinite(current) ? current : 0);
+  const base = Math.max(clockNow(), Number.isFinite(current) ? current : 0);
   const expires = new Date(base + Math.max(1, days | 0) * 864e5).toISOString();
   await updateUserPlan(store, userId, "pro", expires);
   return expires;
@@ -18254,7 +19610,7 @@ var CODEX_INSTRUCTIONS = `You are Codex, a coding agent running in a terminal-ba
 - Communicate briefly: state what you are about to do before tool calls, then summarize the outcome when done. Keep the user oriented without narrating every step.
 - Ask the user when a requirement is genuinely ambiguous or a choice would be hard to undo; otherwise proceed with sensible defaults.
 - Never run destructive commands, expose secrets, or commit credentials. Stop and explain if a requested action could damage data or systems.`;
-function createApp({ createStore }) {
+function createApp({ createStore, deferTo, paidAuthorizer }) {
   const app2 = new Hono2();
   const CORS = {
     "access-control-allow-origin": "*",
@@ -18279,7 +19635,8 @@ function createApp({ createStore }) {
     app2.use(path, async (c, next) => {
       if (c.req.method === "OPTIONS") return c.body(null, 204, CORS);
       await next();
-      for (const name in CORS) c.header(name, CORS[name]);
+      const cors = c.get("hostedCustomer") ? { ...CORS, "access-control-expose-headers": "x-tiermux-prompt-tokens, x-tiermux-completion-tokens, x-tiermux-dedup, x-request-id" } : CORS;
+      for (const name in cors) c.header(name, cors[name]);
     });
   }
   let catalogReady = null;
@@ -18310,6 +19667,8 @@ function createApp({ createStore }) {
     await putProviderKeys(store, providerId, row.keys, meta);
   });
   app2.use("*", async (c, next) => {
+    if (typeof deferTo === "function") c.set("deferTo", deferTo);
+    if (paidAuthorizer) c.set("paidAuthorizer", paidAuthorizer);
     const store = createStore(c.env);
     await migrate(store);
     await warmState(store);
@@ -18328,9 +19687,10 @@ function createApp({ createStore }) {
     const providerKeys = await loadKeyPools(store);
     const servable = { ...index, all: index.all.filter((c2) => isReachable(c2, providerKeys)) };
     const hide = settings.hide_upstream === "1";
+    const hosted = settings.hosted_mode === "1";
     const data = [];
-    data.push({ id: "prism", object: "model", created: 0, owned_by: "tiermux-gateway", display_name: "Prism \u2014 dynamic, gateway picks", description: "One dynamic model: the gateway routes each request to the best model for the task \u2014 small for simple work, strongest for hard work." });
-    if (settings.own_models_only !== "1" && !hide) {
+    data.push(hosted ? { id: "prism", object: "model", created: 0, owned_by: "tiermux-gateway" } : { id: "prism", object: "model", created: 0, owned_by: "tiermux-gateway", display_name: "Prism \u2014 dynamic, gateway picks", description: "One dynamic model: the gateway routes each request to the best model for the task \u2014 small for simple work, strongest for hard work." });
+    if (!hosted && settings.own_models_only !== "1" && !hide) {
       for (const c2 of rankAuto(servable, { providerKeys }, "balanced", { stable: true })) {
         data.push({
           id: c2.model.model_id,
@@ -18393,11 +19753,14 @@ function createApp({ createStore }) {
     const apiKey = await authOrThrow(c, store);
     const raw2 = await c.req.text();
     const body = parseJsonOrThrow(raw2);
+    assertHostedModel(apiKey, body.model);
     const cached = await dedupLookup(apiKey.id, raw2, body.stream);
     if (cached) return c.json(cached.body, cached.status, { "x-tiermux-dedup": "hit" });
     const promptTokens = estimatePromptTokens(body);
     applyAccountLimits(apiKey, body, "openai", promptTokens);
     const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context2(store);
+    const hostedKey = isHostedCustomer(apiKey);
+    const shown = shownModel(apiKey, body.model, hide);
     let result;
     try {
       result = await execute({
@@ -18418,7 +19781,8 @@ function createApp({ createStore }) {
           reasoningEffort: String(body.reasoning_effort || body.reasoning && body.reasoning.effort || "").toLowerCase() || null,
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
-          ownOnly: cfg.ownOnly
+          ownOnly: cfg.ownOnly,
+          ...planRouteOpts(apiKey, c, { promptTokens })
         }
       });
     } catch (err) {
@@ -18428,34 +19792,43 @@ function createApp({ createStore }) {
     if (result.kind === "stream") {
       const finalized = finalizeOpenAIStream(result.body, {
         forwardUsage: wantsStreamUsage(body),
+        // The upstream's superset is trimmed to the standard chunk shape before
+        // the client sees it (see normalizeChatChunk). Cost stays for the
+        // operator and is dropped for a hosted customer.
+        normalize: /* @__PURE__ */ __name((chunk) => normalizeChatChunk(chunk, { includeCost: !hostedKey }), "normalize"),
         // Every chunk names the model that answered. When this install does not
         // publish which provider serves a name, the name the caller asked for is
         // what it sees here too -- the stream must not disclose it either.
-        model: hide ? { from: result.meta.model_id, to: body.model } : null,
+        model: shown ? { from: result.meta.model_id, to: shown } : null,
         onEnd: /* @__PURE__ */ __name((u) => {
+          settlePaidStream(result, u);
           accountUsage(c, store, apiKey, u);
           logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: "openai", usage: u });
         }, "onEnd")
       });
-      return sseResponse(withKeepAlive(finalized, () => sseRaw(": keep-alive\n\n")), servedHeaders(result, void 0, hide));
+      return sseResponse(withKeepAlive(finalized, () => sseRaw(": keep-alive\n\n")), servedHeaders(result, void 0, hide, hostedKey));
     }
     accountUsage(c, store, apiKey, result.json.usage);
     logRequest(c, store, apiKey, body.model, result.meta, { stream: false, format: "openai", usage: result.json.usage });
-    if (hide) result.json.model = body.model;
+    if (shown) result.json.model = shown;
     else if (substituted(result.via)) result.json.model = result.meta.model_id;
-    if (!body.stream) await dedupStore(apiKey.id, raw2, 200, result.json);
-    return c.json(result.json, 200, servedHeaders(result, result.json.usage, hide));
+    const clean = normalizeChatCompletion(result.json, { includeCost: !hostedKey });
+    if (!body.stream) await dedupStore(apiKey.id, raw2, 200, clean);
+    return c.json(clean, 200, servedHeaders(result, result.json.usage, hide, hostedKey));
   });
   app2.post("/v1/messages", async (c) => {
     const store = c.get("store");
     const apiKey = await authOrThrow(c, store);
     const raw2 = await c.req.text();
     const body = parseJsonOrThrow(raw2);
+    assertHostedModel(apiKey, body.model);
     const cached = await dedupLookup(apiKey.id, raw2, body.stream);
     if (cached) return c.json(cached.body, cached.status, { "x-tiermux-dedup": "hit" });
     const promptTokens = estimateTokens(body);
     applyAccountLimits(apiKey, body, "anthropic", promptTokens);
     const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context2(store);
+    const hostedKey = isHostedCustomer(apiKey);
+    const shown = shownModel(apiKey, body.model, hide);
     let result;
     try {
       result = await execute({
@@ -18489,7 +19862,8 @@ function createApp({ createStore }) {
           reasoningEffort: body.thinking && body.thinking.type === "enabled" ? "high" : null,
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
-          ownOnly: cfg.ownOnly
+          ownOnly: cfg.ownOnly,
+          ...planRouteOpts(apiKey, c, { promptTokens })
         }
       });
     } catch (err) {
@@ -18499,27 +19873,33 @@ function createApp({ createStore }) {
     if (result.kind === "stream") {
       if (result.native === "anthropic") {
         const relayed = tapAnthropicStream(result.body, {
-          model: hide ? body.model : substituted(result.via) ? result.meta.model_id : body.model,
+          model: shown || (substituted(result.via) ? result.meta.model_id : body.model),
           onUsage: /* @__PURE__ */ __name((u) => {
             accountUsage(c, store, apiKey, { prompt_tokens: u.input_tokens, completion_tokens: u.output_tokens });
           }, "onUsage"),
-          onEnd: /* @__PURE__ */ __name((u) => logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: "anthropic", usage: u }), "onEnd")
+          onEnd: /* @__PURE__ */ __name((u) => {
+            settlePaidStream(result, u);
+            logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: "anthropic", usage: u });
+          }, "onEnd")
         });
-        return sseResponse(withKeepAlive(relayed, () => sseFrame("ping", { type: "ping" })), servedHeaders(result, void 0, hide));
+        return sseResponse(withKeepAlive(relayed, () => sseFrame("ping", { type: "ping" })), servedHeaders(result, void 0, hide, hostedKey));
       }
       const translated = translateToAnthropicStream(result.body, {
         // The model the stream announces must be the one that actually ran.
         // Saying "auto" in message_start while the response header names a real
         // model leaves the two disagreeing, and only the header is right.
-        requestedModel: hide ? body.model : substituted(result.via) ? result.meta.model_id : body.model,
+        requestedModel: shown || (substituted(result.via) ? result.meta.model_id : body.model),
         onUsage: /* @__PURE__ */ __name((u) => {
           accountUsage(c, store, apiKey, { prompt_tokens: u.input_tokens, completion_tokens: u.output_tokens });
         }, "onUsage"),
-        onEnd: /* @__PURE__ */ __name((u) => logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: "anthropic", usage: u }), "onEnd")
+        onEnd: /* @__PURE__ */ __name((u) => {
+          settlePaidStream(result, u);
+          logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: "anthropic", usage: u });
+        }, "onEnd")
       });
-      return sseResponse(translated, servedHeaders(result, void 0, hide));
+      return sseResponse(translated, servedHeaders(result, void 0, hide, hostedKey));
     }
-    const answered = hide ? body.model : substituted(result.via) ? result.meta.model_id : body.model;
+    const answered = shown || (substituted(result.via) ? result.meta.model_id : body.model);
     if (result.native === "anthropic") {
       const native = result.json;
       const usage = native.usage || {};
@@ -18528,13 +19908,13 @@ function createApp({ createStore }) {
       accountUsage(c, store, apiKey, counted);
       logRequest(c, store, apiKey, body.model, result.meta, { stream: false, format: "anthropic", usage: counted });
       if (!body.stream) await dedupStore(apiKey.id, raw2, 200, native);
-      return c.json(native, 200, servedHeaders(result, counted, hide));
+      return c.json(native, 200, servedHeaders(result, counted, hide, hostedKey));
     }
     const converted = toAnthropicResponse(result.json, answered);
     accountUsage(c, store, apiKey, result.json.usage);
     logRequest(c, store, apiKey, body.model, result.meta, { stream: false, format: "anthropic", usage: result.json.usage });
     if (!body.stream) await dedupStore(apiKey.id, raw2, 200, converted);
-    return c.json(converted, 200, servedHeaders(result, result.json.usage, hide));
+    return c.json(converted, 200, servedHeaders(result, result.json.usage, hide, hostedKey));
   });
   app2.post("/v1/embeddings", async (c) => {
     const store = c.get("store");
@@ -18542,15 +19922,18 @@ function createApp({ createStore }) {
     const body = parseJsonOrThrow(await c.req.text());
     if (!body.model) throw new HttpError(400, "model is required", "invalid_request");
     if (body.input == null) throw new HttpError(400, "input is required", "invalid_request");
+    assertHostedModel(apiKey, body.model);
     const { index, providerKeys, hide } = await context2(store);
+    const hostedKey = isHostedCustomer(apiKey);
+    const shown = shownModel(apiKey, body.model, hide);
     let resolved;
     try {
-      resolved = resolve(index, body.model, { providerKeys });
+      resolved = resolve(index, body.model, { providerKeys, kind: "embedding", ...planRouteOpts(apiKey, c, { promptTokens: Math.max(1, Math.ceil(JSON.stringify(body.input || "").length / 4)) }) });
     } catch (err2) {
       logFailure(c, store, apiKey, body.model, err2, { stream: false, format: "embeddings" });
       throw err2;
     }
-    if (resolved.via === "auto") throw new HttpError(400, "embeddings need a named model: `auto` cannot pick an embedding space for you", "invalid_request");
+    if (resolved.via === "auto" && !isHostedCustomer(apiKey)) throw new HttpError(400, "embeddings need a named model: `auto` cannot pick an embedding space for you", "invalid_request");
     const candidates = resolved.candidates.filter((cand) => cand.provider.api !== "anthropic" && cand.provider.api !== "kiro" && cand.provider.api !== "qoder");
     if (!candidates.length) {
       throw new HttpError(404, 'no service carrying "' + body.model + '" offers embeddings \u2014 Anthropic- and account-shaped services have no embeddings endpoint', "model_not_found");
@@ -18565,7 +19948,7 @@ function createApp({ createStore }) {
         attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: "no provider key configured" });
         continue;
       }
-      const picked = pickKey(providerId, keys, Date.now(), "round_robin", cand.model);
+      const picked = pickKey(providerId, keys, clockNow(), "round_robin", cand.model);
       if (picked.none) {
         attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: "every key for this service is switched off" });
         continue;
@@ -18579,7 +19962,7 @@ function createApp({ createStore }) {
         continue;
       }
       const modelId = cand.model.model_id;
-      const started = Date.now();
+      const started = clockNow();
       noteRequest(providerId, modelId);
       let res;
       try {
@@ -18592,7 +19975,7 @@ function createApp({ createStore }) {
         }
       } catch (err2) {
         recordFailure(providerId, picked.index, "transport", err2.message, { modelId });
-        attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, reason: "transport: " + err2.message, latency_ms: Date.now() - started });
+        attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, reason: "transport: " + err2.message, latency_ms: clockNow() - started });
         continue;
       }
       const kind = classify(res.status);
@@ -18603,7 +19986,7 @@ function createApp({ createStore }) {
       }
       if (kind !== VERDICT.OK) {
         recordFailure(providerId, picked.index, kind, "HTTP " + res.status, { modelId });
-        attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, status: res.status, reason: "HTTP " + res.status, latency_ms: Date.now() - started });
+        attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, status: res.status, reason: "HTTP " + res.status, latency_ms: clockNow() - started });
         if (nextKeyHop(kind, cand.provider, keys, hop)) queue.splice(qi + 1, 0, { cand, hop: hop + 1 });
         await discardBody(res);
         continue;
@@ -18613,17 +19996,17 @@ function createApp({ createStore }) {
         json = await res.json();
       } catch (_) {
         recordFailure(providerId, picked.index, VERDICT.SERVER, "malformed JSON", { modelId });
-        attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, status: 200, reason: "upstream returned malformed JSON", latency_ms: Date.now() - started });
+        attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, status: 200, reason: "upstream returned malformed JSON", latency_ms: clockNow() - started });
         continue;
       }
-      recordSuccess(providerId, picked.index, { modelId, latencyMs: Date.now() - started });
-      const result = { via: resolved.via, meta: { provider_id: providerId, model_id: modelId, key_index: picked.index, attempt: attempts.length + 1, latency_ms: Date.now() - started, status: 200 } };
+      recordSuccess(providerId, picked.index, { modelId, latencyMs: clockNow() - started });
+      const result = { via: resolved.via, meta: { provider_id: providerId, model_id: modelId, key_index: picked.index, attempt: attempts.length + 1, latency_ms: clockNow() - started, status: 200 } };
       if (json && json.usage) accountUsage(c, store, apiKey, { prompt_tokens: json.usage.prompt_tokens, completion_tokens: 0 });
       result.meta.model = cand.model;
       logRequest(c, store, apiKey, body.model, result.meta, { stream: false, format: "embeddings", usage: json && json.usage ? { prompt_tokens: json.usage.prompt_tokens, completion_tokens: 0 } : null });
-      if (hide && json) json.model = body.model;
+      if (shown && json) json.model = shown;
       else if (substituted(result.via) && json) json.model = modelId;
-      return c.json(json, 200, servedHeaders(result, void 0, hide));
+      return c.json(json, 200, servedHeaders(result, void 0, hide, hostedKey));
     }
     const err = new AllCandidatesFailedError(attempts);
     logFailure(c, store, apiKey, body.model, err, { stream: false, format: "embeddings" });
@@ -18631,8 +20014,9 @@ function createApp({ createStore }) {
   });
   app2.post("/v1/messages/count_tokens", async (c) => {
     const store = c.get("store");
-    await authOrThrow(c, store, { quota: false });
+    const apiKey = await authOrThrow(c, store, { quota: false });
     const body = parseJsonOrThrow(await c.req.text());
+    assertHostedModel(apiKey, body.model);
     return c.json({ input_tokens: estimateTokens(body) });
   });
   app2.get("/v1/quota", async (c) => {
@@ -18662,11 +20046,14 @@ function createApp({ createStore }) {
     const apiKey = await authOrThrow(c, store);
     const raw2 = await c.req.text();
     const body = parseJsonOrThrow(raw2);
+    assertHostedModel(apiKey, body.model);
     const cached = await dedupLookup(apiKey.id, raw2, body.stream);
     if (cached) return c.json(cached.body, cached.status, { "x-tiermux-dedup": "hit" });
     const promptTokens = estimatePromptTokens(body);
     applyAccountLimits(apiKey, body, "responses", promptTokens);
     const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context2(store);
+    const hostedKey = isHostedCustomer(apiKey);
+    const shown = shownModel(apiKey, body.model, hide);
     const freeform = freeformToolNames(body.tools);
     let result;
     try {
@@ -18688,28 +20075,32 @@ function createApp({ createStore }) {
           reasoningEffort: String(body.reasoning && body.reasoning.effort || "").toLowerCase() || null,
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
-          ownOnly: cfg.ownOnly
+          ownOnly: cfg.ownOnly,
+          ...planRouteOpts(apiKey, c, { promptTokens })
         }
       });
     } catch (err) {
       logFailure(c, store, apiKey, body.model, err, { stream: !!body.stream, format: "responses" });
       throw err;
     }
-    const answered = hide ? body.model : substituted(result.via) ? result.meta.model_id : body.model;
+    const answered = shown || (substituted(result.via) ? result.meta.model_id : body.model);
     if (result.kind === "stream") {
       return sseResponse(translateToResponsesStream(result.body, {
         req: body,
         model: answered,
         freeform,
         onUsage: /* @__PURE__ */ __name((u) => accountUsage(c, store, apiKey, u), "onUsage"),
-        onEnd: /* @__PURE__ */ __name((u) => logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: "responses", usage: u }), "onEnd")
-      }), servedHeaders(result, void 0, hide));
+        onEnd: /* @__PURE__ */ __name((u) => {
+          settlePaidStream(result, u);
+          logRequest(c, store, apiKey, body.model, result.meta, { stream: true, format: "responses", usage: u });
+        }, "onEnd")
+      }), servedHeaders(result, void 0, hide, hostedKey));
     }
     const converted = toResponsesResponse(result.json, body, answered, freeform);
     accountUsage(c, store, apiKey, result.json.usage);
     logRequest(c, store, apiKey, body.model, result.meta, { stream: false, format: "responses", usage: result.json.usage });
     if (!body.stream) await dedupStore(apiKey.id, raw2, 200, converted);
-    return c.json(converted, 200, servedHeaders(result, result.json.usage, hide));
+    return c.json(converted, 200, servedHeaders(result, result.json.usage, hide, hostedKey));
   });
   app2.post("/v1beta/models/*", async (c) => {
     const store = c.get("store");
@@ -18723,6 +20114,7 @@ function createApp({ createStore }) {
       quota: action !== "countTokens"
     });
     const body = parseJsonOrThrow(await c.req.text());
+    assertHostedModel(apiKey, requestedModel);
     if (action === "countTokens") {
       return c.json({ totalTokens: estimatePromptTokens({ contents: body.contents, system: body.systemInstruction, tools: body.tools }) });
     }
@@ -18733,6 +20125,8 @@ function createApp({ createStore }) {
     applyAccountLimits(apiKey, body, "gemini", promptTokens);
     const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context2(store);
     const wantStream = action === "streamGenerateContent" || body.stream === true;
+    const hostedKey = isHostedCustomer(apiKey);
+    const shown = shownModel(apiKey, requestedModel, hide);
     body.stream = wantStream;
     let result;
     try {
@@ -18757,25 +20151,29 @@ function createApp({ createStore }) {
           })(),
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
-          ownOnly: cfg.ownOnly
+          ownOnly: cfg.ownOnly,
+          ...planRouteOpts(apiKey, c, { promptTokens })
         }
       });
     } catch (err) {
       logFailure(c, store, apiKey, requestedModel, err, { stream: wantStream, format: "gemini" });
       throw err;
     }
-    const answered = hide ? requestedModel : substituted(result.via) ? result.meta.model_id : requestedModel;
+    const answered = shown || (substituted(result.via) ? result.meta.model_id : requestedModel);
     if (result.kind === "stream") {
       return sseResponse(translateToGeminiStream(result.body, {
         model: answered,
         onUsage: /* @__PURE__ */ __name((u) => accountUsage(c, store, apiKey, u), "onUsage"),
-        onEnd: /* @__PURE__ */ __name((u) => logRequest(c, store, apiKey, requestedModel, result.meta, { stream: true, format: "gemini", usage: u }), "onEnd")
-      }), servedHeaders(result, void 0, hide));
+        onEnd: /* @__PURE__ */ __name((u) => {
+          settlePaidStream(result, u);
+          logRequest(c, store, apiKey, requestedModel, result.meta, { stream: true, format: "gemini", usage: u });
+        }, "onEnd")
+      }), servedHeaders(result, void 0, hide, hostedKey));
     }
     const converted = toGeminiResponse(result.json, answered);
     accountUsage(c, store, apiKey, result.json.usage);
     logRequest(c, store, apiKey, requestedModel, result.meta, { stream: false, format: "gemini", usage: result.json.usage });
-    return c.json(converted, 200, servedHeaders(result, result.json.usage, hide));
+    return c.json(converted, 200, servedHeaders(result, result.json.usage, hide, hostedKey));
   });
   app2.get("/v1beta/models", async (c) => {
     const store = c.get("store");
@@ -18787,8 +20185,9 @@ function createApp({ createStore }) {
     const providerKeys = await loadKeyPools(store);
     const servable = { ...index, all: index.all.filter((x) => isReachable(x, providerKeys)) };
     const hide = settings.hide_upstream === "1";
+    const hosted = settings.hosted_mode === "1";
     const models = [toGeminiModel({ model_id: "prism", display_name: "Prism \u2014 dynamic, gateway picks" }, "Prism \u2014 dynamic, gateway picks")];
-    if (!hide) {
+    if (!hosted && !hide) {
       for (const cand of rankAuto(servable, { providerKeys }, "balanced", { stable: true })) {
         models.push(toGeminiModel(cand.model, cand.model.display_name));
       }
@@ -18808,15 +20207,17 @@ function createApp({ createStore }) {
     ]);
     const routable = cfg ? routableConfig(cfg, settings) : { providers: [], aliases: [] };
     const groups = publicModelGroups(routable.providers);
+    const hosted = settings.hosted_mode === "1";
     c.header("cache-control", "no-store");
     return c.html(modelsPage({
       site: siteInfo(settings, c.req.raw),
       user,
+      hosted,
       selling: accessSettings(settings).public_signup === "1",
-      aliases: cfg ? mergedAliases(cfg, settings).filter((a) => a.source === "local") : [],
-      groups,
-      stats: { providers: routable.providers.length, free: groups.filter((g) => g.free).length },
-      ownOnly: settings.own_models_only === "1" || settings.hide_upstream === "1"
+      aliases: hosted ? [] : cfg ? mergedAliases(cfg, settings).filter((a) => a.source === "local") : [],
+      groups: hosted ? [] : groups,
+      stats: hosted ? { providers: 1, free: 1 } : { providers: routable.providers.length, free: groups.filter((g) => g.free).length },
+      ownOnly: hosted || settings.own_models_only === "1" || settings.hide_upstream === "1"
     }));
   });
   app2.post("/embeddings", (c) => app2.fetch(rewrite(c.req.raw, "/v1/embeddings"), c.env, execCtx(c)));
@@ -19024,16 +20425,17 @@ function createApp({ createStore }) {
   app2.get("/panel/login", async (c) => {
     const store = c.get("store");
     if (!await isInstalled(store)) return c.redirect("/panel/install");
-    return c.html(loginPage(c.req.query("error") || ""));
+    return c.html(loginPage(c.req.query("error") || "", safeNext(c.req.query("next"))));
   });
   app2.post("/panel/login", async (c) => {
     const store = c.get("store");
     const form = await c.req.parseBody();
+    const next = safeNext(form.next);
     try {
       c.header("set-cookie", await login(store, form.username, form.password, isSecureRequest(c.req)));
-      return c.redirect("/panel", 303);
+      return c.redirect(next || "/panel", 303);
     } catch (_) {
-      return c.redirect("/panel/login?error=1", 303);
+      return c.redirect("/panel/login?error=1" + (next ? "&next=" + encodeURIComponent(next) : ""), 303);
     }
   });
   app2.post("/panel/logout", async (c) => {
@@ -19043,7 +20445,11 @@ function createApp({ createStore }) {
   app2.get("/panel", async (c) => {
     const store = c.get("store");
     if (!await isInstalled(store)) return c.redirect("/panel/install");
-    if (!await currentAdmin(store, c.req.raw)) return c.redirect("/panel/login");
+    if (!await currentAdmin(store, c.req.raw)) {
+      const url = new URL(c.req.url);
+      const next = url.pathname + url.search;
+      return c.redirect("/panel/login" + (next && next !== "/panel" ? "?next=" + encodeURIComponent(next) : ""));
+    }
     return c.html(dashboardPage());
   });
   app2.use("/panel/api/*", async (c, next) => {
@@ -19055,7 +20461,7 @@ function createApp({ createStore }) {
   });
   app2.get("/panel/api/state", async (c) => {
     const store = c.get("store");
-    const dayAgo = new Date(Date.now() - 24 * 36e5).toISOString();
+    const dayAgo = new Date(clockNow() - 24 * 36e5).toISOString();
     const [settings, cfg, keys, providerKeys, stats, usage24h, usagePairs] = await Promise.all([
       getSettings(store),
       loadConfig(store).catch(() => null),
@@ -19065,14 +20471,16 @@ function createApp({ createStore }) {
       usageSince(store, dayAgo).catch(() => null),
       usageByPair(store, dayAgo).catch(() => [])
     ]);
-    const [users, usersTotal, usageByUser, keyCounts] = await Promise.all([
+    const [users, usersTotal, usageByUser, keyCounts, creditRows] = await Promise.all([
       listUsers(store).catch(() => []),
       countUsers(store).catch(() => 0),
       accountUsageByUser(store, 24).catch(() => []),
-      keyCountsByUser(store).catch(() => [])
+      keyCountsByUser(store).catch(() => []),
+      listCredits(store).catch(() => [])
     ]);
     const usageByUserId = new Map(usageByUser.map((r) => [r.user_id, r]));
     const keysByUserId = new Map(keyCounts.map((r) => [r.user_id, r.n]));
+    const creditsByUserId = new Map(creditRows.map((r) => [r.user_id, r]));
     const access = accessSettings(settings);
     const configured = new Map(providerKeys.map((p) => [p.provider_id, p]));
     const off2 = disabledSet(settings);
@@ -19089,6 +20497,17 @@ function createApp({ createStore }) {
       const h = healthById.get(p.provider_id);
       const dead = offModels.get(p.provider_id);
       const observed = new Map((h ? h.models : []).map((m) => [m.model_id, m]));
+      const shares = Math.max(1, p.keyless ? 1 : entry ? entry.keys.length : 0);
+      const healthKeys = h && h.keys || [];
+      const quota = p.rpm || p.rpd ? {
+        rpm: p.rpm || null,
+        rpd: p.rpd || null,
+        shares,
+        minute_used: healthKeys.reduce((n, k) => n + (Number(k.minute_count) || 0), 0),
+        day_used: healthKeys.reduce((n, k) => n + (Number(k.day_count) || 0), 0),
+        minute_limit: p.rpm ? p.rpm * shares : null,
+        day_limit: p.rpd ? p.rpd * shares : null
+      } : null;
       return {
         provider_id: p.provider_id,
         display_name: p.display_name || p.provider_id,
@@ -19107,12 +20526,13 @@ function createApp({ createStore }) {
         cooldown_until: h ? h.cooldown_until : null,
         last_error: h ? h.last_error : null,
         model_count: p.models.length,
-        free_count: p.models.filter((m) => m.free).length,
+        free_count: p.models.filter((m) => isFreeModel(m)).length,
         // The service's declared per-key ceiling, in the catalog's shape. The
         // panel shows it so "why did this backend stop taking turns" has an
         // answer before a 429 reaches a caller.
         rpm: p.rpm || null,
         rpd: p.rpd || null,
+        quota,
         // Model list is what the Models page renders; kept lean deliberately.
         // `enabled` is the panel's own switch, not catalog truth — model_count
         // and free_count above still count what the catalog carries.
@@ -19137,6 +20557,10 @@ function createApp({ createStore }) {
           tools: !!m.tools,
           vision: !!m.vision,
           reasoning: !!m.reasoning,
+          // Why a model is treated as free or paid, and where its band came
+          // from, so the Models page can show the evidence rather than a flag.
+          free_source: freeSourceOf(m),
+          band_source: m.band_source || m.tier_source || null,
           context_window: m.context_window || 0,
           input_price: m.input_price || 0,
           output_price: m.output_price || 0,
@@ -19237,10 +20661,19 @@ function createApp({ createStore }) {
         created_at: u.created_at,
         last_login_at: u.last_login_at,
         keys: keysByUserId.get(u.id) || 0,
-        usage: usageByUserId.get(u.id) || { requests: 0, tokens: 0 }
+        usage: usageByUserId.get(u.id) || { requests: 0, tokens: 0 },
+        credits: (() => {
+          const cr = creditsByUserId.get(u.id);
+          return { balance: cr ? cr.balance : 0, held: cr ? cr.held : 0, overdraft: cr ? cr.overdraft : 0, available: availableCredits(cr) };
+        })()
       })),
       users_total: usersTotal,
       access: accessPayload(access),
+      // What band mapping currently produces, for the Models/Settings views.
+      bands: await bandRows(store, settings).then(tally).catch(() => null),
+      // The live capacity picture: free vs paid per pair, learned limits,
+      // resets, the Free reserve and today's paid spend.
+      capacity: await capacityReport(store, settings, cfg).catch(() => null),
       site: siteInfo(settings, c.req.raw),
       health: snapshot(),
       metrics: summarize(stats),
@@ -19308,7 +20741,7 @@ function createApp({ createStore }) {
     const temperature = body.temperature === void 0 || body.temperature === null || body.temperature === "" ? null : Math.min(2, Math.max(0, Number(body.temperature)));
     const reasoningEffort = ["low", "medium", "high"].includes(String(body.reasoning_effort || "")) ? String(body.reasoning_effort) : null;
     const ctx = await context2(store);
-    const started = Date.now();
+    const started = clockNow();
     const runPlayground = /* @__PURE__ */ __name((stream) => execute({
       index: ctx.index,
       providerKeys: ctx.providerKeys,
@@ -19429,7 +20862,7 @@ function createApp({ createStore }) {
         model: meta.model_id || null,
         provider: meta.provider_id || null,
         tier: meta.tier || null,
-        ms: Date.now() - started,
+        ms: clockNow() - started,
         // 1 means the first provider answered, 2 that one had to fail first.
         attempt: meta.attempt || 1,
         usage: result.json && result.json.usage || null,
@@ -19530,10 +20963,23 @@ function createApp({ createStore }) {
       "pro_currency",
       "pro_days",
       "pro_tokens",
-      "signups_per_hour"
+      "signups_per_hour",
+      "free_bands",
+      "pro_bands",
+      "free_pool_reserve_pct",
+      "paid_daily_usd_cap",
+      "band_rules",
+      "quality_map",
+      "credit_rates",
+      "pro_included_credits",
+      "free_trial_credits"
     ]) {
       if (body[key] === void 0) continue;
       await setSetting(store, key, String(body[key]).trim());
+    }
+    for (const key of ["hosted_mode", "public_model_aliases", "free_first", "hedge_to_paid"]) {
+      if (body[key] === void 0) continue;
+      await setSetting(store, key, body[key] === "1" || body[key] === true ? "1" : "0");
     }
     if (body.public_signup !== void 0) {
       await setSetting(
@@ -19547,6 +20993,192 @@ function createApp({ createStore }) {
     }
     if (body.clear_paystack === true) await setSetting(store, "paystack_secret", "");
     return c.json({ ok: true });
+  });
+  app2.post("/panel/api/hosted/setup", async (c) => {
+    const store = c.get("store");
+    await setSetting(store, "hosted_mode", "1");
+    await setSetting(store, "public_signup", "1");
+    await setSetting(store, "hide_upstream", "1");
+    bump("settings");
+    return c.json({ ok: true, hosted_mode: "1", public_signup: "1", hide_upstream: "1" });
+  });
+  async function bandRows(store, settings, draftRules) {
+    const cfg = await requireConfig(store);
+    const s = draftRules === void 0 ? settings : { ...settings, band_rules: JSON.stringify(draftRules) };
+    const effective = withCustomProviders(cfg, s);
+    const rules = parseBandRules(s.band_rules);
+    const quality = parseQualityMap(s.quality_map);
+    const rows = [];
+    for (const p of effective.providers) {
+      for (const m of p.models) {
+        const { band, source: source2 } = effectiveBand(m, p, rules, quality);
+        rows.push({ provider_id: p.provider_id, model_id: m.model_id, key: m.key, band, source: source2, free: !!m.free });
+      }
+    }
+    return rows;
+  }
+  __name(bandRows, "bandRows");
+  function tally(rows) {
+    const counts = {};
+    const sources = {};
+    const samples = {};
+    for (const r of rows) {
+      counts[r.band] = (counts[r.band] || 0) + 1;
+      sources[r.source] = (sources[r.source] || 0) + 1;
+      const s = samples[r.band] || (samples[r.band] = []);
+      if (s.length < 5) s.push(r.provider_id + "/" + r.model_id);
+    }
+    return { models: rows.length, providers: new Set(rows.map((r) => r.provider_id)).size, counts, sources, samples };
+  }
+  __name(tally, "tally");
+  async function capacityReport(store, settings, cfg) {
+    const access = accessSettings(settings);
+    const nowMs = clockNow();
+    const day = new Date(nowMs).toISOString().slice(0, 10);
+    const dayStart = new Date(nowMs);
+    dayStart.setUTCHours(0, 0, 0, 0);
+    const [logs, pools, paid] = await Promise.all([
+      capacitySince(store, dayStart.toISOString()).catch(() => []),
+      listProviderKeys(store).catch(() => []),
+      getPaidSpend(store, day).catch(() => null)
+    ]);
+    const byPair = new Map(logs.map((r) => [r.provider_id + "|" + r.model_id, r]));
+    const keyCount2 = new Map(pools.map((r) => [r.provider_id, (r.keys || []).length]));
+    const health = new Map(snapshot().map((h) => [h.provider_id, h]));
+    const effective = withCustomProviders(cfg || { providers: [], aliases: [] }, settings);
+    const rows = [];
+    for (const p of effective.providers) {
+      const h = health.get(p.provider_id);
+      const kc = p.keyless ? 1 : Math.max(1, keyCount2.get(p.provider_id) || 0);
+      for (const m of p.models || []) {
+        const pair = h && (h.models || []).find((x) => x.model_id === m.model_id);
+        const agg = aggregateLearnedQuota(p.provider_id, m.key || m.model_id, nowMs);
+        const log3 = byPair.get(p.provider_id + "|" + m.model_id) || {};
+        const parked2 = (h && h.keys || []).filter((k) => k.cooldown_until && Date.parse(k.cooldown_until) > nowMs).length;
+        rows.push({
+          provider_id: p.provider_id,
+          model_id: m.model_id,
+          key: m.key || null,
+          band: tierOf(m),
+          band_source: m.band_source || m.tier_source || null,
+          free: isFreeModel(m),
+          free_source: freeSourceOf(m),
+          keys: kc,
+          headroom: Math.round(quotaHeadroom(p.provider_id, m.model_id, m, kc, nowMs) * 100) / 100,
+          learned_limit_requests: agg ? agg.limReq : null,
+          learned_remaining_requests: agg ? agg.remReq : null,
+          declared_rpm: Number(m.rpm) || 0,
+          declared_rpd: Number(m.rpd) || 0,
+          reset_at: agg && agg.nextReset ? new Date(agg.nextReset).toISOString() : pair && pair.cooldown_until || null,
+          success_rate: pair ? pair.success_rate : null,
+          ttfb_ms: pair ? pair.latency_ms : null,
+          parked_keys: parked2,
+          requests: log3.requests || 0,
+          free_requests: log3.free_requests || 0,
+          paid_requests: log3.paid_requests || 0,
+          prompt_tokens: log3.prompt_tokens || 0,
+          completion_tokens: log3.completion_tokens || 0,
+          cost_usd: log3.cost_usd || 0,
+          list_usd: log3.list_usd || 0,
+          savings_usd: Math.max(0, Math.round(((log3.list_usd || 0) - (log3.cost_usd || 0)) * 1e6) / 1e6),
+          rate_limited: log3.rate_limited || 0,
+          avg_latency_ms: log3.avg_latency_ms != null ? Math.round(log3.avg_latency_ms) : null
+        });
+      }
+    }
+    const freeRows = rows.filter((r) => r.free);
+    const estimate2 = /* @__PURE__ */ __name((r) => r.learned_limit_requests || (r.declared_rpd ? r.declared_rpd * r.keys : 200 * r.keys), "estimate");
+    const capacity = freeRows.reduce((n, r) => n + estimate2(r), 0);
+    const used = freeRows.reduce((n, r) => n + r.requests, 0);
+    const withheld = Math.round(capacity * access.free_pool_reserve_pct / 100);
+    const paidRow = paid || { reserved_usd: 0, spent_usd: 0 };
+    const cap = Number(access.paid_daily_usd_cap) || 0;
+    const alerts = [];
+    const emptyBands = ["frontier", "strong", "mid", "small"].filter((b) => !freeRows.some((r) => r.band === b && r.headroom > 0));
+    if (emptyBands.length) alerts.push({ kind: "zero_free_band", bands: emptyBands });
+    const unpriced = rows.filter((r) => !r.free && r.free_source === "paid_unpriced");
+    if (unpriced.length) alerts.push({ kind: "unpriced_paid", models: unpriced.length });
+    const parked = rows.reduce((n, r) => n + r.parked_keys, 0);
+    if (parked) alerts.push({ kind: "parked_keys", keys: parked });
+    if (!cap) alerts.push({ kind: "paid_disabled" });
+    else if (paidRow.reserved_usd + paidRow.spent_usd >= cap) alerts.push({ kind: "paid_cap_reached" });
+    if (capacity && used >= capacity - withheld) alerts.push({ kind: "free_reserve_exhausted" });
+    if (rows.some((r) => r.learned_limit_requests != null && r.declared_rpd && r.learned_limit_requests !== r.declared_rpd)) alerts.push({ kind: "learned_mismatch" });
+    return {
+      rows,
+      free_pool: { capacity, used, withheld, reserve_pct: access.free_pool_reserve_pct },
+      paid: { day, cap: access.paid_daily_usd_cap, reserved_usd: paidRow.reserved_usd || 0, spent_usd: paidRow.spent_usd || 0 },
+      alerts
+    };
+  }
+  __name(capacityReport, "capacityReport");
+  app2.post("/panel/api/band-rules/preview", async (c) => {
+    const store = c.get("store");
+    const settings = await getSettings(store);
+    const body = await c.req.json().catch(() => ({}));
+    const rules = parseBandRules(body.band_rules !== void 0 ? body.band_rules : settings.band_rules);
+    const rows = await bandRows(store, settings, rules);
+    return c.json({ ok: true, ...tally(rows) });
+  });
+  app2.post("/panel/api/models/band-suggest", async (c) => {
+    const store = c.get("store");
+    const settings = await getSettings(store);
+    const body = await c.req.json().catch(() => ({}));
+    const quality = parseQualityMap(settings.quality_map);
+    const q = String(body.q || "").toLowerCase();
+    const band = String(body.band || "");
+    const limit = Math.min(Math.max(Number(body.limit) || 100, 1), 1e3);
+    const all = await bandRows(store, settings);
+    const rows = all.filter((r) => !q || (r.provider_id + " " + r.model_id + " " + (r.key || "")).toLowerCase().includes(q)).filter((r) => !band || r.band === band).slice(0, limit).map((r) => ({ provider_id: r.provider_id, model_id: r.model_id, current: r.band, ...suggestBandFor(r.provider_id, { model_id: r.model_id, key: r.key }, quality) }));
+    return c.json({ ok: true, total: all.length, suggestions: rows });
+  });
+  app2.post("/panel/api/models/band-bulk", async (c) => {
+    const store = c.get("store");
+    const body = await c.req.json().catch(() => ({}));
+    const band = String(body.band || "").toLowerCase();
+    if (TIERS.indexOf(band) === -1 || band === "unknown") return c.json({ error: "band must be one of " + TIERS.filter((t) => t !== "unknown").join(", ") }, 400);
+    const pairs = Array.isArray(body.pairs) ? body.pairs : [];
+    if (!pairs.length) return c.json({ error: "pairs is required" }, 400);
+    const settings = await getSettings(store);
+    const cfg = await requireConfig(store);
+    const effective = withCustomProviders(cfg, settings);
+    const known = /* @__PURE__ */ new Map();
+    for (const p of effective.providers) for (const m of p.models) known.set(p.provider_id + "\0" + m.model_id, { p, m });
+    const list = parseCustomModels(settings);
+    let changed = 0;
+    for (const pair of pairs) {
+      const pid2 = String(Array.isArray(pair) ? pair[0] : pair && pair.provider_id || "").trim();
+      const mid = String(Array.isArray(pair) ? pair[1] : pair && pair.model_id || "").trim();
+      const hit = known.get(pid2 + "\0" + mid);
+      if (!hit) continue;
+      const row = normalizeCustomModel({
+        provider_id: pid2,
+        model_id: mid,
+        display_name: hit.m.display_name || mid,
+        tier: band,
+        free: !!hit.m.free,
+        tools: !!hit.m.tools,
+        vision: !!hit.m.vision,
+        reasoning: !!hit.m.reasoning,
+        context_window: hit.m.context_window || 0,
+        input_price: hit.m.input_price || 0,
+        output_price: hit.m.output_price || 0,
+        rpm: hit.m.rpm || 0,
+        rpd: hit.m.rpd || 0
+      });
+      if (!row) continue;
+      const at = list.findIndex((m) => m.provider_id === pid2 && m.model_id === mid);
+      if (at === -1) {
+        if (list.length >= MAX_CUSTOM_MODELS) break;
+        list.push(row);
+      } else list[at] = row;
+      changed++;
+    }
+    if (changed) {
+      await setSetting(store, "custom_models", JSON.stringify(list));
+      bump("models");
+    }
+    return c.json({ ok: true, changed });
   });
   app2.post("/panel/api/routes", async (c) => {
     const store = c.get("store");
@@ -19698,20 +21330,20 @@ function createApp({ createStore }) {
   });
   app2.delete("/panel/api/custom-providers/:id", async (c) => {
     const store = c.get("store");
-    const id8 = decodeURIComponent(c.req.param("id"));
+    const id11 = decodeURIComponent(c.req.param("id"));
     const settings = await getSettings(store);
     const list = parseCustomProviders(settings);
-    const kept = list.filter((p) => p.provider_id !== id8);
-    if (kept.length === list.length) return c.json({ error: "no custom service named " + id8 }, 404);
+    const kept = list.filter((p) => p.provider_id !== id11);
+    if (kept.length === list.length) return c.json({ error: "no custom service named " + id11 }, 404);
     await setSetting(store, "custom_providers", JSON.stringify(kept.map(storedCustom)));
-    await putProviderKeys(store, id8, []);
+    await putProviderKeys(store, id11, []);
     const customModels = parseCustomModels(settings);
-    const keptModels = customModels.filter((m) => m.provider_id !== id8);
+    const keptModels = customModels.filter((m) => m.provider_id !== id11);
     if (keptModels.length !== customModels.length) {
       await setSetting(store, "custom_models", JSON.stringify(keptModels));
     }
     const off2 = disabledSet(settings);
-    if (off2.delete(id8)) await setSetting(store, "disabled_providers", JSON.stringify([...off2]));
+    if (off2.delete(id11)) await setSetting(store, "disabled_providers", JSON.stringify([...off2]));
     bump("catalog");
     bump("providers");
     return c.json({ ok: true });
@@ -19732,10 +21364,10 @@ function createApp({ createStore }) {
       let added = 0;
       const list2 = parseCustomModels(settings);
       const said = body.models && typeof body.models === "object" && !Array.isArray(body.models) ? body.models : {};
-      for (const id8 of wanted) {
-        if (list2.some((m) => m.provider_id === provider.provider_id && m.model_id === id8)) continue;
+      for (const id11 of wanted) {
+        if (list2.some((m) => m.provider_id === provider.provider_id && m.model_id === id11)) continue;
         if (list2.length >= MAX_CUSTOM_MODELS) break;
-        list2.push({ provider_id: provider.provider_id, ...pickedModelRow(provider, id8, said[id8]) });
+        list2.push({ provider_id: provider.provider_id, ...pickedModelRow(provider, id11, said[id11]) });
         added++;
       }
       if (added) {
@@ -19825,7 +21457,7 @@ function createApp({ createStore }) {
   });
   app2.post("/panel/api/custom-providers/:id/refresh", async (c) => {
     const store = c.get("store");
-    const id8 = String(c.req.param("id"));
+    const id11 = String(c.req.param("id"));
     const settings = await getSettings(store);
     let rows;
     try {
@@ -19834,14 +21466,14 @@ function createApp({ createStore }) {
       rows = [];
     }
     if (!Array.isArray(rows)) rows = [];
-    const idx = rows.findIndex((r) => r && r.provider_id === id8);
+    const idx = rows.findIndex((r) => r && r.provider_id === id11);
     if (idx === -1) return c.json({ error: "that service was not added here" }, 404);
     const row = rows[idx];
     if (row.api === "kiro" || row.api === "qoder") {
       const ids = (Array.isArray(row.models) ? row.models : []).map((m) => typeof m === "string" ? m : m.model_id);
       return c.json({ ok: true, models: ids, added: 0, held: 0, fixed: true });
     }
-    const pool = (await listProviderKeys(store)).find((r) => r.provider_id === id8);
+    const pool = (await listProviderKeys(store)).find((r) => r.provider_id === id11);
     const key = pool ? (pool.keys || []).find((v, i) => !((pool.meta || [])[i] || {}).off) || "" : "";
     if (!row.keyless && !key) return c.json({ error: "this service has no usable key yet \u2014 add one first" }, 400);
     let found;
@@ -19906,16 +21538,16 @@ function createApp({ createStore }) {
   });
   app2.post("/panel/api/users/:id/plan", async (c) => {
     const store = c.get("store");
-    const id8 = c.req.param("id");
+    const id11 = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
-    if (!await getUserById(store, id8)) return c.json({ error: "no such user" }, 404);
+    if (!await getUserById(store, id11)) return c.json({ error: "no such user" }, 404);
     const access = accessSettings(await getSettings(store));
     if (String(body.plan || "") === "pro") {
       const days = Math.min(3650, Math.max(1, Number(body.days) || access.pro_days));
-      const expires = await extendPlan(store, id8, days);
+      const expires = await extendPlan(store, id11, days);
       await insertOrder(store, {
-        id: "ord_grant_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8),
-        user_id: id8,
+        id: "ord_grant_" + clockNow() + "_" + Math.random().toString(36).slice(2, 8),
+        user_id: id11,
         plan: "pro",
         days,
         amount_minor: 0,
@@ -19927,27 +21559,47 @@ function createApp({ createStore }) {
       bump("users");
       return c.json({ ok: true, plan: "pro", expires_at: expires, days });
     }
-    await updateUserPlan(store, id8, "free", null);
+    await updateUserPlan(store, id11, "free", null);
     bump("users");
     return c.json({ ok: true, plan: "free" });
   });
+  app2.post("/panel/api/users/:id/credits", async (c) => {
+    const store = c.get("store");
+    const id11 = c.req.param("id");
+    const body = await c.req.json().catch(() => ({}));
+    if (!await getUserById(store, id11)) return c.json({ error: "no such user" }, 404);
+    const amount = Math.round(Number(body.amount));
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1e8) return c.json({ error: "amount must be a positive whole number of credits" }, 400);
+    const key = String(body.idempotency_key || "").trim().slice(0, 120) || null;
+    const out = await grantCredits(store, {
+      userId: id11,
+      amount,
+      kind: "grant",
+      ref: "admin",
+      idempotencyKey: key,
+      meta: JSON.stringify({ note: String(body.note || "").slice(0, 200) })
+    });
+    if (!out.ok) return c.json({ error: "that grant was already applied", ...out }, 409);
+    bump("users");
+    return c.json({ ok: true, ...out });
+  });
   app2.post("/panel/api/users/:id/status", async (c) => {
     const store = c.get("store");
-    const id8 = c.req.param("id");
+    const id11 = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
-    if (!await getUserById(store, id8)) return c.json({ error: "no such user" }, 404);
+    if (!await getUserById(store, id11)) return c.json({ error: "no such user" }, 404);
     const status = String(body.status || "") === "blocked" ? "blocked" : "active";
-    await updateUserStatus(store, id8, status);
+    await updateUserStatus(store, id11, status);
     bump("users");
     return c.json({ ok: true, status });
   });
   app2.post("/panel/api/users/:id/keys", async (c) => {
     const store = c.get("store");
-    const id8 = c.req.param("id");
+    const id11 = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
-    if (!await getUserById(store, id8)) return c.json({ error: "no such user" }, 404);
+    if (!await getUserById(store, id11)) return c.json({ error: "no such user" }, 404);
     try {
-      const issued = await createKey(store, id8, body.name || "operator-issued");
+      const issued = await createKey(store, id11, body.name || "operator-issued");
       bump("keys");
       return c.json(issued);
     } catch (err) {
@@ -19985,7 +21637,7 @@ function createApp({ createStore }) {
         }, "send");
         const client = { send: send2 };
         subscribe(client);
-        send2("hello", { version: VERSION, at: Date.now() });
+        send2("hello", { version: VERSION, at: clockNow() });
         const timer = setInterval(() => {
           try {
             controller.enqueue(enc2.encode(": keep-alive\n\n"));
@@ -20012,14 +21664,14 @@ function createApp({ createStore }) {
   });
   app2.post("/panel/api/providers/:id/toggle", async (c) => {
     const store = c.get("store");
-    const id8 = c.req.param("id");
+    const id11 = c.req.param("id");
     const settings = await getSettings(store);
     const off2 = disabledSet(settings);
-    if (off2.has(id8)) off2.delete(id8);
-    else off2.add(id8);
+    if (off2.has(id11)) off2.delete(id11);
+    else off2.add(id11);
     await setSetting(store, "disabled_providers", JSON.stringify([...off2]));
     bump("providers");
-    return c.json({ ok: true, enabled: !off2.has(id8) });
+    return c.json({ ok: true, enabled: !off2.has(id11) });
   });
   app2.post("/panel/api/models/toggle", async (c) => {
     const store = c.get("store");
@@ -20071,7 +21723,23 @@ function createApp({ createStore }) {
         disabled_models: settings.disabled_models || "[]",
         routes: settings.routes || "[]",
         custom_providers: settings.custom_providers || "[]",
-        custom_models: settings.custom_models || "[]"
+        custom_models: settings.custom_models || "[]",
+        // Hosted/plan/band/wallet configuration. Customer balances and the
+        // credit ledger are deliberately absent: a config backup is the
+        // operator's, not a copy of every customer's wallet.
+        hosted_mode: settings.hosted_mode || "0",
+        public_model_aliases: settings.public_model_aliases || "0",
+        free_bands: settings.free_bands || "",
+        pro_bands: settings.pro_bands || "",
+        free_first: settings.free_first || "",
+        free_pool_reserve_pct: settings.free_pool_reserve_pct || "",
+        paid_daily_usd_cap: settings.paid_daily_usd_cap || "",
+        hedge_to_paid: settings.hedge_to_paid || "",
+        band_rules: settings.band_rules || "[]",
+        quality_map: settings.quality_map || "{}",
+        credit_rates: settings.credit_rates || "{}",
+        pro_included_credits: settings.pro_included_credits || "",
+        free_trial_credits: settings.free_trial_credits || ""
       },
       provider_keys: providerKeys.map((p) => ({ provider_id: p.provider_id, keys: p.keys, meta: p.meta })),
       api_keys: apiKeys
@@ -20093,6 +21761,25 @@ function createApp({ createStore }) {
           continue;
         }
       }
+      await setSetting(store, k, st[k]);
+      settingsN++;
+    }
+    for (const k of [
+      "hosted_mode",
+      "public_model_aliases",
+      "free_bands",
+      "pro_bands",
+      "free_first",
+      "free_pool_reserve_pct",
+      "paid_daily_usd_cap",
+      "hedge_to_paid",
+      "band_rules",
+      "quality_map",
+      "credit_rates",
+      "pro_included_credits",
+      "free_trial_credits"
+    ]) {
+      if (typeof st[k] !== "string") continue;
       await setSetting(store, k, st[k]);
       settingsN++;
     }
@@ -20158,19 +21845,22 @@ function createApp({ createStore }) {
   app2.get("/panel/api/logs", async (c) => {
     const store = c.get("store");
     const q = c.req.query();
-    return c.json({
-      entries: await searchRequestLog(store, {
+    const [entries, requestedNames2] = await Promise.all([
+      searchRequestLog(store, {
         limit: Number(q.limit) || 100,
         status: q.status === "ok" || q.status === "failed" ? q.status : "",
         format: ["openai", "anthropic", "responses", "embeddings", "gemini"].includes(q.format) ? q.format : "",
         stream: q.stream === "1",
+        requested: (q.requested || "").slice(0, 200),
         q: (q.q || "").slice(0, 64)
-      })
-    });
+      }),
+      requestedNames(store)
+    ]);
+    return c.json({ entries, requested_names: requestedNames2 });
   });
   app2.get("/panel/api/reports", async (c) => {
     const store = c.get("store");
-    const since = new Date(Date.now() - 24 * 36e5).toISOString();
+    const since = new Date(clockNow() - 24 * 36e5).toISOString();
     const [settings, reliability, usage, usagePairs] = await Promise.all([
       getSettings(store),
       reliabilitySince(store, since),
@@ -20188,8 +21878,10 @@ function createApp({ createStore }) {
       ttft_samples: 0,
       prompt_tokens: 0,
       completion_tokens: 0,
+      tokens: 0,
       cost_usd: 0,
-      list_usd: 0
+      list_usd: 0,
+      pairs: []
     };
     return c.json({
       generated_at: (/* @__PURE__ */ new Date()).toISOString(),
@@ -20213,10 +21905,23 @@ function createApp({ createStore }) {
       hide = (await getSettings(c.get("store"))).hide_upstream === "1";
     } catch (_) {
     }
+    let hostedCustomer = false;
+    try {
+      hostedCustomer = c.get("hostedCustomer") === true;
+    } catch (_) {
+    }
     const anthropicSurface = c.req.path.startsWith("/v1/messages");
     const geminiSurface = c.req.path.startsWith("/v1beta/models");
     if (err && err.retryAfter) c.header("retry-after", String(err.retryAfter));
     if (err instanceof UpstreamError) {
+      if (hostedCustomer) {
+        const status2 = err.status;
+        const message2 = "the service could not fulfil this request";
+        if (anthropicSurface) return c.json(anthropicError(status2, ERROR_TYPE2[status2] || "api_error", message2), status2);
+        if (logFormat(c.req.path) === "responses") return c.json(responsesError(status2, message2, "upstream_error"), status2);
+        if (geminiSurface) return c.json(geminiError(status2, message2), status2);
+        return c.json({ error: { message: message2, type: "upstream_error", code: "upstream_error" } }, status2);
+      }
       return new Response(err.body, {
         status: err.status,
         headers: { "content-type": err.contentType }
@@ -20224,7 +21929,16 @@ function createApp({ createStore }) {
     }
     const status = err.status || 500;
     const verdict = err instanceof AllCandidatesFailedError ? failureVerdict(err.attempts) : null;
-    const message = status >= 500 && !(err instanceof AllCandidatesFailedError) ? "internal gateway error" : hide && err instanceof AllCandidatesFailedError ? verdict || "no service could serve this request right now \u2014 try again" : err.message;
+    let message;
+    if (status >= 500 && !(err instanceof AllCandidatesFailedError)) {
+      message = "internal gateway error";
+    } else if ((hostedCustomer || hide) && err instanceof AllCandidatesFailedError) {
+      message = verdict || "no service could serve this request right now \u2014 try again";
+    } else if (hostedCustomer && err instanceof NoRouteError) {
+      message = err.code === "model_not_found" ? "model not found" : "no service could serve this request right now";
+    } else {
+      message = err.message;
+    }
     if (err instanceof AllCandidatesFailedError) {
       console.error("[gateway] all candidates failed:", JSON.stringify(err.attempts));
     } else if (status >= 500) {
@@ -20297,7 +22011,7 @@ __name(unsubscribe, "unsubscribe");
 function bump(what) {
   for (const client of subscribers) {
     try {
-      client.send("changed", { what, at: Date.now() });
+      client.send("changed", { what, at: clockNow() });
     } catch (_) {
       subscribers.delete(client);
     }
@@ -20345,13 +22059,21 @@ async function authOrThrow(c, store, opts = {}) {
   if (!user) throw new HttpError(403, "this key belongs to an account that no longer exists", "account_missing");
   if (user.status !== "active") throw new HttpError(403, "this account is suspended", "account_blocked");
   const access = accessSettings(await getSettings(store));
+  const plan = planOf(user);
+  key.hosted = access.hosted_mode === "1";
+  key.plan = plan;
+  key.allowedBands = allowedBandsFor(plan, access);
+  key.strictBands = key.hosted;
+  c.set("hostedCustomer", key.hosted);
+  c.set("allowedBands", key.allowedBands);
+  c.set("strictBands", key.strictBands);
   if (opts.quota !== false) {
     await enforce(store, user, access, clientIp(c.req.raw));
     defer(c, noteRequestReceived(store, user.id).catch(() => {
     }));
   }
   key.user_id = user.id;
-  key.account = { user, plan: planOf(user), access };
+  key.account = { user, plan, access };
   return key;
 }
 __name(authOrThrow, "authOrThrow");
@@ -20523,10 +22245,10 @@ function mergedAliases(cfg, settings) {
     seen.add(a.alias);
     out.push(a);
     if (a.source !== "local" || !a.ids) continue;
-    for (const id8 of modelIdsIn(a.match)) {
-      if (seen.has(id8)) continue;
-      seen.add(id8);
-      out.push({ alias: id8, match: a.match, strategy: a.strategy, ids: false, order_rank: 0, source: "mapped-id", weights: a.weights, bands: a.bands || [] });
+    for (const id11 of modelIdsIn(a.match)) {
+      if (seen.has(id11)) continue;
+      seen.add(id11);
+      out.push({ alias: id11, match: a.match, strategy: a.strategy, ids: false, order_rank: 0, source: "mapped-id", weights: a.weights, bands: a.bands || [] });
     }
   }
   return out;
@@ -20538,8 +22260,8 @@ function modelIdsIn(match2) {
     const p = part.trim();
     const at = p.indexOf("/");
     if (at === -1) continue;
-    const id8 = p.slice(at + 1).trim();
-    if (id8 && out.indexOf(id8) === -1) out.push(id8);
+    const id11 = p.slice(at + 1).trim();
+    if (id11 && out.indexOf(id11) === -1) out.push(id11);
   }
   return out;
 }
@@ -20686,7 +22408,64 @@ function substituted(via) {
   return via === "auto" || via === "fallback:auto" || via.startsWith("alias") || via.startsWith("fallback:");
 }
 __name(substituted, "substituted");
-function servedHeaders(result, usage, hide = false) {
+function isHostedCustomer(apiKey) {
+  return !!(apiKey && apiKey.hosted && apiKey.user_id);
+}
+__name(isHostedCustomer, "isHostedCustomer");
+var HOSTED_PROFILE_RE = /^prism:[a-z]+$/;
+function hostedModelAllowed(name, access) {
+  const s = String(name || "").trim().toLowerCase();
+  if (s === "prism") return true;
+  if (!access || access.public_model_aliases !== "1") return false;
+  return HOSTED_PROFILE_RE.test(s) && autoProfile(s) !== null;
+}
+__name(hostedModelAllowed, "hostedModelAllowed");
+function assertHostedModel(apiKey, name) {
+  if (!isHostedCustomer(apiKey)) return;
+  if (hostedModelAllowed(name, apiKey.account && apiKey.account.access)) return;
+  throw new HttpError(404, "model not found", "model_not_found");
+}
+__name(assertHostedModel, "assertHostedModel");
+function shownModel(apiKey, requested, hide) {
+  if (isHostedCustomer(apiKey)) return "prism";
+  return hide ? requested : null;
+}
+__name(shownModel, "shownModel");
+var EXEMPT_PAID = { exempt: true, async reserve() {
+  return { ok: true, exempt: true };
+}, async settle() {
+} };
+function planRouteOpts(apiKey, c, opts = {}) {
+  const out = {};
+  const a = apiKey && apiKey.account ? apiKey.account.access : null;
+  if (apiKey && apiKey.strictBands) {
+    out.allowedBands = apiKey.allowedBands;
+    out.strictBands = true;
+  }
+  if (a) {
+    out.freeFirst = a.free_first_set ? a.free_first === "1" : a.hosted_mode === "1";
+    out.hedgeToPaid = a.hedge_to_paid === "1";
+    out.plan = apiKey.account.plan;
+    if (apiKey.account.plan === "free" && a.hosted_mode === "1") out.freeReservePct = a.free_pool_reserve_pct;
+  }
+  const injected = c && typeof c.get === "function" ? c.get("paidAuthorizer") : void 0;
+  if (injected) out.paidAuthorizer = injected;
+  else if (apiKey && apiKey.user_id && a) {
+    out.paidAuthorizer = createWalletAuthorizer({
+      store: c.get("store"),
+      userId: apiKey.user_id,
+      access: a,
+      promptTokens: Math.max(0, Number(opts.promptTokens) || 0),
+      maxOutputTokens: Math.max(0, Number(opts.maxOutput) || a.max_output_tokens || 0),
+      requestId: "req_" + clockNow().toString(36) + "_" + Math.random().toString(36).slice(2, 10)
+    });
+  } else {
+    out.paidAuthorizer = EXEMPT_PAID;
+  }
+  return out;
+}
+__name(planRouteOpts, "planRouteOpts");
+function servedHeaders(result, usage, hide = false, hosted = false) {
   const priced = usage ? priceUsage(usage, result.meta.model) : null;
   const numbers = priced ? {
     "x-tiermux-prompt-tokens": String(priced.prompt_tokens),
@@ -20696,6 +22475,10 @@ function servedHeaders(result, usage, hide = false) {
     // non-zero list figure; the difference is the saving.
     "x-tiermux-cost-usd": String(priced.cost_usd),
     "x-tiermux-list-cost-usd": String(priced.list_usd)
+  } : {};
+  if (hosted) return priced ? {
+    "x-tiermux-prompt-tokens": String(priced.prompt_tokens),
+    "x-tiermux-completion-tokens": String(priced.completion_tokens)
   } : {};
   if (hide) return numbers;
   return {
@@ -20754,6 +22537,13 @@ function accountUsage(c, store, apiKey, usage) {
   defer(c, maybePruneAccountUsage(store));
 }
 __name(accountUsage, "accountUsage");
+function settlePaidStream(result, usage) {
+  const meta = result && result.meta;
+  if (!meta || !meta.paid || !meta.paidAuthorizer) return;
+  void Promise.resolve(meta.paidAuthorizer.settle(meta.paid, usage, false)).catch(() => {
+  });
+}
+__name(settlePaidStream, "settlePaidStream");
 function applyAccountLimits(apiKey, body, surface, promptTokens) {
   if (!apiKey || !apiKey.account) return;
   applyLimits(body, limitsFor(apiKey.account.plan, apiKey.account.access), { surface, promptTokens });
@@ -20763,9 +22553,15 @@ var STATE_FLUSH_MS = 30 * 1e3;
 var lastFlush = 0;
 function flushState(c, store) {
   const switched = drainPendingDisables();
-  if (!switched.length && (!isDirty() || Date.now() - lastFlush < STATE_FLUSH_MS)) return;
-  lastFlush = Date.now();
+  if (!switched.length && (!isDirty() || clockNow() - lastFlush < STATE_FLUSH_MS)) return;
+  lastFlush = clockNow();
   defer(c, persistSwitchedOffKeys(store, switched).then(() => saveRoutingState(store, serialize())));
+  const learned = pendingLearnedQuota();
+  if (learned.length) {
+    clearPendingLearnedQuota();
+    defer(c, upsertQuotaLearned(store, learned).catch(() => {
+    }));
+  }
 }
 __name(flushState, "flushState");
 async function persistSwitchedOffKeys(store, switched) {
@@ -20783,7 +22579,7 @@ async function persistSwitchedOffKeys(store, switched) {
 __name(persistSwitchedOffKeys, "persistSwitchedOffKeys");
 var CATALOG_SYNC_INTERVAL_MS = 5 * 60 * 1e3;
 var CATALOG_AUTO_INTERVALS_H = ["6", "12", "24"];
-function isCatalogSyncDue(settings, nowMs = Date.now()) {
+function isCatalogSyncDue(settings, nowMs = clockNow()) {
   const stored = settings && settings.catalog_auto_sync_hours;
   const raw2 = stored == null ? "6" : String(stored).trim().toLowerCase();
   if (raw2 === "" || raw2 === "off" || raw2 === "0") return false;
@@ -20862,7 +22658,7 @@ async function syncCatalog(store, rawUrl) {
   };
 }
 __name(syncCatalog, "syncCatalog");
-async function runScheduledCatalogSync(store, nowMs = Date.now()) {
+async function runScheduledCatalogSync(store, nowMs = clockNow()) {
   await migrate(store);
   const settings = await getSettings(store);
   if (!isCatalogSyncDue(settings, nowMs)) return { skipped: "not_due" };
@@ -20907,7 +22703,7 @@ async function refreshDueTokens(store) {
       const meta = row.meta[i] || {};
       if (meta.off) continue;
       const expires = meta.expires_at ? Date.parse(meta.expires_at) : 0;
-      if (expires && expires - Date.now() > 10 * 60 * 1e3) continue;
+      if (expires && expires - clockNow() > 10 * 60 * 1e3) continue;
       try {
         await ensureAccountAccess({ providerId: p.provider_id, keyIndex: i, token: row.keys[i], refresh: /* @__PURE__ */ __name((t) => up.refreshAccount(t), "refresh") });
         refreshed++;
@@ -20919,8 +22715,14 @@ async function refreshDueTokens(store) {
 }
 __name(refreshDueTokens, "refreshDueTokens");
 async function flushRoutingState(store) {
-  lastFlush = Date.now();
+  lastFlush = clockNow();
   await persistSwitchedOffKeys(store, drainPendingDisables());
+  const learned = pendingLearnedQuota();
+  if (learned.length) {
+    clearPendingLearnedQuota();
+    await upsertQuotaLearned(store, learned).catch(() => {
+    });
+  }
   await saveRoutingState(store, serialize());
 }
 __name(flushRoutingState, "flushRoutingState");
@@ -20930,6 +22732,7 @@ async function warmState(store) {
   warmed.add(store);
   try {
     hydrate(await loadRoutingState(store));
+    hydrateQuotaLearned(await loadQuotaLearned(store));
   } catch (_) {
   }
 }
@@ -20955,7 +22758,7 @@ function logRequest(c, store, apiKey, requestedModel, meta, extra) {
   let tokPerSec = null;
   if (completion > 0) {
     const startedMs = Date.parse(meta.started_at || "");
-    const elapsed = Number.isFinite(startedMs) ? Math.max(0, Date.now() - startedMs) : 0;
+    const elapsed = Number.isFinite(startedMs) ? Math.max(0, clockNow() - startedMs) : 0;
     const span = extra.stream ? Math.max(0, elapsed - (meta.latency_ms || 0)) : meta.latency_ms || elapsed || 0;
     if (span > 0) {
       genMs = span;
@@ -21017,6 +22820,16 @@ function logFailure(c, store, apiKey, requestedModel, err, extra) {
 }
 __name(logFailure, "logFailure");
 function defer(c, promise) {
+  let injected;
+  try {
+    injected = c && typeof c.get === "function" ? c.get("deferTo") : void 0;
+  } catch (_) {
+  }
+  if (typeof injected === "function") {
+    injected(Promise.resolve(promise).catch(() => {
+    }));
+    return;
+  }
   const ctx = execCtx(c);
   if (ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(Promise.resolve(promise).catch(() => {
@@ -21028,7 +22841,7 @@ function defer(c, promise) {
 }
 __name(defer, "defer");
 function summarize(rows) {
-  const now2 = Date.now();
+  const now2 = clockNow();
   const HOUR = 36e5;
   const buckets2 = new Array(24).fill(0);
   const failures = new Array(24).fill(0);
@@ -21072,7 +22885,7 @@ function keyChips(entry, health) {
   if (!entry) return [];
   const seen = new Map((health && health.keys || []).map((k) => [k.key_index, k]));
   const meta = entry.meta || [];
-  const nowMs = Date.now();
+  const nowMs = clockNow();
   return entry.keys.map((value, i) => {
     const m = meta[i] || {};
     const k = seen.get(i);
@@ -21193,6 +23006,12 @@ function estimateTokens(body) {
   return Math.max(1, Math.ceil(chars / 4));
 }
 __name(estimateTokens, "estimateTokens");
+function safeNext(raw2) {
+  const s = String(raw2 == null ? "" : raw2).trim();
+  if (!s.startsWith("/panel") || s.startsWith("//") || s.includes("://")) return "";
+  return s.slice(0, 500);
+}
+__name(safeNext, "safeNext");
 function requestOrigin(request) {
   let url;
   try {

@@ -550,7 +550,7 @@ export function pricingPage({ site, user, access, paystackOn }) {
 // this gateway actually serves, so it cannot drift from the router. Clicking an
 // id copies it, because the next thing the reader does is paste it into a
 // request.
-export function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly }) {
+export function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly, hosted }) {
   const total = groups.length;
 
   // The models this install sells, as the operator described them. A visitor is
@@ -633,14 +633,14 @@ export function modelsPage({ site, user, selling, aliases, groups, stats, ownOnl
   const body = `
 <div class="wrap">
   <section class="hero" style="padding:52px 0 6px;text-align:left">
-    <div class="eyebrow">${total ? esc(stats.providers) + ' providers · ' + esc(total) + ' models · ' + esc(stats.free) + ' free' : 'the catalogue is empty until the operator adds services'}</div>
+    <div class="eyebrow">${hosted ? 'one model · prism' : total ? esc(stats.providers) + ' providers · ' + esc(total) + ' models · ' + esc(stats.free) + ' free' : 'the catalogue is empty until the operator adds services'}</div>
     <h1 style="font-size:clamp(30px,4.6vw,46px);margin-top:12px">Models</h1>
     <p class="lede" style="margin:14px 0 0;max-width:740px">Every model this gateway serves, one row however many providers carry it.
       Use any id below with your key: if that provider is rate-limited or down, the same request moves to the next one carrying it.</p>
   </section>
 
   ${mineSection}
-  ${!total ? `<section class="block"><div class="note-box">Nothing here yet.
+  ${!hosted && !total ? `<section class="block"><div class="note-box">Nothing here yet.
     This gateway has no services configured, so it is not serving any model — check back, or ask the operator.</div></section>` : ''}
   ${!mineSection && ownOnly && total ? `<section class="block"><div class="note-box">Nothing is on sale yet.
     This gateway has not published a model of its own — check back, or ask the operator for the name to use.</div></section>` : ''}

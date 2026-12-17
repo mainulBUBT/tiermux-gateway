@@ -14,8 +14,20 @@
 // to recite what the provider already says.
 import { normalizeModelKey } from './config.js';
 import { TIERS } from './router.js';
+import { applyBandMapping } from './bands.js';
+import { applyFreeMapping } from './lib/free.js';
 
 export const CUSTOM_ID_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
+// What a model is for. Chat routing must never send a chat turn to an image or
+// embedding model; an endpoint that publishes a type gets it carried.
+export const MODEL_KINDS = ['chat', 'embedding', 'image', 'audio', 'video', 'rerank'];
+export function modelKind(raw) {
+  const s = String(raw == null ? '' : raw).toLowerCase().trim();
+  if (!s) return undefined;
+  if (s.includes('embed')) return 'embedding';
+  for (const k of MODEL_KINDS) if (s.includes(k)) return k;
+  return 'chat';
+}
 export const MAX_CUSTOM_PROVIDERS = 32;
 export const MAX_CUSTOM_MODELS = 200;
 // Ids the endpoint listed but the installer left unticked. Capped because
@@ -77,11 +89,20 @@ export function normalizeCustomProvider(raw, strict = false) {
     const model_id = String(row.model_id || '').trim();
     if (!model_id || model_id.length > 200 || /\s/.test(model_id) || ids.has(model_id)) continue;
     ids.add(model_id);
-    const mt = TIERS.includes(String(row.tier || '').toLowerCase()) ? String(row.tier).toLowerCase() : tier;
+    const explicitTier = TIERS.includes(String(row.tier || '').toLowerCase()) ? String(row.tier).toLowerCase() : '';
+    const mt = explicitTier || tier;
     models.push({
       model_id,
       display_name: String(row.display_name || model_id).slice(0, 120),
       key: normalizeModelKey(model_id),
+      // Where the band came from, recorded at the source: a band typed on this
+      // row is the operator's own judgement, anything else is inherited from
+      // the service. effectiveBand() reads this instead of guessing later.
+      tier_source: explicitTier ? 'manual' : 'service',
+      // Tri-state per-model judgement: true forces free, false forces "not
+      // free" when no price says otherwise, undefined leaves it to the prices.
+      ...(row.free_override === true || row.free_override === false ? { free_override: row.free_override } : {}),
+      ...(modelKind(row.kind || row.type) ? { kind: modelKind(row.kind || row.type) } : {}),
       free: row.free === undefined ? !!raw.free : !!row.free,
       tools: row.tools === undefined ? !!raw.tools : !!row.tools,
       vision: row.vision === undefined ? !!raw.vision : !!row.vision,
@@ -171,6 +192,8 @@ export function normalizeCustomModel(raw, strict = false) {
     model_id,
     display_name: String(raw.display_name || model_id).trim().slice(0, 120) || model_id,
     tier,
+    tier_source: 'manual',
+    ...(modelKind(raw.kind || raw.type) ? { kind: modelKind(raw.kind || raw.type) } : {}),
     free,
     tools: !!raw.tools,
     vision: !!raw.vision,
@@ -208,6 +231,8 @@ export function applyCustomModels(providers, customModels) {
         model_id: m.model_id,
         display_name: m.display_name,
         key: normalizeModelKey(m.model_id),
+        tier_source: 'manual',
+        ...(m.kind ? { kind: m.kind } : {}),
         free: m.free,
         tools: m.tools,
         vision: m.vision,
@@ -247,7 +272,7 @@ export function withCustomProviders(cfg, settings) {
     providers = custom.concat(providers.filter((p) => !ids.has(p.provider_id)));
   }
   providers = applyCustomModels(providers, parseCustomModels(settings));
-  return { ...cfg, providers };
+  return { ...cfg, providers: applyBandMapping(applyFreeMapping(providers), settings) };
 }
 
 // A provider/model pair that a service's own list carries, as a row of its
@@ -279,6 +304,10 @@ export function pickedModelRow(provider, model_id, info) {
     output_price: num(said.output_price),
     rpm: num(said.rpm), rpd: num(said.rpd),
     recommended: false,
+    // The band is the service's: this row was picked from the endpoint's list
+    // without a band of its own.
+    tier_source: 'service',
+    ...(modelKind(said.kind || said.type) ? { kind: modelKind(said.kind || said.type) } : {}),
     tags: [TIERS.includes(provider.tier) ? provider.tier : 'mid'],
     custom: true
   };
@@ -301,16 +330,23 @@ export function listingModelInfo(entry) {
   const model_id = entry.id || entry.name || entry.model;
   if (!model_id || typeof model_id !== 'string') return null;
   const out = { model_id };
+  const kind = modelKind(entry.type || entry.kind);
+  if (kind) out.kind = kind;
   if (typeof entry.name === 'string' && entry.name && entry.name !== model_id) out.display_name = entry.name.slice(0, 120);
 
   const price = entry.pricing && typeof entry.pricing === 'object' ? entry.pricing : null;
+  // OpenCode Zen and friends publish the same two numbers under
+  // cost.text.input.price / cost.text.output.price, still USD per token.
+  const costText = entry.cost && entry.cost.text && typeof entry.cost.text === 'object' ? entry.cost.text : null;
   const usdPerToken = (v) => {
     const n = Number(v);
     return Number.isFinite(n) && n >= 0 ? n : null;
   };
-  if (price) {
-    const input = usdPerToken(price.prompt);
-    const output = usdPerToken(price.completion);
+  const inputRaw = price ? price.prompt : (costText && costText.input ? costText.input.price : undefined);
+  const outputRaw = price ? price.completion : (costText && costText.output ? costText.output.price : undefined);
+  if (inputRaw !== undefined || outputRaw !== undefined) {
+    const input = usdPerToken(inputRaw);
+    const output = usdPerToken(outputRaw);
     // Both or neither: half a price says nothing about what a call costs.
     if (input !== null && output !== null) {
       out.free = input === 0 && output === 0;
@@ -320,23 +356,31 @@ export function listingModelInfo(entry) {
   }
 
   // The same fact under the names different listings use: OpenRouter's
-  // context_length, vLLM's max_model_len, Anthropic's max_input_tokens.
+  // context_length, vLLM's max_model_len, Anthropic's max_input_tokens, Zen's
+  // limit.context (with limit.input as the prompt-side ceiling).
   const context = [entry.context_length, entry.top_provider && entry.top_provider.context_length, entry.context_window,
-    entry.max_model_len, entry.max_input_tokens]
+    entry.max_model_len, entry.max_input_tokens, entry.limit && entry.limit.context, entry.limit && entry.limit.input]
     .map(Number).find((n) => Number.isFinite(n) && n > 0);
   if (context !== undefined) out.context_window = Math.round(context);
 
   const params = Array.isArray(entry.supported_parameters) ? entry.supported_parameters
     : (Array.isArray(entry.supported_features) ? entry.supported_features : null);
-  const modalities = [entry.architecture && entry.architecture.input_modalities, entry.input_modalities, entry.modalities]
+  const modalities = [entry.architecture && entry.architecture.input_modalities, entry.input_modalities,
+    entry.modalities && entry.modalities.input, entry.modalities]
     .find(Array.isArray) || null;
   const caps = entry.capabilities && typeof entry.capabilities === 'object' ? entry.capabilities : null;
+  // A capability may be a plain flag or an object with a `supported` flag (Zen).
+  const capFlag = (v) => (typeof v === 'boolean' ? v
+    : (v && typeof v === 'object' && typeof v.supported === 'boolean' ? v.supported : undefined));
   if (params) out.tools = params.indexOf('tools') !== -1;
-  else if (caps && typeof caps.tools === 'boolean') out.tools = caps.tools;
+  else if (caps) { const t = capFlag(caps.tools); if (t !== undefined) out.tools = t; }
   if (modalities) out.vision = modalities.indexOf('image') !== -1 || modalities.indexOf('vision') !== -1;
-  else if (caps && typeof caps.vision === 'boolean') out.vision = caps.vision;
+  else if (caps) { const v = capFlag(caps.vision); if (v !== undefined) out.vision = v; }
   if (params) out.reasoning = params.indexOf('reasoning') !== -1 || params.indexOf('include_reasoning') !== -1;
-  else if (caps) out.reasoning = !!(caps.reasoning || caps.thinking);
+  else if (caps) {
+    const r = capFlag(caps.reasoning);
+    out.reasoning = r !== undefined ? r : !!capFlag(caps.thinking);
+  }
   return out;
 }
 

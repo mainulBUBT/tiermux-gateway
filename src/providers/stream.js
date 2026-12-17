@@ -8,6 +8,7 @@
 // this gateway does not synthesise pings, a long tool-heavy turn dies mid-answer
 // and looks like a gateway bug -- which it would be.
 
+import { clockNow } from "../lib/clock.js";
 import * as responses from './responses.js';
 
 export const PING_INTERVAL_MS = 15000;
@@ -121,7 +122,7 @@ export function withKeepAlive(source, makePing, intervalMs = PING_INTERVAL_MS) {
 //
 // So: detection only, on a decoded copy -- the original bytes are enqueued
 // untouched -- and whatever the upstream left out is added at the end.
-export function finalizeOpenAIStream(source, { forwardUsage = true, onEnd = null, model = null } = {}) {
+export function finalizeOpenAIStream(source, { forwardUsage = true, onEnd = null, model = null, normalize = null } = {}) {
   return new ReadableStream({
     async start(controller) {
       const reader = source.getReader();
@@ -155,6 +156,8 @@ export function finalizeOpenAIStream(source, { forwardUsage = true, onEnd = null
           sawAnything = true;
           let chunk = null;
           try { chunk = JSON.parse(payload); } catch (_) { /* relayed untouched below */ }
+          let rewritten = false;
+          if (chunk && normalize) { chunk = normalize(chunk); rewritten = true; }
           if (chunk && chunk.usage) usage = chunk.usage;
           const choice = (chunk && chunk.choices && chunk.choices[0]) || {};
           if (choice.finish_reason) sawFinish = true;
@@ -167,6 +170,9 @@ export function finalizeOpenAIStream(source, { forwardUsage = true, onEnd = null
           // still relayed byte for byte.
           if (model && chunk && chunk.model === model.from) {
             chunk.model = model.to;
+            rewritten = true;
+          }
+          if (rewritten) {
             controller.enqueue(encoder.encode('data: ' + JSON.stringify(chunk) + '\n'));
             continue;
           }
@@ -382,11 +388,11 @@ export async function peekMeaningful(body, budgetMs = 30000, opts = {}) {
   const test = opts.test || hasMeaningfulPayload;
   const reader = body.getReader();
   const buffered = [];
-  const deadline = Date.now() + budgetMs;
+  const deadline = clockNow() + budgetMs;
   let tail = '';
   try {
     for (;;) {
-      if (Date.now() > deadline) return { meaningful: false, buffered, reader, error: new Error('no meaningful stream event within budget') };
+      if (clockNow() > deadline) return { meaningful: false, buffered, reader, error: new Error('no meaningful stream event within budget') };
       const { done, value } = await reader.read();
       if (done) return { meaningful: false, buffered, reader, error: null };
       buffered.push(value);

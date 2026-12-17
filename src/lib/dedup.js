@@ -10,6 +10,7 @@
 // rule. Per-isolate on Workers and per-process on Node, which is fine: the
 // window is seconds and the point is catching immediate duplicates, not
 // long-term caching.
+import { clockNow } from "./clock.js";
 const TTL_MS = 8000;
 const MAX_ENTRIES = 200;
 const cache = new Map(); // hash -> { at, body, status }
@@ -20,7 +21,7 @@ export async function dedupKey(apiKeyId, bodyText) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function getCached(key, nowMs = Date.now()) {
+export function getCached(key, nowMs = clockNow()) {
   const hit = cache.get(key);
   if (!hit) return null;
   if (nowMs - hit.at > TTL_MS) {
@@ -30,7 +31,7 @@ export function getCached(key, nowMs = Date.now()) {
   return hit;
 }
 
-export function putCached(key, status, body, nowMs = Date.now()) {
+export function putCached(key, status, body, nowMs = clockNow()) {
   if (cache.size >= MAX_ENTRIES) {
     // Oldest-first eviction; Map preserves insertion order.
     const oldest = cache.keys().next().value;

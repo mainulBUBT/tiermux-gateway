@@ -10,6 +10,7 @@
 // Unofficial API, reverse-engineered from the CLI; every constant below
 // (alphabet, server key, version strings) is protocol, not implementation,
 // and a gateway-side change breaks this adapter, not the caller.
+import { clockNow } from "../lib/clock.js";
 import { createHash, randomBytes, publicEncrypt, createCipheriv, constants } from 'node:crypto';
 import { classify, VERDICT } from './openai.js';
 
@@ -137,7 +138,7 @@ export async function refreshAccount(token) {
   const machine = machineFor(t);
   const jt = await requestJobToken(t, !!(t.refreshToken && t.securityOauthToken), machine);
   const expireRaw = Number(jt.expireTime);
-  const expiresMs = expireRaw > 1e12 ? expireRaw : (expireRaw > 0 ? expireRaw * 1000 : Date.now() + 20 * 3600 * 1000);
+  const expiresMs = expireRaw > 1e12 ? expireRaw : (expireRaw > 0 ? expireRaw * 1000 : clockNow() + 20 * 3600 * 1000);
   const merged = {
     personalToken: t.personalToken,
     refreshToken: jt.refreshToken || t.refreshToken || '',
@@ -365,7 +366,7 @@ export function toRequest(oai, modelId, identity) {
     task_id: 'common',
     model_config: { key, is_vl: hasImages, is_reasoning: true, source: 'system' },
     messages: buildMessages(messages, tools),
-    business: { id: uuids[4], name: prompt.slice(0, 30), begin_at: Date.now() }
+    business: { id: uuids[4], name: prompt.slice(0, 30), begin_at: clockNow() }
   };
   if (tools) body.tools = tools;
   return body;
@@ -373,7 +374,7 @@ export function toRequest(oai, modelId, identity) {
 
 export async function callUpstream({ baseUrl, access, body, signal, token, modelKey }) {
   const sess = newSession(token);
-  const date = String(Math.floor(Date.now() / 1000));
+  const date = String(Math.floor(clockNow() / 1000));
   const encoded = customEncode(Buffer.from(JSON.stringify(body), 'utf8'));
   const url = (baseUrl ? String(baseUrl).replace(/\/+$/, '') : chatBase()) + '/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1';
   // The header names the gateway's internal key, not the display id.
@@ -454,7 +455,7 @@ export function toOpenAIJson(text, modelId) {
   return {
     id: 'chatcmpl-qoder-' + uuid().slice(0, 8),
     object: 'chat.completion',
-    created: Math.floor(Date.now() / 1000),
+    created: Math.floor(clockNow() / 1000),
     model: modelId,
     choices: [{ index: 0, message, finish_reason: reply.toolCalls ? 'tool_calls' : 'stop' }],
     usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
@@ -478,7 +479,7 @@ export function toOpenAIChunkStream(raw, modelId) {
     async start(controller) {
       const reader = raw.getReader();
       const id = 'chatcmpl-qoder-' + uuid().slice(0, 8);
-      const created = Math.floor(Date.now() / 1000);
+      const created = Math.floor(clockNow() / 1000);
       const frame = (delta, finish) => {
         const chunk = { id, object: 'chat.completion.chunk', created, model: modelId, choices: [{ index: 0, delta, finish_reason: finish || null }] };
         controller.enqueue(encoder.encode('data: ' + JSON.stringify(chunk) + '\n\n'));

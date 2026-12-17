@@ -21,6 +21,7 @@
 // against the installer's quota for nothing -- and a provider still inside
 // its cooldown is left alone because the window exists precisely so it is
 // not re-dialled early.
+import { clockNow } from "./lib/clock.js";
 import { loadConfig } from './config.js';
 import { withCustomProviders } from './custom.js';
 import { pickKey, applyKeyPools } from './keypool.js';
@@ -47,7 +48,7 @@ function sendPing(provider, apiKey, modelId, signal) {
 }
 
 // Which providers are due, as decided by the same functions the router uses.
-export function dueProviders(nowMs = Date.now()) {
+export function dueProviders(nowMs = clockNow()) {
   return snapshot()
     .filter((h) => h.circuit === CIRCUIT.OPEN || h.circuit === CIRCUIT.HALF_OPEN)
     .map((h) => h.provider_id)
@@ -87,7 +88,7 @@ export async function probeOpenCircuits(store) {
     if (!claimAttempt(providerId)) { results.push({ provider_id: providerId, skipped: 'probe in flight' }); continue; }
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
-    const started = Date.now();
+    const started = clockNow();
     try {
       const res = await sendPing(provider, picked.value, model.model_id, ac.signal);
       const kind = classify(res.status);
@@ -95,7 +96,7 @@ export async function probeOpenCircuits(store) {
       // body was never consumed.
       try { await res.text(); } catch (_) {}
       if (kind === VERDICT.OK) {
-        recordSuccess(providerId, picked.index, { modelId: model.model_id, latencyMs: Date.now() - started });
+        recordSuccess(providerId, picked.index, { modelId: model.model_id, latencyMs: clockNow() - started });
         results.push({ provider_id: providerId, model_id: model.model_id, ok: true, status: res.status });
       } else {
         recordFailure(providerId, picked.index, kind, 'probe: HTTP ' + res.status, { modelId: model.model_id });
@@ -164,7 +165,7 @@ export const SIDELINED_RECHECKS_PER_RUN = 5;
 // rather than an interval early.
 export const SIDELINED_LOOKAHEAD_MS = 5 * 60 * 1000;
 
-export function dueSidelinedPairs(nowMs = Date.now(), lookaheadMs = SIDELINED_LOOKAHEAD_MS) {
+export function dueSidelinedPairs(nowMs = clockNow(), lookaheadMs = SIDELINED_LOOKAHEAD_MS) {
   const due = [];
   for (const s of snapshot()) {
     // A provider whose circuit is not closed is handled by the circuit probe,
@@ -185,7 +186,7 @@ export function dueSidelinedPairs(nowMs = Date.now(), lookaheadMs = SIDELINED_LO
 
 // Returns what happened per pair; never throws, same contract as the rest
 // of this file.
-export async function recheckSidelinedPairs(store, { nowMs = Date.now() } = {}) {
+export async function recheckSidelinedPairs(store, { nowMs = clockNow() } = {}) {
   const results = [];
   const due = dueSidelinedPairs(nowMs);
   if (!due.length) return results;
@@ -208,7 +209,7 @@ export async function recheckSidelinedPairs(store, { nowMs = Date.now() } = {}) 
 
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
-    const started = Date.now();
+    const started = clockNow();
     let kind = 'transport';
     let status = 0;
     try {
@@ -225,7 +226,7 @@ export async function recheckSidelinedPairs(store, { nowMs = Date.now() } = {}) 
     if (kind === VERDICT.OK) {
       // The pair serves again: recordSuccess clears its bench, and the
       // provider's circuit gets what it has always got from a success.
-      recordSuccess(providerId, picked.index, { modelId: item.model_id, latencyMs: Date.now() - started });
+      recordSuccess(providerId, picked.index, { modelId: item.model_id, latencyMs: clockNow() - started });
       results.push(Object.assign({}, item, { ok: true, status, unbenched: true }));
       continue;
     }
@@ -239,7 +240,7 @@ export async function recheckSidelinedPairs(store, { nowMs = Date.now() } = {}) 
     // would: a refusal re-benches (with the doubling), a 429 parks the key
     // and leaves the bench to its own clock, a dead key is disabled on its
     // own strikes. Nothing here invents a second accounting.
-    recordFailure(providerId, picked.index, kind, 'pair probe: HTTP ' + status, { modelId: item.model_id, status, nowMs: Date.now() });
+    recordFailure(providerId, picked.index, kind, 'pair probe: HTTP ' + status, { modelId: item.model_id, status, nowMs: clockNow() });
     results.push(Object.assign({}, item, { ok: false, kind, status, still_benched: true }));
   }
   return results;
@@ -259,12 +260,12 @@ export const RECHECK_BACKOFF_MS = [1, 2, 4, 8, 16, 24].map((h) => h * 60 * 60 * 
 // Bounded per run so a pool of many dead keys cannot stretch one cron tick.
 export const RECHECKS_PER_RUN = 5;
 
-export function nextRecheckAt(tries, nowMs = Date.now()) {
+export function nextRecheckAt(tries, nowMs = clockNow()) {
   const step = RECHECK_BACKOFF_MS[Math.min(Math.max(tries | 0, 0), RECHECK_BACKOFF_MS.length - 1)];
   return new Date(nowMs + step).toISOString();
 }
 
-export function dueSwitchedOffKeys(keyRows, nowMs = Date.now()) {
+export function dueSwitchedOffKeys(keyRows, nowMs = clockNow()) {
   const due = [];
   for (const row of keyRows || []) {
     (row.meta || []).forEach((m, i) => {
@@ -277,7 +278,7 @@ export function dueSwitchedOffKeys(keyRows, nowMs = Date.now()) {
 }
 
 // Returns what happened per key; never throws.
-export async function recheckSwitchedOffKeys(store, { nowMs = Date.now() } = {}) {
+export async function recheckSwitchedOffKeys(store, { nowMs = clockNow() } = {}) {
   const results = [];
   const keyRows = await repo.listProviderKeys(store).catch(() => []);
   const due = dueSwitchedOffKeys(keyRows, nowMs);
@@ -295,7 +296,7 @@ export async function recheckSwitchedOffKeys(store, { nowMs = Date.now() } = {})
 
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
-    const started = Date.now();
+    const started = clockNow();
     let kind = 'transport';
     let status = 0;
     try {
@@ -332,7 +333,7 @@ export async function recheckSwitchedOffKeys(store, { nowMs = Date.now() } = {})
     // then here so this one does not wait for the next request to notice.
     await repo.setKeyFlags(store, providerId, [{ index, off: false }]).catch(() => {});
     setKeyDisabled(providerId, index, false);
-    if (kind === VERDICT.OK) recordSuccess(providerId, index, { modelId: model.model_id, latencyMs: Date.now() - started });
+    if (kind === VERDICT.OK) recordSuccess(providerId, index, { modelId: model.model_id, latencyMs: clockNow() - started });
     results.push({ provider_id: providerId, key_index: index, ok: true, status, switched_on: true });
   }
   return results;

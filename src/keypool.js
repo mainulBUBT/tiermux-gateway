@@ -19,9 +19,27 @@
 //
 // A keyless provider still yields one slot (index 0) with no credential, so
 // the caller has a single code path for both cases.
-import { providerState, keyState, setKeyDisabled, isKeyDisabled, forgetPositions, keyQuotaSpent, keyReadyAt } from './state.js';
+import { clockNow } from "./lib/clock.js";
+import { providerState, keyState, setKeyDisabled, isKeyDisabled, forgetPositions, keyQuotaSpent, keyReadyAt, keyLearnedSpent, keyLearnedReadyAt, setProviderKeyHashes } from './state.js';
 
 export const KEY_ROTATIONS = ['round_robin', 'least_used'];
+
+// A stable, non-reversible fingerprint of one credential. Learned quota is
+// stored under this, never under the raw key and never under its index: the
+// same key keeps its history when the pool is reordered, and a database backup
+// cannot be turned back into credentials.
+export function keyFingerprint(value) {
+  const s = String(value == null ? '' : value);
+  if (!s) return 'keyless';
+  let a = 0x811c9dc5;
+  let b = (0x9e3779b9 ^ s.length) >>> 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    a = Math.imul(a ^ ch, 16777619) >>> 0;
+    b = Math.imul(b + ch, 2246822519) >>> 0;
+  }
+  return 'k_' + a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+}
 
 // When the catalog states no per-key rpd, "least used" still needs a
 // denominator; this is the same typical-free-tier-day the pair-level
@@ -50,6 +68,8 @@ const UNMETERED_DAILY = 200;
 // dropped and re-learned; storage remains the authority on the switches.
 const poolFingerprint = new Map();
 
+export function resetKeyPoolFingerprints() { poolFingerprint.clear(); }
+
 function fingerprintOf(keys) {
   // A short, non-reversible digest of the key values in order. Only equality
   // matters, and the raw values never leave this map.
@@ -66,6 +86,7 @@ export function applyKeyPools(rows) {
   const providerKeys = new Map();
   for (const row of rows || []) {
     providerKeys.set(row.provider_id, row.keys);
+    setProviderKeyHashes(row.provider_id, (row.keys || []).map(keyFingerprint));
     const fp = fingerprintOf(row.keys || []);
     if (poolFingerprint.get(row.provider_id) !== fp) {
       // The pool changed shape since this isolate last looked at it. Only a
@@ -94,9 +115,10 @@ function keyUsageShare(providerId, index, limits, nowMs) {
   return spent / (rpd || UNMETERED_DAILY);
 }
 
-export function pickKey(providerId, keys, nowMs = Date.now(), strategy = 'round_robin', limits = null) {
+export function pickKey(providerId, keys, nowMs = clockNow(), strategy = 'round_robin', limits = null) {
   const pool = Array.isArray(keys) ? keys : [];
   if (!pool.length) return { index: 0, value: '' };
+  const modelKey = (limits && (limits.key || limits.model_id)) || '*';
 
   const s = providerState(providerId);
   const live = [];
@@ -112,6 +134,9 @@ export function pickKey(providerId, keys, nowMs = Date.now(), strategy = 'round_
     // of this pass: presenting it would buy the request a 429 that the
     // counters already predicted.
     if (keyQuotaSpent(providerId, index, limits, nowMs)) continue;
+    // ...and the same for a limit the upstream itself taught us, until its
+    // own reset time.
+    if (keyLearnedSpent(providerId, keyFingerprint(pool[index]), modelKey, nowMs)) continue;
     live.push(index);
   }
   if (live.length) {
@@ -141,7 +166,10 @@ export function pickKey(providerId, keys, nowMs = Date.now(), strategy = 'round_
   for (let i = 0; i < pool.length; i++) {
     const k = keyState(providerId, i);
     if (k.disabled) continue;
-    const at = keyReadyAt(providerId, i, limits, nowMs) || (k.cooldownUntil || 0);
+    const at = Math.max(
+      keyReadyAt(providerId, i, limits, nowMs) || (k.cooldownUntil || 0),
+      keyLearnedReadyAt(providerId, keyFingerprint(pool[i]), modelKey, nowMs)
+    );
     if (at < bestAt) { bestAt = at; best = i; }
   }
   if (best === -1) return { index: -1, value: '', none: true };

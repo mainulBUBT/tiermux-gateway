@@ -13,9 +13,13 @@
 // strategy step -- which rotates a pointer -- may vary, and it varies
 // predictably.
 import { normalizeModelKey } from './config.js';
+import { clampBand } from './plans.js';
+import { freeClassOf } from './lib/free.js';
+import { clockNow } from './lib/clock.js';
 import {
   circuitAllows, modelAllows, quotaAllows, quotaHeadroom, providerState, toolDemotion,
-  successRate, latencyOf, throughputOf, usableKeyCount, readyKeyCount, usageShare
+  successRate, latencyOf, throughputOf, usableKeyCount, readyKeyCount, usageShare,
+  aggregateLearnedQuota, freeCapacityAllows
 } from './state.js';
 
 export class NoRouteError extends Error {
@@ -63,8 +67,9 @@ export function buildIndex(cfg) {
 export const TIERS = ['frontier', 'strong', 'mid', 'small', 'unknown'];
 
 export function tierOf(model) {
-  const tags = Array.isArray(model && model.tags) ? model.tags : [];
-  for (const t of tags) {
+  // The effective band, when the catalog was assembled with band mapping.
+  if (model && model.band) return model.band;
+  const tags = Array.isArray(model && model.tags) ? model.tags : [];  for (const t of tags) {
     const s = String(t).toLowerCase();
     if (TIERS.indexOf(s) !== -1) return s;
   }
@@ -72,6 +77,19 @@ export function tierOf(model) {
   // identify. Unjudged is not the same as bad, but it cannot be trusted with a
   // lead either, so it scores at the bottom of the ladder.
   return 'unknown';
+}
+
+// Effective free: the stamped verdict when the catalog carried one, otherwise
+// the same precedence computed on the spot (see src/lib/free.js).
+export function isFreeModel(model) {
+  if (!model) return false;
+  if (model.effective_free !== undefined) return !!model.effective_free;
+  return freeClassOf(model).free;
+}
+
+export function freeSourceOf(model) {
+  if (model && model.free_source) return model.free_source;
+  return freeClassOf(model).source;
 }
 
 // 0..1, multiplied by the profile's `tier` weight. Evenly spaced on purpose:
@@ -210,6 +228,25 @@ export function isRetiredDynamicName(name) {
   return RETIRED_RE.test(String(name || '').trim().toLowerCase());
 }
 
+// The bands a strict account may try when the requested one is unavailable:
+// the clamped band first, then only weaker bands that are still allowed. The
+// order is the quality ladder, strongest first.
+export function bandsToTry(band, allowed) {
+  const order = ['frontier', 'strong', 'mid', 'small'];
+  const at = order.indexOf(String(band || ''));
+  if (at === -1) return Array.isArray(allowed) ? allowed.slice() : [];
+  if (!Array.isArray(allowed) || !allowed.length) return [band];
+  return order.slice(at).filter((b) => allowed.indexOf(b) !== -1);
+}
+
+// One model against a plan's allowed bands. `unknown` is unjudged and counts
+// as mid, exactly as it does everywhere else in the router.
+export function bandAllowedModel(model, allowed) {
+  if (!Array.isArray(allowed) || !allowed.length) return true;
+  const t = tierOf(model);
+  return allowed.indexOf(t === 'unknown' ? 'mid' : t) !== -1;
+}
+
 export function isReachable(cand, providerKeys) {
   if (cand.provider.keyless) return true;
   // ready, not merely usable: a pool whose every key is parked (429 back-off,
@@ -271,7 +308,7 @@ export function scoreCandidate(c, opts, w) {
   // auto:fast, where the point is the first token, not the best answer.
   if (w.tier) score += w.tier * (TIER_SCORE[tierOf(m)] || 0);
 
-  if (m.free) score += w.free;
+  if (isFreeModel(m)) score += w.free;
   else if (w.price) score -= Math.min(w.price, Math.log2(1 + (Number(m.input_price) || 0) + (Number(m.output_price) || 0)));
   if (m.tools) score += w.tools;
   if (m.recommended) score += w.recommended;
@@ -334,7 +371,17 @@ export function rankAuto(index, opts = {}, profile = 'balanced', { stable = fals
   // Asking for the reasoning profile IS asking for reasoning, whatever the
   // request body says.
   const o = profile === 'reasoning' ? Object.assign({}, opts, { wantReasoning: true }) : opts;
-  const freePool = w.freeOnly ? index.all.filter((c) => c.model.free) : index.all;
+  const freePool = w.freeOnly ? index.all.filter((c) => isFreeModel(c.model)) : index.all;
+  // A strict account's allowed bands are a hard filter, applied before any
+  // ranking or fallback. `unknown` is unjudged, not strong: it counts as mid,
+  // the band it has always fallen into, so a plan that allows mid still serves
+  // it and one that does not never sees it.
+  const allowed = Array.isArray(o.allowedBands) && o.allowedBands.length ? o.allowedBands : null;
+  const bandAllowed = (c) => {
+    if (!allowed) return true;
+    const t = tierOf(c.model);
+    return allowed.indexOf(t === 'unknown' ? 'mid' : t) !== -1;
+  };
   // A band profile is a hard filter, exactly like auto:free is for price. An
   // explicit `tierOnly` in opts narrows a task profile to one band instead —
   // that is how bare `auto` fuses the two: coding weights inside the band
@@ -347,6 +394,13 @@ export function rankAuto(index, opts = {}, profile = 'balanced', { stable = fals
     return t === tierOnly || (tierOnly === 'mid' && t === 'unknown');
   };
   let pool = tierOnly ? freePool.filter(inBand) : freePool;
+  if (allowed) pool = pool.filter(bandAllowed);
+  // The global free-pool guard: Free-plan traffic sees only the unreserved
+  // share of free capacity. Paid candidates are untouched.
+  if (o.freeReservePct != null) {
+    pool = pool.filter((c) => !isFreeModel(c.model) ||
+      freeCapacityAllows(c.provider.provider_id, c.model.model_id, c.model, keyCount(c, o.providerKeys), o.freeReservePct));
+  }
   // ...and a band that cannot serve keeps nothing. In a normal profile an
   // out-of-quota model stays in the chain as a last resort, because something
   // better is above it; inside a band there IS nothing above it, so the turn
@@ -372,7 +426,15 @@ export function rankAuto(index, opts = {}, profile = 'balanced', { stable = fals
   // broken. They stay in the chain, behind every judged candidate, because a
   // small model that answers still beats a frontier one that is rate-limited.
   // Same rule as the VS Code extension's head gate, on the same tags.
-  const demoted = (c) => (o.needTools && isUtilityTier(tierOf(c.model)) ? 1 : 0);
+  //
+  // A reasoning model is the second such case: when nobody asked it to think,
+  // its hidden reasoning is pure latency -- and on a short budget it can spend
+  // every output token thinking and return no answer at all. For a plain,
+  // short request it goes behind the non-reasoning candidates (still in the
+  // chain, still eligible when nothing else can serve). An explicit effort,
+  // `prism:reasoning`, or a long prompt keeps it at the front.
+  const reasonDemoted = (c) => (o.wantReasoning || o.reasoningEffort || (Number(o.promptTokens) || 0) >= 8000 || !c.model.reasoning) ? 0 : 1;
+  const demoted = (c) => ((o.needTools && isUtilityTier(tierOf(c.model)) ? 1 : 0) || reasonDemoted(c));
   const scored = pool.map((c) => ({ c, score: scoreCandidate(c, o, w), floor: demoted(c) }));
 
   scored.sort((a, b) => {
@@ -383,21 +445,39 @@ export function rankAuto(index, opts = {}, profile = 'balanced', { stable = fals
     return k !== 0 ? k : a.c.model.model_id.localeCompare(b.c.model.model_id);
   });
   if (!scored.length) return [];
+  // Free-first: every effective-free candidate is tried before any paid one.
+  // A stable partition of the ranked list keeps the profile's order inside each
+  // phase, and the paid phase still has its own budget in the executor.
+  const ordered = o.freeFirst
+    ? scored.filter((x) => isFreeModel(x.c.model)).concat(scored.filter((x) => !isFreeModel(x.c.model)))
+    : scored;
 
   // The head is shared by fair use, not won by score. See fairHead.
   // `stable` is for listing: `/v1/models` shows the order without spending
   // a rotation on it, or a model picker refresh would skew real traffic.
-  const head = fairHead(scored, o, stable);
+  const head = fairHead(ordered, o, stable);
   const inHead = new Set(head);
-  const rest = scored.filter((x) => !inHead.has(x.c)).map((x) => x.c);
+  const rest = ordered.filter((x) => !inHead.has(x.c)).map((x) => x.c);
   return head.concat(rest);
 }
 
 function meetsHardNeeds(c, opts) {
+  if (!kindAllows(c, opts)) return false;
   if (opts.needTools && !c.model.tools) return false;
   if (opts.needVision && !c.model.vision) return false;
-  if (opts.freeOnly && !c.model.free) return false;
+  if (opts.freeOnly && !isFreeModel(c.model)) return false;
   return true;
+}
+
+// A model's kind, when its endpoint published one. Unknown means chat (the
+// historical assumption); an image or embedding model never takes a chat turn,
+// and an embedding request only takes an embedding model.
+function kindAllows(c, opts) {
+  const kind = String((c.model && c.model.kind) || '').toLowerCase();
+  if (!kind) return true;
+  const want = String(opts.kind || 'chat');
+  if (want === 'embedding') return kind === 'embedding';
+  return kind === 'chat' || kind === 'text';
 }
 
 // Below this many members the head also admits the next tier down, so a
@@ -438,7 +518,7 @@ function fairHead(scored, o, stable) {
   const pid = (c) => c.provider.provider_id;
   const eligible = scored.filter((x) => {
     if (x.floor !== lead.floor) return false;
-    if (lead.c.model.free && !x.c.model.free) return false;
+    if (isFreeModel(lead.c.model) && !isFreeModel(x.c.model)) return false;
     if (!canServeNow(x.c, o)) return false;
     const rate = successRate(pid(x.c), x.c.model.model_id);
     if (rate !== null && rate < HEAD_MIN_SUCCESS) return false;
@@ -456,10 +536,40 @@ function fairHead(scored, o, stable) {
   // Score order first, so the pointer and the tiebreak are reproducible.
   let list = members.map((x) => x.c);
   if (!stable) list = rotate(list);
-  return list
-    .map((c, i) => ({ c, i, u: usageShare(pid(c), c.model.model_id, c.model, keyCount(c, o.providerKeys)) }))
-    .sort((a, b) => (a.u - b.u) || (a.i - b.i))
+  const sorted = list
+    .map((c, i) => {
+      const agg = aggregateLearnedQuota(pid(c), c.model.key || c.model.model_id);
+      return {
+        c, i,
+        u: usageShare(pid(c), c.model.model_id, c.model, keyCount(c, o.providerKeys)),
+        // Use-it-or-lose-it: among equally used candidates, the one whose
+        // quota resets soonest goes first. Unknown reset sorts last.
+        reset: agg && agg.nextReset ? agg.nextReset : Infinity
+      };
+    })
+    .sort((a, b) => (a.u - b.u) || (a.reset - b.reset) || (a.i - b.i))
     .map((x) => x.c);
+  // One model key at a time: a second provider serving the SAME model is a
+  // failover copy, not a second choice. Before the head takes a copy it takes
+  // every distinct model it can, so ten keys of one model cannot crowd out the
+  // four other models in the same band. The copies keep their fair order
+  // among themselves behind the first of their key.
+  return distinctKeysFirst(sorted);
+}
+
+// Reorders so the first occurrence of each model key comes before any repeat
+// of an earlier one, preserving the order within both groups. Deterministic:
+// same input, same output.
+export function distinctKeysFirst(list) {
+  const seen = new Set();
+  const firsts = [];
+  const repeats = [];
+  for (const c of list) {
+    const k = (c.model && (c.model.key || c.model.model_id)) || '';
+    if (seen.has(k)) repeats.push(c);
+    else { seen.add(k); firsts.push(c); }
+  }
+  return firsts.concat(repeats);
 }
 
 // Round-robin the candidate list across services: round 0 is each service's
@@ -526,17 +636,25 @@ export function resolve(index, requested, opts = {}) {
     // same way.
     const bare = named === 'balanced' && !/:/.test(name);
     profile = bare ? inferProfile(opts) : named;
+    // A strict account (a hosted customer) is gated by its plan's bands. The
+    // requested band is clamped DOWN to the strongest band it may use, and no
+    // later fallback may widen that.
+    const strict = !!opts.strictBands && Array.isArray(opts.allowedBands) && opts.allowedBands.length > 0;
+    const range = strict ? opts.allowedBands : null;
     // An own-only install resolves every prism spelling through the tags, so
     // an explicit profile spelling (`prism:coding`) earns a band from the
-    // same effort/size inference a bare prism would use.
-    const band = (PROFILES[profile] && PROFILES[profile].tierOnly) ||
-      (bare || opts.ownOnly ? inferBand(opts) : null);
+    // same effort/size inference a bare prism would use. A strict account is
+    // always banded: a profile request must never come out unbanded and slip
+    // past the gate.
+    let band = (PROFILES[profile] && PROFILES[profile].tierOnly) ||
+      (bare || opts.ownOnly || strict ? inferBand(opts) : null);
+    if (band && strict) band = clampBand(band, range);
     // The operator's own models, tagged for this band, lead the pool: prism
     // connects tag-wise to My models, and only through them to providers.
     // Their chains keep their written order and fail over inside themselves;
     // the catalog's band ranking follows behind as the safety net, so a band
     // whose tagged models cannot answer right now still answers.
-    const tagged = band ? taggedBandCandidates(index, band, opts) : [];
+    const tagged = band ? taggedBandCandidates(index, band, Object.assign({}, opts, { allowedBands: range })) : [];
     let ranked;
     if (opts.ownOnly) {
       // prism_own_only: the tags are the whole pool. The catalog's safety net
@@ -547,13 +665,19 @@ export function resolve(index, requested, opts = {}) {
         throw new NoRouteError(requested,
           'no model tagged for the "' + band + '" band can answer right now — prism serves your own models only');
       }
-    } else if (bare) {
-      const banded = Object.assign({}, opts, { tierOnly: band });
-      ranked = rankAuto(index, banded, profile);
+    } else if (band) {
+      // Try the requested (or clamped) band, then only WEAKER ALLOWED bands.
+      // A strict account never falls back to the whole catalog: that fallback
+      // is exactly how a plan gate leaks.
+      ranked = [];
+      for (const b of bandsToTry(band, range)) {
+        ranked = rankAuto(index, Object.assign({}, opts, { tierOnly: b, allowedBands: range }), profile);
+        if (ranked.length) break;
+      }
       // A band with nothing servable in it must not 404 a request bare auto
-      // could answer from the whole pool — the band is a preference about
-      // spending, not a promise about identity like an alias chain is.
-      if (!ranked.length) ranked = rankAuto(index, opts, profile);
+      // could answer from the whole pool -- but only when the caller is not
+      // plan-gated. For a strict account, an empty allowed range is the answer.
+      if (!ranked.length && !strict) ranked = rankAuto(index, opts, profile);
     } else {
       ranked = rankAuto(index, opts, profile);
     }
@@ -561,11 +685,31 @@ export function resolve(index, requested, opts = {}) {
     candidates = [];
     for (const c of tagged.concat(ranked)) {
       if (seenCand.has(c)) continue;
+      // The tagged layer is a routing preference, not an access grant: a chain
+      // can point at any model, so the plan filter is re-applied to everything
+      // that came out of it.
+      if (strict && !bandAllowedModel(c.model, range)) continue;
       seenCand.add(c);
       candidates.push(c);
     }
     taggedSet = new Set(tagged);
     via = 'auto';
+    // A strict account with nothing left in its allowed range: if the free
+    // pool reserve is what emptied it, say 429 rather than a bare 404.
+    if (strict && !candidates.length && opts.freeReservePct != null) {
+      // Only if the reserve is what emptied the range: without it there would
+      // have been a free candidate. Otherwise this is an ordinary no-route.
+      const unreserved = rankAuto(index, Object.assign({}, opts, { tierOnly: band, freeReservePct: undefined }), profile);
+      if (unreserved.length) {
+        const e = new NoRouteError(requested, 'free capacity is fully reserved right now');
+        e.status = 429;
+        e.code = 'free_capacity_exhausted';
+        const next = new Date(clockNow());
+        next.setUTCHours(24, 0, 0, 0);
+        e.retryAfter = Math.max(1, Math.ceil((next.getTime() - clockNow()) / 1000));
+        throw e;
+      }
+    }
   }
 
   const alias = !candidates && index.aliases.get(name);
@@ -729,6 +873,9 @@ export function resolve(index, requested, opts = {}) {
 function keepsSession(c, opts) {
   const pid = c.provider.provider_id;
   if (opts.providerKeys && !isReachable(c, opts.providerKeys)) return false;
+  // A pinned session never outranks a plan gate: a band the account may not
+  // use today (an upgrade that lapsed) is not restored by stickiness.
+  if (opts.strictBands && !bandAllowedModel(c.model, opts.allowedBands)) return false;
   const rate = successRate(pid, c.model.model_id);
   if (rate !== null && rate < HEAD_MIN_SUCCESS) return false;
   // An empty answer on a tool round-trip is exactly how a model stalls an
@@ -760,7 +907,11 @@ function taggedBandCandidates(index, band, opts) {
   for (const alias of index.aliases.values()) {
     if (!alias || alias.source !== 'local') continue;
     if (!Array.isArray(alias.bands) || !alias.bands.includes(band)) continue;
-    for (const c of capableFirst(matchPatterns(index, alias.match), opts)) {
+    // The alias's own strategy applies here too: a My model written with
+    // weights or a rotation gets the same turn-sharing on the tagged path it
+    // would get as a direct alias, instead of a fixed written order.
+    const chain = applyStrategy(capableFirst(matchPatterns(index, alias.match), opts), alias.strategy, opts, alias.weights);
+    for (const c of chain) {
       if (seen.has(c)) continue;
       seen.add(c);
       out.push(c);
@@ -769,6 +920,10 @@ function taggedBandCandidates(index, band, opts) {
   if (out.length && opts && opts.providerKeys) {
     const reachable = out.filter((c) => isReachable(c, opts.providerKeys));
     if (reachable.length) return reachable;
+  }
+  // The tagged layer is a preference, never an access grant.
+  if (opts && Array.isArray(opts.allowedBands) && opts.allowedBands.length) {
+    return out.filter((c) => bandAllowedModel(c.model, opts.allowedBands));
   }
   return out;
 }
@@ -787,9 +942,10 @@ export const CONTEXT_FIT = 0.9;
 
 function applyCapabilityFilter(candidates, opts) {
   const base = candidates.filter((c) => {
+    if (!kindAllows(c, opts)) return false;
     if (opts.needTools && !c.model.tools) return false;
     if (opts.needVision && !c.model.vision) return false;
-    if (opts.freeOnly && !c.model.free) return false;
+    if (opts.freeOnly && !isFreeModel(c.model)) return false;
     return true;
   });
   const need = Number(opts.promptTokens) || 0;
@@ -916,6 +1072,9 @@ function dedupe(list) {
 // one alias, which is the price of not growing without limit.
 const POINTER_CAP = 512;
 const pointers = new Map();
+// Test seam: the rotation pointers are process state like every cache here,
+// and a test that seeds an exact order must start from an empty map.
+export function resetPointers() { pointers.clear(); }
 function rotate(list) {
   if (list.length < 2) return list;
   const sig = list.map((c) => c.provider.provider_id + '/' + c.model.model_id).join(',');
@@ -995,6 +1154,23 @@ export function matchPatterns(index, match) {
 // `match` supports `*` (any run of characters) and a bare `provider/*` form.
 export function matchWildcard(index, pattern) {
   if (!pattern) return [];
+  // Fast path for the common exact spelling: a band or chain lists hundreds of
+  // provider/model pairs, and scanning the whole catalog for each one turns
+  // resolution into the hot spot. An exact id is a map lookup.
+  if (String(pattern).indexOf('*') === -1) {
+    const slash = String(pattern).indexOf('/');
+    if (slash > 0) {
+      const providerId = pattern.slice(0, slash);
+      const modelId = pattern.slice(slash + 1);
+      const hit = (index.byModelId.get(modelId) || []).filter((c) => c.provider.provider_id === providerId);
+      if (hit.length) return hit;
+    } else {
+      const exact = index.byModelId.get(pattern);
+      if (exact && exact.length) return exact;
+    }
+    // A miss falls through to the tolerant scan below: the id may be spelled
+    // differently here than in the pattern.
+  }
   const re = wildcardToRegExp(pattern);
   const out = [];
   for (const c of index.all) {

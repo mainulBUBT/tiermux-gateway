@@ -7,6 +7,7 @@
 // token to a persister so the pool row stays valid across restarts -- these
 // providers invalidate the old refresh token on rotation, so a gateway that
 // kept the stale copy would lock the account out after the first hour.
+import { clockNow } from "./lib/clock.js";
 import { createHash } from 'node:crypto';
 
 const cache = new Map(); // providerId \0 keyIndex -> entry
@@ -52,7 +53,7 @@ export async function ensureAccountAccess({ providerId, keyIndex, token, refresh
   // Qoder's session has no separate bearer -- the renewed token set itself is
   // the credential -- so a null access means "judge validity by expiry alone".
   const hasBearer = entry.access !== null && entry.access !== '';
-  if ((hasBearer || entry.accessless) && entry.expiresMs > Date.now() + 60 * 1000) {
+  if ((hasBearer || entry.accessless) && entry.expiresMs > clockNow() + 60 * 1000) {
     return { access: entry.access, token: current };
   }
   if (!entry.inflight) {
@@ -61,7 +62,7 @@ export async function ensureAccountAccess({ providerId, keyIndex, token, refresh
       entry.token = res.token;
       entry.access = res.access;
       entry.accessless = res.access === null;
-      entry.expiresMs = res.expiresMs || Date.now() + 55 * 60 * 1000;
+      entry.expiresMs = res.expiresMs || clockNow() + 55 * 60 * 1000;
       // The persister stores JSON.stringify(token), and the next call hands
       // that stored string back in: line the fingerprint up with it, or the
       // mismatch would force a pointless second mint on every request.

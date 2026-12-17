@@ -22,6 +22,7 @@
 // In memory only, like the hedge budget: on a restart a session simply picks
 // again. Deterministic (hard invariant 14): the same session, the same pick.
 
+import { clockNow } from "./clock.js";
 export const AFFINITY_TTL_MS = 2 * 60 * 60 * 1000;
 export const AFFINITY_MAX = 5000;
 
@@ -29,7 +30,7 @@ const sessions = new Map(); // key -> { provider_id, model_id, at }
 
 export function resetAffinity() { sessions.clear(); }
 
-export function affinityFor(key, nowMs = Date.now()) {
+export function affinityFor(key, nowMs = clockNow()) {
   if (!key) return null;
   const s = sessions.get(key);
   if (!s) return null;
@@ -37,7 +38,7 @@ export function affinityFor(key, nowMs = Date.now()) {
   return s;
 }
 
-export function rememberAffinity(key, providerId, modelId, nowMs = Date.now()) {
+export function rememberAffinity(key, providerId, modelId, nowMs = clockNow()) {
   if (!key || !providerId || !modelId) return;
   // Re-inserted so Map order stays least-recently-used first.
   sessions.delete(key);

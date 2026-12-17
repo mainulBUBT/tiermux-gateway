@@ -13,6 +13,7 @@
 //   none stored yet -> seed an empty one and store it
 //
 // Nothing on the request path reaches the network for the catalog.
+import { clockNow } from "./lib/clock.js";
 import { getConfig, putConfig } from './store/repo.js';
 
 // Per-isolate/process cache so a request path never touches storage just to
@@ -42,7 +43,7 @@ export async function loadConfig(store, { force = false } = {}) {
   if (memo.cfg && !force) return memo.cfg;
   const stored = await getConfig(store);
   if (stored) {
-    memo = { cfg: stored, at: Date.now() };
+    memo = { cfg: stored, at: clockNow() };
     return stored;
   }
 
@@ -52,7 +53,7 @@ export async function loadConfig(store, { force = false } = {}) {
   try {
     const seeded = seedConfig();
     await putConfig(store, seeded);
-    memo = { cfg: { ...seeded, fetched_at: new Date().toISOString() }, at: Date.now() };
+    memo = { cfg: { ...seeded, fetched_at: new Date().toISOString() }, at: clockNow() };
     return memo.cfg;
   } catch (err) {
     console.error('catalog could not be stored:', err && err.message ? err.message : String(err));
@@ -76,7 +77,13 @@ export function validateConfig(body) {
     const models = [];
     for (const m of p.models) {
       if (!m || !m.model_id) throw new Error('provider ' + p.provider_id + ' has a model with no model_id');
-      models.push({ ...m, key: m.key || normalizeModelKey(m.model_id) });
+      models.push({
+        ...m,
+        key: m.key || normalizeModelKey(m.model_id),
+        // Recorded at the source so the band precedence never has to infer it
+        // from a tag string later. Catalog rows carry no service tier.
+        tier_source: m.tier_source || (Array.isArray(m.tags) && m.tags.length ? 'catalog' : 'unknown')
+      });
     }
   // A provider with zero usable models is dropped rather than rejected: the
   // rest of the catalog is still perfectly serviceable. `api` is the wire

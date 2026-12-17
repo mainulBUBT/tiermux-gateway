@@ -1640,7 +1640,78 @@ test('the request log is trimmed rather than growing without bound', async () =>
   assert.ok(rows.length > 0);
 });
 
+test('activity filters by requested name on the server, not on the page of rows', async () => {
+  const repo = await import('../src/store/repo.js');
+  const marker = 'requested-filter-fixture';
+  const insert = (requested_model) => repo.insertRequestLog(store, {
+    requested_model, provider_id: 'primary', model_id: 'mock-1',
+    status: 200, latency_ms: 10, stream: false, format: 'openai'
+  });
+  // Older than the filter's page, in both directions, so a browser-side filter
+  // over the newest 100 rows cannot find it.
+  for (let i = 0; i < 120; i++) await insert('mock-1');
+  await insert(marker);
+  for (let i = 0; i < 120; i++) await insert('mock-1');
+
+  const form = new URLSearchParams({ username: 'admin', password: 'password1234' });
+  const login = await app.request('http://t/panel/login', {
+    method: 'POST', body: form, headers: { 'content-type': 'application/x-www-form-urlencoded' }
+  });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+
+  const byName = await app.request('http://t/panel/api/logs?requested=' + encodeURIComponent(marker), { headers: { cookie } });
+  assert.equal(byName.status, 200);
+  const filtered = await byName.json();
+  assert.equal(filtered.entries.length, 1, 'the exact requested name is matched');
+  assert.equal(filtered.entries[0].requested_model, marker);
+  assert.ok(filtered.requested_names.includes(marker), 'the filter offers names the log actually holds');
+  assert.ok(filtered.requested_names.includes('mock-1'));
+
+  // A search term is not the filter: the two boxes answer different questions
+  // and must not be conflated server-side.
+  const searched = await app.request('http://t/panel/api/logs?q=' + encodeURIComponent(marker), { headers: { cookie } });
+  assert.equal((await searched.json()).entries.length, 1);
+});
+
+test('a metered service reports its declared quota spend without inventing a denominator', async () => {
+  reset('ok');
+  const base = `http://127.0.0.1:${upstreamPort}/v1`;
+  await seedCatalog([
+    { provider_id: 'metered', base_url: base, keyless: true, rpm: 10, rpd: 100,
+      models: [{ model_id: 'metered-1', key: 'metered-1' }] },
+    { provider_id: 'unmetered', base_url: base, keyless: true,
+      models: [{ model_id: 'mock-1', key: 'mock-1' }] }
+  ], []);
+
+  try {
+    // Two attempts on the pair, each against the keyless pool's one slot --
+    // the same counters the request path and the pool's quota skip read.
+    noteRequest('metered', 'metered-1', 0);
+    noteRequest('metered', 'metered-1', 0);
+
+    const form = new URLSearchParams({ username: 'admin', password: 'password1234' });
+    const login = await app.request('http://t/panel/login', {
+      method: 'POST', body: form, headers: { 'content-type': 'application/x-www-form-urlencoded' }
+    });
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    const state = await (await app.request('http://t/panel/api/state', { headers: { cookie } })).json();
+
+    const metered = state.providers.find((p) => p.provider_id === 'metered');
+    assert.ok(metered.quota, 'a service that declares a ceiling carries a quota object');
+    assert.deepEqual(metered.quota, {
+      rpm: 10, rpd: 100, shares: 1,
+      minute_used: 2, day_used: 2, minute_limit: 10, day_limit: 100
+    });
+    assert.equal(state.providers.find((p) => p.provider_id === 'unmetered').quota, null,
+      'a service with no declared ceiling says nothing rather than showing 0/0');
+  } finally {
+    await seedCatalog();
+    resetState();
+  }
+});
+
 /* ---------------- tool-loop health (agent round-trips) ---------------- */
+
 
 // The exact shape ZCode / Claude Code sends on the turn after a tool call ran:
 // the assistant's tool_use echoed back, the result attached, history continued.

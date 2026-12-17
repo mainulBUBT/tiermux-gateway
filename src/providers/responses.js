@@ -34,6 +34,7 @@
 // callers use them for provider extensions; here the caller is an agent whose
 // extras are all Responses-protocol bookkeeping.
 
+import { clockNow } from "../lib/clock.js";
 /* ---------- request: Responses -> OpenAI ---------- */
 
 export function toOpenAIRequest(req, modelId) {
@@ -293,7 +294,7 @@ export function envelope(req, model, id) {
   return {
     id,
     object: 'response',
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: Math.floor(clockNow() / 1000),
     status: 'in_progress',
     background: false,
     error: null,

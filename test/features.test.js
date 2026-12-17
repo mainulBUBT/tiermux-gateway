@@ -67,7 +67,7 @@ async function seedCatalog() {
     version: 1, generated_at: '2026-01-01T00:00:00Z',
     providers: [
       { provider_id: 'paid', base_url: base, keyless: true, models: [{ model_id: 'paid-1', key: 'paid-1', free: false, tools: true, input_price: 2, output_price: 10, tags: ['strong'] }] },
-      { provider_id: 'free', base_url: base, keyless: true, models: [{ model_id: 'free-1', key: 'free-1', free: true, tools: true, input_price: 1, output_price: 4, tags: ['mid'] }] },
+      { provider_id: 'free', base_url: base, keyless: true, models: [{ model_id: 'free-1', key: 'free-1', free: true, free_override: true, tools: true, input_price: 1, output_price: 4, tags: ['mid'] }] },
       { provider_id: 'other', base_url: base, keyless: true, models: [{ model_id: 'free-1', key: 'free-1', free: true, tools: true, tags: ['mid'] }] }
     ],
     aliases: []
@@ -117,12 +117,21 @@ async function panel(path, opts = {}) {
 
 /* ---------------- cost helper ---------------- */
 
-test('usage is priced at the catalog rate, and a free pair costs nothing but still has a list price', () => {
+test('usage is priced at the catalog rate, and only an effectively-free pair costs nothing', () => {
   const paid = priceUsage({ prompt_tokens: 1000, completion_tokens: 500 }, { input_price: 2, output_price: 10, free: false });
   assert.deepEqual(paid, { prompt_tokens: 1000, completion_tokens: 500, list_usd: 0.007, cost_usd: 0.007 });
-  const free = priceUsage({ input_tokens: 1000, output_tokens: 500 }, { input_price: 2, output_price: 10, free: true });
-  assert.equal(free.cost_usd, 0);
-  assert.equal(free.list_usd, 0.007);
+  // A positive price is paid even when the service preset says free: that
+  // preset is provider-wide, and trusting it is how paid quota looked free.
+  const flaggedFree = priceUsage({ input_tokens: 1000, output_tokens: 500 }, { input_price: 2, output_price: 10, free: true });
+  assert.equal(flaggedFree.cost_usd, 0.007);
+  assert.equal(flaggedFree.list_usd, 0.007);
+  // A raw :free variant is free, and keeps its list price.
+  const variant = priceUsage({ input_tokens: 1000, output_tokens: 500 }, { model_id: 'some-model:free', input_price: 2, output_price: 10, free: true });
+  assert.equal(variant.cost_usd, 0);
+  assert.equal(variant.list_usd, 0.007);
+  // Zero prices are free; no prices on a paid model is unknown, not zero.
+  assert.equal(priceUsage({ prompt_tokens: 10 }, { input_price: 0, output_price: 0, free: false }).cost_usd, 0);
+  assert.equal(priceUsage({ prompt_tokens: 10 }, { free: false }).cost_usd, null);
   assert.equal(priceUsage(null, {}), null);
   assert.equal(priceUsage({ prompt_tokens: 0, completion_tokens: 0 }, {}), null);
   assert.deepEqual(usageOf({ input_tokens: 3, output_tokens: 0 }), { prompt_tokens: 3, completion_tokens: 0 });
@@ -179,7 +188,11 @@ test('a client that asks for stream usage gets the usage chunk through', async (
     body: JSON.stringify({ model: 'free-1', stream: true, stream_options: { include_usage: true }, messages: [{ role: 'user', content: 'hi' }] })
   });
   const text = await res.text();
-  assert.ok(text.includes('"usage":{"prompt_tokens":40,"completion_tokens":2}'));
+  const usageLine = text.split('\n').find((l) => l.startsWith('data: ') && l.includes('"usage"'));
+  assert.ok(usageLine, 'the usage chunk reaches a client that asked for it');
+  const usage = JSON.parse(usageLine.slice(6)).usage;
+  assert.equal(usage.prompt_tokens, 40);
+  assert.equal(usage.completion_tokens, 2);
 });
 
 test('an Anthropic stream logs its usage too', async () => {
@@ -540,10 +553,14 @@ test('fetch-model lists every catalog pair carrying the same model, however spel
   // The tab survives a reload: the tab is written to the URL and read back at
   // boot, so the panel does not dump the operator on the Overview.
   assert.ok(pageText.includes('tabFromUrl') && pageText.includes('rememberTab'), 'the open tab survives a reload via the URL');
-  // My models is a page of its own (it was a block on Models and a sub-tab of
-  // Settings), and everything that names a model lives on it.
-  assert.ok(pageText.includes('data-tab="mapping"'), 'the panel ships the My models tab');
+  // My models is no longer a primary tab: prism reads each model's own band
+  // tag, so the mapping editor is reached from the context that needs it
+  // (Overview's "Map a model", Activity's empty state), not the sidebar.
+  assert.ok(!pageText.includes('data-tab="mapping"'), 'the sidebar no longer offers My models');
   const client = (await import('node:fs')).readFileSync(new URL('../src/panel/client.js', import.meta.url), 'utf8');
+  // The panel ships as a string the BROWSER runs: a server-only import name
+  // must never leak into it (clockNow broke every page once).
+  assert.ok(!client.includes('clockNow'), 'the browser client uses no server-only identifiers');
   assert.ok(client.includes('function viewMyModels'), 'My models has its own view');
   assert.ok(!client.includes('function viewMapping'), 'and the old tab name is gone');
   assert.ok(client.includes("var fn = { overview: viewOverview, services: viewServices, models: viewModels, mapping: viewMyModels"),
@@ -638,10 +655,43 @@ test('a listing entry that carries prices and capabilities is read, per OpenRout
   assert.equal(anth.tools, true);
   assert.equal(anth.reasoning, true);
 
+  // OpenCode Zen's shape: limit.context, modalities.input, capability objects
+  // with a `supported` flag, and prices under cost.text.
+  const zen = listingModelInfo({
+    id: 'big-pickle', name: 'Big Pickle',
+    limit: { context: 200000, input: 160000, output: 32000 },
+    modalities: { input: ['text'], output: ['text'] },
+    capabilities: { tools: { supported: true }, reasoning: { supported: true } },
+    cost: { text: { input: { price: 0 }, output: { price: 0 } } }
+  });
+  assert.equal(zen.context_window, 200000);
+  assert.equal(zen.tools, true);
+  assert.equal(zen.reasoning, true);
+  assert.equal(zen.free, true);
+  assert.equal(zen.input_price, 0);
+  assert.equal(zen.vision, false);
+
   // A bare id stays a bare row, and garbage yields nothing at all.
   assert.deepEqual(listingModelInfo('just-an-id'), { model_id: 'just-an-id' });
   assert.equal(listingModelInfo({ nope: 1 }), null);
   assert.equal(listingModelInfo(null), null);
+});
+
+test('a published model type keeps chat and embedding traffic apart', () => {
+  assert.equal(listingModelInfo({ id: 'e', type: 'embedding' }).kind, 'embedding');
+  assert.equal(listingModelInfo({ id: 'c', type: 'chat' }).kind, 'chat');
+  const index = buildIndex({
+    providers: [{
+      provider_id: 'p', base_url: 'http://x', keyless: true, models: [
+        { model_id: 'chat-1', key: 'chat1', kind: 'chat' },
+        { model_id: 'embed-1', key: 'embed1', kind: 'embedding' }
+      ]
+    }], aliases: []
+  });
+  assert.deepEqual(resolve(index, 'chat-1', { providerKeys: new Map() }).candidates.map((c) => c.model.model_id), ['chat-1']);
+  assert.throws(() => resolve(index, 'chat-1', { providerKeys: new Map(), kind: 'embedding' }), /capabilities/);
+  assert.deepEqual(resolve(index, 'embed-1', { providerKeys: new Map(), kind: 'embedding' }).candidates.map((c) => c.model.model_id), ['embed-1']);
+  assert.throws(() => resolve(index, 'embed-1', { providerKeys: new Map() }), /capabilities/);
 });
 
 test('a listing that carries prices and capabilities feeds the service rows, and they survive a save', async () => {
@@ -830,28 +880,40 @@ test('reports separate direct model traffic and mapped aliases over the last 24 
   const alias = 'report-alias-fixture';
   const route = await panel('/panel/api/routes', {
     method: 'POST',
-    body: { alias, match: 'paid/paid-1', strategy: 'ordered' }
+    body: { alias, match: 'paid/paid-1, other/free-1', strategy: 'ordered' }
   });
   assert.equal(route.status, 200, JSON.stringify(route.json));
   const now = Date.now();
-  const insert = (requested_model, status, latency_ms, ts = new Date(now).toISOString()) =>
+  const insert = (requested_model, status, latency_ms, ts = new Date(now).toISOString(), tokens = [0, 0], pair = ['paid', 'paid-1']) =>
     repo.insertRequestLog(store, {
-      requested_model, provider_id: 'paid', model_id: 'paid-1', status,
-      latency_ms, stream: true, ts
+      requested_model, provider_id: pair[0], model_id: pair[1], status,
+      latency_ms, stream: true, ts,
+      prompt_tokens: tokens[0], completion_tokens: tokens[1]
     });
 
   try {
-    await insert(alias, 200, 100);
-    await insert(alias, 503, 300);
-    await insert('report-direct-fixture', 200, 200);
+    await insert(alias, 200, 100, undefined, [1000, 500]);
+    await insert(alias, 503, 300, undefined, [20, 0]);
+    await insert('report-direct-fixture', 200, 200, undefined, [10, 5]);
+    // A chain may hold several pairs; the split has to name each of them rather
+    // than reporting the alias total once per row.
+    await insert(alias, 200, 150, undefined, [100, 50], ['other', 'free-1']);
     await insert(alias, 200, 500, new Date(now - 25 * 3600000).toISOString());
 
     const response = await panel('/panel/api/reports');
     assert.equal(response.status, 200, JSON.stringify(response.json));
     const mapped = response.json.aliases.find((row) => row.alias === alias);
-    assert.equal(mapped.requests, 2, 'older than 24h is excluded');
-    assert.equal(mapped.success_rate, 50);
-    assert.equal(mapped.ttft_median_ms, 200);
+    assert.equal(mapped.requests, 3, 'older than 24h is excluded');
+    assert.equal(mapped.success_rate, 66.7);
+    assert.equal(mapped.ttft_median_ms, 150);
+    assert.equal(mapped.tokens, 1670, 'tokens are summed over the same window');
+    const paidPair = mapped.pairs.find((pair) => pair.provider_id === 'paid' && pair.model_id === 'paid-1');
+    const otherPair = mapped.pairs.find((pair) => pair.provider_id === 'other' && pair.model_id === 'free-1');
+    assert.equal(paidPair.requests, 2, 'the per-pair split counts only that pair');
+    assert.equal(paidPair.tokens, 1520);
+    assert.equal(paidPair.success_rate, 50);
+    assert.equal(otherPair.requests, 1);
+    assert.equal(otherPair.tokens, 150);
     assert.ok(!response.json.models.some((row) => row.model === alias), 'mapped names are separated from direct model requests');
     assert.ok(response.json.models.some((row) => row.model === 'report-direct-fixture'));
   } finally {

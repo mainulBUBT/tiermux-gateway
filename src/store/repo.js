@@ -1,5 +1,6 @@
 // Every SQL statement in the app lives here, so the Workers and Node targets
 // are provably running the same queries and neither backend can quietly drift.
+import { clockNow } from "../lib/clock.js";
 const now = () => new Date().toISOString();
 
 /* ---------- settings ---------- */
@@ -52,13 +53,13 @@ function once(h, name, fn) {
 
 export async function getSettings(store) {
   const h = hotOf(store);
-  const nowMs = Date.now();
+  const nowMs = clockNow();
   if (!fresh(h.settings, nowMs)) {
     await once(h, 'settings', async () => {
       const rows = await store.all('SELECT key, value FROM settings', []);
       const out = {};
       for (const r of rows) out[r.key] = r.value;
-      h.settings = { at: Date.now(), value: out };
+      h.settings = { at: clockNow(), value: out };
     });
   }
   return { ...h.settings.value };
@@ -182,12 +183,12 @@ function poolEntries(keys, meta) {
 
 export async function listProviderKeys(store) {
   const h = hotOf(store);
-  const nowMs = Date.now();
+  const nowMs = clockNow();
   if (!fresh(h.keys, nowMs)) {
     await once(h, 'keys', async () => {
       const rows = await store.all('SELECT provider_id, keys, updated_at FROM provider_keys', []);
       h.keys = {
-        at: Date.now(),
+        at: clockNow(),
         value: rows.map((r) => {
           const pool = normalizePool(safeParse(r.keys, []));
           return { provider_id: r.provider_id, keys: pool.keys, meta: pool.meta, updated_at: r.updated_at };
@@ -314,7 +315,7 @@ export async function importApiKey(store, k) {
 
 export async function findApiKeyByHash(store, hash) {
   const h = hotOf(store);
-  const nowMs = Date.now();
+  const nowMs = clockNow();
   const hit = h.auth.get(hash);
   if (fresh(hit, nowMs)) return { ...hit.value };
   const row = await store.first('SELECT * FROM api_keys WHERE key_hash = ? AND revoked = 0', [hash]);
@@ -436,14 +437,15 @@ export async function requestStats(store, limit = 500) {
 
 export async function reliabilitySince(store, sinceIso) {
   const rows = await store.all(
-    `SELECT requested_model, status, latency_ms, stream,
+    `SELECT requested_model, provider_id, model_id, status, latency_ms, stream,
             prompt_tokens, completion_tokens, cost_usd, list_usd
        FROM request_log WHERE ts >= ? ORDER BY id DESC LIMIT ?`,
     [sinceIso, LOG_KEEP + 1]
   );
-  const makeSummary = () => ({
+  const makeSummary = (withPairs) => ({
     requests: 0, successes: 0, ttft: [],
-    prompt_tokens: 0, completion_tokens: 0, cost_usd: 0, list_usd: 0
+    prompt_tokens: 0, completion_tokens: 0, cost_usd: 0, list_usd: 0,
+    pairs: withPairs ? new Map() : null
   });
   const add = (summary, row) => {
     summary.requests++;
@@ -464,7 +466,7 @@ export async function reliabilitySince(store, sinceIso) {
     const ttftMedian = samples.length
       ? samples.length % 2 ? samples[middle] : (samples[middle - 1] + samples[middle]) / 2
       : null;
-    return {
+    const out = {
       requests: summary.requests,
       successes: summary.successes,
       success_rate: summary.requests ? Math.round(summary.successes * 1000 / summary.requests) / 10 : null,
@@ -472,20 +474,41 @@ export async function reliabilitySince(store, sinceIso) {
       ttft_samples: samples.length,
       prompt_tokens: summary.prompt_tokens,
       completion_tokens: summary.completion_tokens,
+      tokens: summary.prompt_tokens + summary.completion_tokens,
       cost_usd: summary.cost_usd,
       list_usd: summary.list_usd
     };
+    if (summary.pairs) {
+      out.pairs = Array.from(summary.pairs.values()).map((pair) => ({
+        provider_id: pair.provider_id,
+        model_id: pair.model_id,
+        ...finish(pair)
+      })).sort((a, b) => b.requests - a.requests ||
+        a.provider_id.localeCompare(b.provider_id) || a.model_id.localeCompare(b.model_id));
+    }
+    return out;
   };
 
-  const overall = makeSummary();
+  const overall = makeSummary(false);
   const byRequestedModel = new Map();
   for (const row of rows) {
     add(overall, row);
     const name = String(row.requested_model || '').trim();
     if (!name) continue;
     let summary = byRequestedModel.get(name);
-    if (!summary) { summary = makeSummary(); byRequestedModel.set(name, summary); }
+    if (!summary) { summary = makeSummary(true); byRequestedModel.set(name, summary); }
     add(summary, row);
+    if (row.provider_id) {
+      const pairKey = row.provider_id + '\u0000' + (row.model_id || '');
+      let pair = summary.pairs.get(pairKey);
+      if (!pair) {
+        pair = makeSummary(false);
+        pair.provider_id = row.provider_id;
+        pair.model_id = row.model_id || '';
+        summary.pairs.set(pairKey, pair);
+      }
+      add(pair, row);
+    }
   }
   return {
     overall: finish(overall),
@@ -553,6 +576,7 @@ export async function searchRequestLog(store, opts = {}) {
 
   if (opts.format) { where.push('format = ?'); params.push(String(opts.format)); }
   if (opts.stream === true) where.push('stream = 1');
+  if (opts.requested) { where.push('requested_model = ?'); params.push(String(opts.requested)); }
 
   if (opts.q) {
     // One box over the identifiers an admin actually looks for, including the
@@ -569,6 +593,19 @@ export async function searchRequestLog(store, opts = {}) {
     ' ORDER BY id DESC LIMIT ?',
     params
   );
+}
+
+// The names the Activity filter offers: the requested names this log actually
+// carries, so the control lists what can be found rather than asking the
+// operator to type an exact spelling. Bounded like the log itself.
+export async function requestedNames(store, limit = 200) {
+  const rows = await store.all(
+    `SELECT DISTINCT requested_model FROM request_log
+      WHERE requested_model IS NOT NULL AND requested_model <> ''
+      ORDER BY requested_model LIMIT ?`,
+    [Math.min(limit | 0 || 200, 500)]
+  );
+  return rows.map((row) => row.requested_model);
 }
 
 // How many rows the log keeps. Enough to cover the dashboard's 24-hour window
@@ -674,7 +711,7 @@ export async function setKeyOwner(store, apiKeyId, userId) {
 // every request would be the gateway's own contribution to latency.
 export async function getKeyOwner(store, apiKeyId) {
   const h = hotOf(store);
-  const nowMs = Date.now();
+  const nowMs = clockNow();
   const hit = h.owners.get(apiKeyId);
   if (fresh(hit, nowMs)) return hit.value;
   const row = await store.first('SELECT user_id FROM key_owners WHERE api_key_id = ?', [apiKeyId]);
@@ -722,12 +759,12 @@ export async function recordAccountUsage(store, userId, d = {}) {
        requests = requests + excluded.requests,
        prompt_tokens = prompt_tokens + excluded.prompt_tokens,
        completion_tokens = completion_tokens + excluded.completion_tokens`,
-    [userId, hourKey(Date.now()), d.requests | 0, d.prompt_tokens | 0, d.completion_tokens | 0]
+    [userId, hourKey(clockNow()), d.requests | 0, d.prompt_tokens | 0, d.completion_tokens | 0]
   );
 }
 
 export async function accountUsageWindow(store, userId, windowHours) {
-  const since = hourKey(Date.now() - Math.max(1, windowHours | 0) * 3600000);
+  const since = hourKey(clockNow() - Math.max(1, windowHours | 0) * 3600000);
   const row = await store.first(
     `SELECT COALESCE(SUM(requests), 0) AS requests,
             COALESCE(SUM(prompt_tokens), 0) + COALESCE(SUM(completion_tokens), 0) AS tokens,
@@ -745,7 +782,7 @@ export async function accountUsageWindow(store, userId, windowHours) {
 }
 
 export async function accountUsageByUser(store, windowHours) {
-  const since = hourKey(Date.now() - Math.max(1, windowHours | 0) * 3600000);
+  const since = hourKey(clockNow() - Math.max(1, windowHours | 0) * 3600000);
   return store.all(
     `SELECT user_id,
             COALESCE(SUM(requests), 0) AS requests,
@@ -763,7 +800,7 @@ export function maybePruneAccountUsage(store, chance = 0.02) {
 }
 
 export async function pruneAccountUsage(store, keepHours) {
-  const since = hourKey(Date.now() - Math.max(24, keepHours | 0) * 3600000);
+  const since = hourKey(clockNow() - Math.max(24, keepHours | 0) * 3600000);
   await store.run('DELETE FROM account_usage WHERE hour < ?', [since]);
 }
 
@@ -800,4 +837,236 @@ export async function markOrderPaid(store, id, reference) {
 
 export async function listUserOrders(store, userId, limit = 20) {
   return store.all('SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT ?', [userId, Math.min(limit | 0 || 20, 100)]);
+}
+
+/* ---------- learned quota ---------- */
+
+// What each upstream credential has taught us about its own limits. The cache
+// lives in state.js; this is its only durable home.
+export async function loadQuotaLearned(store) {
+  return store.all('SELECT * FROM quota_learned', []);
+}
+
+// Written as one batch: a 429 can update several keys' rows at once, and a
+// half-written set would leave one key believed fresh and another spent.
+export async function upsertQuotaLearned(store, rows) {
+  const list = (rows || []).filter((r) => r && r.provider_id && r.key_hash);
+  if (!list.length) return 0;
+  await store.batch(list.map((r) => ({
+    sql: `INSERT INTO quota_learned
+        (provider_id, key_hash, model_key, limit_requests, limit_tokens, remaining_requests, remaining_tokens, window_reset_at, source, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(provider_id, key_hash, model_key) DO UPDATE SET
+        limit_requests = excluded.limit_requests,
+        limit_tokens = excluded.limit_tokens,
+        remaining_requests = excluded.remaining_requests,
+        remaining_tokens = excluded.remaining_tokens,
+        window_reset_at = excluded.window_reset_at,
+        source = excluded.source,
+        updated_at = excluded.updated_at`,
+    params: [
+      r.provider_id, r.key_hash, r.model_key || '*',
+      r.limit_requests ?? null, r.limit_tokens ?? null,
+      r.remaining_requests ?? null, r.remaining_tokens ?? null,
+      r.window_reset_at || null, r.source || 'header', r.updated_at || now()
+    ]
+  })));
+  return list.length;
+}
+
+export async function deleteQuotaLearnedBefore(store, iso) {
+  const r = await store.run('DELETE FROM quota_learned WHERE updated_at < ?', [iso]);
+  return r.changes;
+}
+
+/* ---------- paid reserve ---------- */
+
+const usd = (n) => Math.round(Math.max(0, Number(n) || 0) * 1e6) / 1e6;
+
+export async function getPaidSpend(store, dayUtc, scope = 'global') {
+  return store.first('SELECT * FROM paid_spend_daily WHERE day_utc = ? AND scope = ?', [dayUtc, scope]);
+}
+
+// The cap is enforced INSIDE the store: the conditional UPDATE and the read
+// back ride one atomic batch, so two concurrent paid attempts cannot both see
+// the same spare dollar. Returns whether the hold was granted and what the day
+// looks like afterwards.
+export async function reservePaidSpend(store, { dayUtc, scope = 'global', usd: amount, cap, at }) {
+  const hold = usd(amount);
+  const limit = usd(cap);
+  const ts = at || now();
+  const out = await store.batch([
+    { sql: `INSERT INTO paid_spend_daily (day_utc, scope, reserved_usd, spent_usd, updated_at)
+            VALUES (?, ?, 0, 0, ?) ON CONFLICT(day_utc, scope) DO NOTHING`, params: [dayUtc, scope, ts] },
+    { sql: `UPDATE paid_spend_daily SET reserved_usd = reserved_usd + ?, updated_at = ?
+             WHERE day_utc = ? AND scope = ? AND (reserved_usd + spent_usd + ?) <= ?`,
+      params: [hold, ts, dayUtc, scope, hold, limit] },
+    { sql: 'SELECT reserved_usd, spent_usd FROM paid_spend_daily WHERE day_utc = ? AND scope = ?', params: [dayUtc, scope] }
+  ]);
+  const row = (out[2] && out[2].results && out[2].results[0]) || { reserved_usd: 0, spent_usd: 0 };
+  return { ok: !!(out[1] && out[1].changes), reserved_usd: row.reserved_usd, spent_usd: row.spent_usd };
+}
+
+// The hold becomes real spend: release it and add what the call actually cost.
+export async function settlePaidSpend(store, { dayUtc, scope = 'global', reserved, actual, at }) {
+  await store.batch([{
+    sql: `UPDATE paid_spend_daily SET reserved_usd = MAX(0, reserved_usd - ?), spent_usd = spent_usd + ?, updated_at = ?
+           WHERE day_utc = ? AND scope = ?`,
+    params: [usd(reserved), usd(actual), at || now(), dayUtc, scope]
+  }]);
+}
+
+// Nothing was served: give the hold back without touching spent.
+export async function releasePaidSpend(store, { dayUtc, scope = 'global', reserved, at }) {
+  await store.batch([{
+    sql: `UPDATE paid_spend_daily SET reserved_usd = MAX(0, reserved_usd - ?), updated_at = ?
+           WHERE day_utc = ? AND scope = ?`,
+    params: [usd(reserved), at || now(), dayUtc, scope]
+  }]);
+}
+
+export async function prunePaidSpendBefore(store, dayUtc) {
+  const r = await store.run('DELETE FROM paid_spend_daily WHERE day_utc < ?', [dayUtc]);
+  return r.changes;
+}
+
+/* ---------- credits / wallet ---------- */
+
+// Spendable credits: balance minus holds and any recorded shortfall. Never
+// negative -- the schema and this formula agree.
+export function availableCredits(row) {
+  if (!row) return 0;
+  return Math.max(0, (row.balance | 0) - (row.held | 0) - (row.overdraft | 0));
+}
+
+export async function getCredits(store, userId) {
+  return store.first('SELECT * FROM account_credits WHERE user_id = ?', [userId]);
+}
+
+export async function listCredits(store) {
+  return store.all('SELECT * FROM account_credits', []);
+}
+
+// A grant (admin, top-up, or a plan's included credits) is one atomic step:
+// the ledger row and the balance move together, or neither does. The
+// idempotency key is what makes a retried webhook a no-op.
+export async function grantCredits(store, { userId, amount, kind = 'grant', ref = '', idempotencyKey = null, meta = '', expiresAt = null, at }) {
+  const n = Math.round(Number(amount) || 0);
+  if (!userId || n <= 0) return { ok: false, granted: 0 };
+  const ts = at || now();
+  const out = await store.batch([
+    { sql: 'INSERT OR IGNORE INTO account_credits (user_id, balance, held, overdraft, updated_at) VALUES (?, 0, 0, 0, ?)', params: [userId, ts] },
+    { sql: `INSERT OR IGNORE INTO credit_ledger (user_id, ts, kind, amount, balance_after, ref, idempotency_key, expires_at, meta)
+            SELECT ?, ?, ?, ?, balance + ?, ?, ?, ?, ? FROM account_credits WHERE user_id = ?`,
+      params: [userId, ts, kind, n, n, ref, idempotencyKey, expiresAt, meta, userId] },
+    { sql: 'UPDATE account_credits SET balance = balance + ?, updated_at = ? WHERE user_id = ? AND changes() = 1', params: [n, ts, userId] },
+    { sql: 'SELECT balance, held, overdraft FROM account_credits WHERE user_id = ?', params: [userId] }
+  ]);
+  const row = (out[3] && out[3].results && out[3].results[0]) || { balance: 0, held: 0, overdraft: 0 };
+  const granted = out[2] && out[2].changes ? n : 0;
+  return { ok: granted > 0, granted, ...row };
+}
+
+// Put a hold on credits for one paid attempt. The UPDATE only applies when the
+// spendable amount covers it, and the hold row is inserted only when that
+// UPDATE applied -- all inside one transaction, so concurrent attempts cannot
+// both spend the same credits.
+export async function reserveCredits(store, { userId, requestId, amount, expiresAt = null, meta = '', at }) {
+  const n = Math.round(Number(amount) || 0);
+  if (!userId || !requestId || n <= 0) return { ok: false };
+  const ts = at || now();
+  const out = await store.batch([
+    { sql: 'INSERT OR IGNORE INTO account_credits (user_id, balance, held, overdraft, updated_at) VALUES (?, 0, 0, 0, ?)', params: [userId, ts] },
+    { sql: `UPDATE account_credits SET held = held + ?, updated_at = ?
+             WHERE user_id = ? AND MAX(0, balance - held - overdraft) >= ?
+               AND NOT EXISTS (SELECT 1 FROM credit_holds WHERE request_id = ?)`,
+      params: [n, ts, userId, n, requestId] },
+    { sql: `INSERT INTO credit_holds (request_id, user_id, amount, status, created_at, expires_at, meta)
+             SELECT ?, ?, ?, 'held', ?, ?, ? WHERE changes() = 1`,
+      params: [requestId, userId, n, ts, expiresAt, meta] },
+    { sql: 'SELECT balance, held, overdraft FROM account_credits WHERE user_id = ?', params: [userId] }
+  ]);
+  const row = (out[3] && out[3].results && out[3].results[0]) || { balance: 0, held: 0, overdraft: 0 };
+  return { ok: !!(out[1] && out[1].changes), ...row };
+}
+
+// Settle a hold at what the call actually cost. Overruns collect what the
+// balance can give while protecting every other hold, and the rest is recorded
+// as overdraft. Idempotent on the ledger's request-id key.
+export async function settleCredits(store, { requestId, actual, meta = '', at }) {
+  const n = Math.max(0, Math.round(Number(actual) || 0));
+  const ts = at || now();
+  const out = await store.batch([
+    { sql: "UPDATE credit_holds SET status = 'settled' WHERE request_id = ? AND status = 'held'", params: [requestId] },
+    { sql: `INSERT OR IGNORE INTO credit_ledger (user_id, ts, kind, amount, balance_after, ref, idempotency_key, meta)
+            SELECT h.user_id, ?, 'debit',
+              -MIN(?, MAX(0, a.balance - (a.held - h.amount))),
+              a.balance - MIN(?, MAX(0, a.balance - (a.held - h.amount))),
+              h.request_id, 'credit:settle:' || h.request_id, ?
+            FROM credit_holds h JOIN account_credits a ON a.user_id = h.user_id
+            WHERE h.request_id = ? AND changes() = 1`,
+      params: [ts, n, n, meta, requestId] },
+    { sql: `UPDATE account_credits SET
+              overdraft = overdraft + MAX(0, ? - MIN(?, MAX(0, balance - (held - (SELECT amount FROM credit_holds WHERE request_id = ?))))),
+              balance = balance - MIN(?, MAX(0, balance - (held - (SELECT amount FROM credit_holds WHERE request_id = ?)))),
+              held = MAX(0, held - (SELECT amount FROM credit_holds WHERE request_id = ?)),
+              updated_at = ?
+            WHERE user_id = (SELECT user_id FROM credit_holds WHERE request_id = ?) AND changes() = 1`,
+      params: [n, n, requestId, n, requestId, requestId, ts, requestId] },
+    { sql: 'SELECT a.balance, a.held, a.overdraft FROM account_credits a JOIN credit_holds h ON h.user_id = a.user_id WHERE h.request_id = ?', params: [requestId] }
+  ]);
+  const row = (out[3] && out[3].results && out[3].results[0]) || { balance: 0, held: 0, overdraft: 0 };
+  return { ok: true, ...row };
+}
+
+// Nothing was served: give the whole hold back, leave the balance alone.
+export async function releaseCredits(store, { requestId, at }) {
+  const ts = at || now();
+  const out = await store.batch([
+    { sql: "UPDATE credit_holds SET status = 'released' WHERE request_id = ? AND status = 'held'", params: [requestId] },
+    { sql: `UPDATE account_credits SET held = MAX(0, held - (SELECT amount FROM credit_holds WHERE request_id = ?)), updated_at = ?
+             WHERE user_id = (SELECT user_id FROM credit_holds WHERE request_id = ?) AND changes() = 1`,
+      params: [requestId, ts, requestId] },
+    { sql: 'SELECT a.balance, a.held, a.overdraft FROM account_credits a JOIN credit_holds h ON h.user_id = a.user_id WHERE h.request_id = ?', params: [requestId] }
+  ]);
+  const row = (out[2] && out[2].results && out[2].results[0]) || { balance: 0, held: 0, overdraft: 0 };
+  return { ok: true, ...row };
+}
+
+export async function creditHoldsOlderThan(store, iso, limit = 100) {
+  return store.all("SELECT * FROM credit_holds WHERE status = 'held' AND created_at < ? ORDER BY created_at LIMIT ?", [iso, limit]);
+}
+
+export async function creditLedgerFor(store, userId, limit = 50) {
+  return store.all('SELECT * FROM credit_ledger WHERE user_id = ? ORDER BY id DESC LIMIT ?', [userId, Math.min(limit | 0 || 50, 500)]);
+}
+
+// The ledger sum is the invariant the balance must equal; the panel and the
+// tests both check it rather than trusting one column.
+export async function creditLedgerSum(store, userId) {
+  const row = await store.first('SELECT COALESCE(SUM(amount), 0) AS total FROM credit_ledger WHERE user_id = ?', [userId]);
+  return (row && row.total) | 0;
+}
+
+/* ---------- capacity ---------- */
+
+// Today's served traffic per pair, split by whether it cost anything, with the
+// 429 and latency evidence beside it. This is what the Capacity view reads --
+// metadata only, never a prompt.
+export async function capacitySince(store, sinceIso) {
+  return store.all(
+    `SELECT provider_id, model_id,
+       COUNT(*) AS requests,
+       SUM(CASE WHEN (cost_usd IS NULL OR cost_usd = 0) AND COALESCE(list_usd, 0) >= 0 THEN 1 ELSE 0 END) AS free_requests,
+       SUM(CASE WHEN cost_usd > 0 THEN 1 ELSE 0 END) AS paid_requests,
+       COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+       COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+       COALESCE(SUM(cost_usd), 0) AS cost_usd,
+       COALESCE(SUM(list_usd), 0) AS list_usd,
+       SUM(CASE WHEN status = 429 THEN 1 ELSE 0 END) AS rate_limited,
+       AVG(CASE WHEN status = 200 AND latency_ms IS NOT NULL THEN latency_ms END) AS avg_latency_ms
+     FROM request_log WHERE ts >= ? AND provider_id IS NOT NULL
+     GROUP BY provider_id, model_id`,
+    [sinceIso]
+  );
 }

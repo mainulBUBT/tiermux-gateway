@@ -190,6 +190,15 @@ Models (search + capability filters + dense table + aliases), Connect
 (endpoint, keys, per-client snippets), Activity, Settings. SSE live updates with
 10 s polling fallback. No framework, no build step, no webfont.
 
+Admin visibility (audit phase 3, 2026-12-17): Activity filters on the server by
+requested name (the list is read from the log itself) beside status, streaming
+and API shape; Reports splits the trailing 24 hours per requested name and per
+My models alias, with tokens and a per-pair split of each alias; the alias
+configuration dialog shows each pair's own requests, tokens and spend; a
+service that declares `rpm`/`rpd` carries a quota badge on its Services row
+(spent / ceiling across the pool, amber at 85%, red when spent). Covered by
+`test/gateway.test.js` and `test/features.test.js`.
+
 ### Distribution
 
 - `npm run package` → `dist/tiermux-gateway-<version>.zip` (187 KB) with a
@@ -200,7 +209,12 @@ Models (search + capability filters + dense table + aliases), Connect
   Cloudflare over the REST API (create D1 → upload script with the D1 binding →
   enable the workers.dev URL), with real byte-level upload progress.
 - `npm run deploy:cloudflare` for the terminal path.
-- `npm run probe` checks which keyless services actually answer.
+- `npm run probe` checks which keyless services actually answer; `--surfaces`
+  adds one real call per API surface and `--strict` fails on any dead service or
+  surface. `.github/workflows/nightly-probe.yml` runs the surface check nightly
+  against a deployment (needs `GATEWAY_URL`, `GATEWAY_KEY`, `SURFACE_MODEL`; it
+  skips with a notice when they are unset). The workflow itself has not run on
+  GitHub yet — no repository exists to run it in.
 
 ### Verified live
 
@@ -349,3 +363,76 @@ Recorded because several were only visible by running the thing, not by reading 
 8. ~~Pool scheduling beyond round-robin.~~ Done (2026-12-09): per-key quota
    counters, a `least_used` rotation setting, and a 429 back-pressure
    response when every attempted key is parked.
+9. ~~Admin visibility (audit phase 3): requested-name filter, per-alias tokens
+   and per-pair split, per-service quota badge.~~ Done (2026-12-17).
+10. ~~A nightly surface probe.~~ Done (2026-12-17): the script and workflow
+   exist; the workflow runs the first time it lands in a repository.
+
+---
+
+## Hosted `prism` mode (2026-12-17)
+
+A hosted-service layer was added on top of the self-hosted gateway, off by
+default (`hosted_mode = '0'`), so an existing install is never flipped silently.
+
+### Done and tested
+
+- **One public model.** With `hosted_mode = '1'`, `/v1/models` (incl. the Codex
+  `models` array), `/v1beta/models`, `/models` JSON and the `/models` HTML page
+  expose exactly `prism`. Customer keys may name only `prism` (plus
+  `prism:<profile>` when `public_model_aliases = '1'`); every other name gets
+  one byte-identical `404 model_not_found`. Responses on every protocol rewrite
+  `model` to `prism`, error/SSE bodies are sanitised, and the header allowlist
+  drops provider/model/route/band/attempt/cost. Operator keys are unchanged.
+- **Plan bands are a hard gate.** `free_bands` (default `small,mid`) and
+  `pro_bands` (default `small,mid,strong`) are validated against the band list;
+  malformed values fall back to the defaults and Free can never be widened to
+  frontier. A strict account is clamped down, only weaker allowed bands are
+  retried, the whole-catalog fallback is skipped, and sticky pins are
+  re-filtered. Invalid settings never widen access.
+- **Band mapping.** Models carry `tier_source` (`manual|service|catalog`) and
+  the effective band follows manual > Band Rules > Quality Map > service >
+  catalog > unknown. Preview, suggestions and bulk set-band endpoints exist;
+  panel state reports band counts and sources.
+- **Free-first scheduling.** `freeClassOf()` classifies each model from
+  `free_override`, the raw `:free` variant, prices, zero prices, or the
+  inherited hint (`assumed_free` / `paid_unpriced`). Effective-free candidates
+  lead when free-first is on; free-only profiles never fall back to paid.
+- **Phased attempt budgets.** Free attempts keep `MAX_ATTEMPTS(_AUTO)`; the paid
+  phase has its own budget, so eight free failures cannot starve a paid
+  candidate.
+- **Learned quota.** Provider rate-limit headers are parsed (without consuming
+  a successful body), keyed by an irreversible credential fingerprint in
+  `quota_learned` (migration 0008), rehydrated on cold start and flushed
+  deferred. Per-key remaining is summed across the pool -- never multiplied by
+  the key count -- and learned limits outrank declared ones. Reset times are
+  honoured by the key pool and by reset-aware head ordering.
+- **Free-pool reserve.** `free_pool_reserve_pct` withholds a share of the free
+  pool from Free-plan traffic; an exhausted reserve answers `429
+  free_capacity_exhausted` with Retry-After instead of a bare 404.
+- **Paid cap and wallet.** `paid_spend_daily` (migration 0009) is enforced by a
+  conditional UPDATE inside an atomic store `batch()` (D1 native batch, SQLite
+  serialized `BEGIN IMMEDIATE`). Credits live in `account_credits`,
+  `credit_holds` and `credit_ledger` (migration 0010) with the invariants
+  `balance >= held >= 0`, `overdraft >= 0`, `available = max(0, balance - held -
+  overdraft)` and `SUM(ledger.amount) == balance`. Holds, settlement (including
+  overruns into overdraft), releases and grants are atomic and idempotent; a
+  wallet authorizer connects them to the paid phase. Admin grants are available
+  from the panel and `/v1/quota` reports the wallet.
+- **Deterministic test hooks.** An injectable clock, an awaitable `deferTo`
+  barrier, a full `resetAll()`, store-call instrumentation and a fake D1 binding
+  over `node:sqlite`. New tests use no sleeps.
+
+### Not done yet
+
+- Bangla payment adapters (bKash/Nagad/SSLCommerz), top-up products and the
+  billing adapter boundary (M4). Paystack is still the only provider.
+- Email verification/password reset and automatic `free_trial_credits`.
+- Shared coordination (Durable Objects/Redis), the async usage pipeline and the
+  load/staging harness (M5); state is still per isolate with the documented
+  eventual consistency.
+- The panel UI for Band Rules/Quality Map editing is backend-first: preview,
+  suggest and bulk endpoints exist, the full editor is not built.
+- Exact credit rates, included credits and the launch paid-cap default remain
+  business decisions; with no `credit_rates` configured a customer's paid
+  reserve is refused rather than served unpriced.
