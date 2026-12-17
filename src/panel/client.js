@@ -20,27 +20,6 @@ export const CLIENT = String.raw`
     // Overview service-health view: what is serving beats what is waiting on a
     // key, but the operator can flip to the other two without leaving the page.
     ovHealth: 'serving',
-    // The "My models" editor: one name of yours mapped onto an ordered chain of
-    // provider/model pairs, picked from what the services under Services carry.
-    // The picker's filters and its provider: pair -> ids shows only the
-    // services the model was found on, and the search box the model ids.
-    map: { name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', open: false,
-      title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false,
-      // Prism bands this model is tagged for: prism reaches it tag-wise.
-      bands: [],
-      // pair -> share of the traffic, only for pairs the operator weighted.
-      // A chain with none behaves exactly as it did before weights existed.
-      weights: {},
-      // Across what is ticked, and the service list: whichever is not 'all'
-      // wins. Unfiltered by default, so the editor opens on the whole chain.
-      caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '', q: '' },
-    aliasChainQuery: '', aliasChainSort: 'order', aliasChainOpen: Object.create(null),
-    // The Fetch-model list under a route row: which name it belongs to and
-    // every catalog pair carrying that name's model.
-    fetchFor: '', fetchMatches: null,
-    // Which route rows are opened up: a name is collapsed until toggled, so
-    // the list reads as one summary line per model.
-    col: {},
     // A key the admin pastes back in so every example on the page reads with
     // their real value. Held in this page only -- keys are stored as hashes,
     // so the gateway itself could not fill these in even if it wanted to.
@@ -61,10 +40,7 @@ export const CLIENT = String.raw`
     return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
   }
   var ICON_COPY = '<rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>';
-  var ICON_FETCH = '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>';
-  var ICON_EDIT = '<path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>';
   var ICON_TRASH = '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>';
-  var ICON_CHEVD = '<polyline points="6 9 12 15 18 9"/>';
   var ICON_CHEVR = '<polyline points="9 18 15 12 9 6"/>';
   var ICON_X = '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>';
   var ICON_INFO = '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>';
@@ -76,81 +52,7 @@ export const CLIENT = String.raw`
   var ICO_HASH = '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M8 13h.01M12 13h.01M16 13h.01M8 16.5h8"/>';
   var ICO_COIN = '<circle cx="12" cy="12" r="9"/><path d="M15.5 9.4c-.8-1-1.9-1.6-3.3-1.6-1.8 0-3.2.9-3.2 2.2s1.4 2.1 3.2 2.1 3.2.9 3.2 2.2-1.4 2.2-3.2 2.2c-1.4 0-2.5-.6-3.3-1.6"/><path d="M12 5.8v12.4"/>';
   var ICO_SHIELD = '<path d="M12 2.5 20 6v6c0 5-3.4 8-8 9.5C7.4 20 4 17 4 12V6l8-3.5Z"/><path d="m9 12 2 2 4-4"/>';
-  // An explanation kept behind its icon: the ⓘ sits beside the label it
-  // belongs to, and the text opens under it only when asked — the form
-  // itself stays one clean grid of fields.
-  function infoBtn(text, style) {
-    return '<button type="button" class="info-btn" data-info-toggle aria-label="More information" title="More information">' + ico(ICON_INFO) + '</button>' +
-      '<span class="info-pop"' + (style ? ' style="' + style + '"' : '') + ' hidden>' + text + '</span>';
-  }
 
-  // Everything a chain chip knows about its pair, kept beside the render that
-  // built it so a click can open the details without re-deriving the routing
-  // state in the click handler. Keyed by model name + pair.
-  var CHIPINFO = {};
-  function chipInfo(pair, alias, idx, total, off, hit, ready, weight, strategy) {
-    return {
-      pair: pair, alias: alias, idx: idx, total: total, off: off,
-      pname: hit ? hit.pname : '', provider: hit ? hit.provider : '',
-      model: hit ? hit.model : pair, disp: hit ? hit.disp : '',
-      free: hit ? hit.free : false, priceIn: hit ? hit.priceIn : 0, priceOut: hit ? hit.priceOut : 0,
-      ctx: hit ? hit.ctx : 0, tools: hit ? hit.tools : false, vision: hit ? hit.vision : false,
-      reasoning: hit ? hit.reasoning : false, ready: ready,
-      keyless: hit ? hit.keyless : false, keys: hit ? hit.keys : 0,
-      switchedOn: hit ? hit.switchedOn : true, baseUrl: hit ? hit.baseUrl : '', api: hit ? hit.api : '',
-      weight: weight, strategy: strategy
-    };
-  }
-  // A chain chip, opened up: the provider behind it, what it costs, what it
-  // carries and whether it can answer right now — the facts the row keeps
-  // too small to show. Reasoning effort is not catalog data (no provider
-  // publishes per-effort limits), so the popup says what the gateway does
-  // with it instead of inventing levels.
-  function openChipPop(key) {
-    var info = CHIPINFO[key];
-    if (!info) return;
-    var old = document.querySelector('.pop-veil');
-    if (old) old.remove();
-    function row(k, v) { return '<div class="pop-row"><span class="pop-k">' + esc(k) + '</span><span class="pop-v">' + v + '</span></div>'; }
-    var supports = [['tools', info.tools], ['vision', info.vision], ['reasoning', info.reasoning]]
-      .map(function (x) { return x[0] + ' ' + (x[1] ? 'yes' : 'no'); }).join(' · ');
-    var price = info.free ? 'free'
-      : (info.priceIn || info.priceOut ? '$' + info.priceIn + ' in / $' + info.priceOut + ' out, per 1M' : 'unknown');
-    var keys = info.off ? 'switched off in this mapping — not tried by any request'
-      : info.switchedOn === false ? 'service switched off'
-      : info.keyless ? 'keyless endpoint — no key needed'
-      : info.ready ? 'usable key ready (' + info.keys + ' in the pool)'
-      : 'no usable key yet';
-    var chain = info.off ? 'switched off here — outside the serving order'
-      : '#' + info.idx + ' of ' + info.total + ' · ' + info.strategy + ' chain';
-    var reasoning = info.reasoning
-      ? 'supported — effort low / medium / high is forwarded to the provider exactly as the caller asks; the catalog carries no per-effort limits to show'
-      : 'not supported';
-    var veil = document.createElement('div');
-    veil.className = 'pop-veil';
-    veil.innerHTML = '<div class="pop-card" role="dialog" aria-modal="true" aria-label="Provider details">' +
-      '<div class="pop-head"><span class="prov">' + esc(info.pname || info.provider || info.pair) + '</span><button class="pop-x" aria-label="Close">✕</button></div>' +
-      row('Provider', esc(info.pname ? info.pname + ' (' + info.provider + ')' : (info.provider || '—'))) +
-      row('Model', '<code>' + esc(info.model) + '</code>' + (info.disp && info.disp !== info.model ? ' <span class="faint">' + esc(info.disp) + '</span>' : '')) +
-      row('Pair', '<code>' + esc(info.pair) + '</code>') +
-      (info.baseUrl ? row('Endpoint', esc(info.baseUrl)) : '') +
-      row('Price', esc(price)) +
-      row('Context', esc(info.ctx ? String(info.ctx).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' tokens' : 'unknown')) +
-      row('Supports', esc(supports)) +
-      row('Reasoning', esc(reasoning)) +
-      row('Keys', esc(keys)) +
-      row('Chain', esc(chain)) +
-      (info.weight != null ? row('Weight', esc(String(info.weight))) : '') +
-      row('Serves', '<code>' + esc(info.alias) + '</code>') +
-      '</div>';
-    document.body.appendChild(veil);
-    function close() { veil.remove(); document.removeEventListener('keydown', onKey); }
-    function onKey(ev) { if (ev.key === 'Escape') close(); }
-    veil.addEventListener('click', function (ev) { if (ev.target === veil) close(); });
-    var x = veil.querySelector('.pop-x');
-    if (x) x.addEventListener('click', close);
-    document.addEventListener('keydown', onKey);
-  }
   function fmt(n) { return (n || 0).toLocaleString(); }
   // Tokens read better rounded: 1.2M, 340k, 980.
   function fmtTokens(n) {
@@ -451,21 +353,19 @@ export const CLIENT = String.raw`
     var steps = [
       { done: ready.length > 0, text: 'Add a provider key', tab: 'services' },
       { done: d.api_keys.some(function (k) { return !k.revoked; }), text: 'Create a gateway key', tab: 'connect' },
-      { done: (m.total_24h || 0) > 0, text: 'Send the first request', tab: 'playground' },
-      { done: (d.routes || []).length > 0, text: 'Map a name of your own', tab: 'mapping' }
+      { done: (m.total_24h || 0) > 0, text: 'Send the first request', tab: 'playground' }
     ];
     var left = steps.filter(function (s) { return !s.done; });
     h += '<div class="ov-foot-grid">';
     h += '<div class="panel">';
     if (!left.length) {
       h += '<div class="quick-done"><span class="qd-mark">' + ico(ICO_CHECK) + '</span>' +
-        '<div class="qd-body"><b>Setup complete</b><p>Provider key, gateway key, first request and a mapped name are all in place. Your gateway is live.</p></div>' +
+        '<div class="qd-body"><b>Setup complete</b><p>Provider key, gateway key and first request are all in place. Your gateway is live.</p></div>' +
         '<button class="secondary" data-goto="activity">View activity</button></div>' +
         '<div class="panel-pad ov-quick" style="border-top:1px solid var(--hairline)">' +
         '<button class="secondary" data-goto="services">Add a service</button>' +
         '<button class="secondary" data-goto="connect">Create a key</button>' +
-        '<button class="secondary" data-goto="playground">Open playground</button>' +
-        '<button class="secondary" data-goto="mapping">Map a model</button></div>';
+        '<button class="secondary" data-goto="playground">Open playground</button></div>';
     } else {
       h += '<div class="panel-head"><h3>Get serving</h3><span class="eyebrow">' + (steps.length - left.length) + ' of ' + steps.length + ' done</span></div><div class="rows">' +
         steps.map(function (s) {
@@ -495,7 +395,7 @@ export const CLIENT = String.raw`
     // no deploy ever overwrites. This card is how they still move: one file,
     // downloaded here, restored on any other gateway.
     h += '<div class="panel"><div class="panel-head"><h3>Backup &amp; restore</h3><span class="eyebrow">move this install anywhere</span></div>' +
-      '<p class="hint">One file with your services, My models mappings, switches and every key. Download it here and restore it on another gateway — a fresh one, or one you just updated — and the whole setup carries over. Restoring overwrites the matching settings on that install with the values in the file.</p>' +
+      '<p class="hint">One file with your services, model names, switches and every key. Download it here and restore it on another gateway — a fresh one, or one you just updated — and the whole setup carries over. Restoring overwrites the matching settings on that install with the values in the file.</p>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
       '<button class="secondary" id="btnBackup" type="button">Download backup</button>' +
       '<button class="secondary" id="btnRestore" type="button">Restore a backup…</button>' +
@@ -544,7 +444,7 @@ export const CLIENT = String.raw`
       return api('/panel/api/import', { method: 'POST', body: text });
     }).then(function (r) {
       if (msg) msg.textContent = 'Restored — ' + (r.summary || 'done') + '.';
-      load(); // every tab now reflects the restored services, mappings and keys
+      load(); // every tab now reflects the restored services, names and keys
     }).catch(function (e) {
       if (msg) msg.textContent = 'Restore failed: ' + e.message;
     }).then(function () { if (b) b.disabled = false; });
@@ -888,10 +788,10 @@ export const CLIENT = String.raw`
   var COST_BANDS = [['free', 'Free'], ['lt05', 'under $0.50'], ['lt2', '$0.50 – $2'], ['gte2', '$2 and up'], ['unset', 'price not set']];
   var CTX_FLOORS = [['32768', '32k+'], ['131072', '128k+'], ['204800', '200k+'], ['1048576', '1M+']];
 
-  // The attr argument names the state field the select is wired to (see each
-  // [data-map-filt]); a select with none is read on click, not on change.
-  function selectHtml(id, label, first, opts, current, attr) {
-    return '<select id="' + id + '" aria-label="' + label + '"' + (attr ? ' data-map-filt="' + attr + '"' : '') + '>' +
+  // One labelled select; the caller wires its own handler and decides when
+  // the value is read.
+  function selectHtml(id, label, first, opts, current) {
+    return '<select id="' + id + '" aria-label="' + label + '">' +
       '<option value=""' + (!current ? ' selected' : '') + '>' + first + '</option>' +
       opts.map(function (o) { return '<option value="' + o[0] + '"' + (String(current) === String(o[0]) ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
       '</select>';
@@ -1425,48 +1325,22 @@ export const CLIENT = String.raw`
       '<label class="field" style="flex-direction:row;align-items:center;gap:8px;flex:0 0 auto"><input type="checkbox" id="mdReasoning" style="width:auto"' + (f.reasoning ? ' checked' : '') + '> reasoning</label>' +
       '</div>' +
       '<div class="row-form" style="margin-top:14px">' +
-      (editing ? '<button class="danger" type="button" id="btnDeleteModel"' + (f.shared ? ' data-remove-from-picker="1"' : '') + '>Remove</button>' : '') +
+      (editing && !f.shared ? '<button class="danger" type="button" id="btnDeleteModel">Remove</button>' : '') +
       '<span style="flex:1"></span>' +
       '<button class="ghost" type="button" id="btnCancelModel">Cancel</button>' +
       '<button class="primary" type="button" id="btnSaveModel">Save model</button>' +
       '</div>' +
       (editing && f.shared ? '<p class="hint tight">This id is a fixed part of <strong>' + esc(f.provider_id) +
-        '</strong>\'s own list, so it cannot be removed here — switching it off is what stops it serving. ' +
-        'Remove takes it out of every one of your models, and it stays switched off until you switch it back on.</p>' : '') +
+        '</strong>\'s own list, so it cannot be removed — switching it off is what stops it serving.</p>' : '') +
       '<p class="hint tight">The service keeps the rest of its list — this changes one row. ' +
       '<strong>free to run</strong> is what the price table shows as $0; the two prices are per million tokens and feed the cost column and the storefront. ' +
       'The band is what <code class="inline">auto</code> ranks on, and the capabilities decide which requests may be routed to it.</p>';
   }
 
-  // One of your models, opened on one pair: untick it there to take it out of
-  // that chain, or tick it under every other service carrying the same model.
-  // The way back from a catalog row to the names that serve it -- a row a
-  // chain chose exists because of that chain, and only the chain can retire it.
-  function modelPickerAt(provider, model) {
-    state.tab = 'routes';
-    state.map = {
-      name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', open: true,
-      title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false,
-      weights: {}, caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '',
-      // "This one" mode shows the pair regardless; the box starts on the
-      // model's short name so switching back to every service lists the other
-      // services carrying it, not just the one this was clicked from.
-      q: String(model || '').split('/').pop(),
-      pair: provider + '/' + model
-    };
-    render();
-    // The page is rendered, not navigated to: the nav's highlight follows.
-    Array.prototype.forEach.call(document.querySelectorAll('.nav button'), function (b) {
-      b.classList.toggle('active', b.getAttribute('data-tab') === 'mapping');
-    });
-    var panel = document.getElementById('mapFormPanel');
-    if (panel) panel.scrollIntoView({ block: 'center' });
-  }
-
   function openModelDialog(prefill) {
     prefill = Object.assign({}, prefill || {});
     // Editing a row that is a fixed part of its service's list: there is
-    // nothing to delete, so the button changes what it means.
+    // nothing to delete, so the dialog offers no Remove.
     if (prefill.editing) {
       var src = (state.data.providers || []).filter(function (x) { return x.provider_id === prefill.provider_id; })[0];
       var row = src ? (src.models || []).filter(function (x) { return x.model_id === prefill.model_id; })[0] : null;
@@ -1509,15 +1383,7 @@ export const CLIENT = String.raw`
     });
 
     var del = el('btnDeleteModel');
-    if (del && del.getAttribute('data-remove-from-picker')) {
-      // A catalog row has no delete: it is there because a service lists it.
-      // Removing it means taking it out of the names of yours that carry it,
-      // so the picker opens on the pair and the chain is unticked there.
-      del.addEventListener('click', function () {
-        close();
-        modelPickerAt(prefill.provider_id, prefill.model_id);
-      });
-    } else if (del) {
+    if (del) {
       del.addEventListener('click', function () {
         run(del, api('/panel/api/models/custom/delete', {
           method: 'POST', body: { provider_id: prefill.provider_id, model_id: prefill.model_id }
@@ -1711,10 +1577,9 @@ export const CLIENT = String.raw`
         '</dl>' +
         (caps.length ? '<div class="mcard-caps">' + caps.map(function (c) { return '<span>' + esc(c) + '</span>'; }).join('') + '</div>' : '') +
         (siblings.length ? '<div class="mcard-also">also ' + esc(siblings.slice(0, 3).join(', ')) + (siblings.length > 3 ? ' +' + (siblings.length - 3) : '') + '</div>' : '') +
-        // Which names of yours this pair sits in: the row's place in the
-        // storefront, and the way back to the chain that put it there.
-        (r.names && r.names.length ? '<div class="mcard-also">in ' + '<button type="button" class="linkish" data-model-refs="' + esc(r.provider.provider_id) + '" data-model="' + esc(r.model_id) + '" ' +
-          'title="See this model in your own models, or add it to one">' + esc(r.names.join(', ')) + '</button></div>' : '') +
+        // Which names of yours this pair serves: informative only — the row's
+        // place in the gateway's own names, wherever they were created.
+        (r.names && r.names.length ? '<div class="mcard-also">in ' + esc(r.names.join(', ')) + '</div>' : '') +
       '</article>';
     });
     h += '</div>';
@@ -2526,7 +2391,7 @@ export const CLIENT = String.raw`
     aliases.sort(function (a, b) { return b.requests - a.requests || a.alias.localeCompare(b.alias); });
     if (state.reportSection === 'aliases') {
       h += reliabilityPanel('My model aliases', 'Your mapped names, measured across the provider chain clients received.', aliases, true,
-        query ? 'No aliases match this search.' : 'Add a mapping under My models to track its reliability here.');
+        query ? 'No aliases match this search.' : 'No names to measure yet — aliases this gateway serves show up here once requests reach them.');
     } else if (state.reportSection === 'costs') {
       h += '<div class="panel report-panel"><div class="panel-head"><div><h3>Cost by provider model</h3>' +
         '<p class="hint">Estimated from reported token usage · top 50 by tokens</p></div><span class="eyebrow">' + fmt(costs.length) + ' shown</span></div>';
@@ -2607,651 +2472,6 @@ export const CLIENT = String.raw`
     }, 300);
   }
 
-  /* ================= my models (mappings) ================= */
-
-  // "provider/model-id" to "model-id", split at the FIRST slash because model
-  // ids carry their own ("deepseek-ai/DeepSeek-V4.1-Flash-1017"). These are the
-  // names a client that never heard of "deepseek" will ask for.
-  function idsOf(match) {
-    var out = [];
-    String(match || '').split(',').forEach(function (part) {
-      var p = part.trim();
-      var at = p.indexOf('/');
-      if (at === -1) return;
-      var id = p.slice(at + 1).trim();
-      if (id && out.indexOf(id) === -1) out.push(id);
-    });
-    return out;
-  }
-
-  // Where an operator turns "deepseek" into a name this gateway serves from
-  // several providers at once.
-  //
-  // A mapping IS an alias: one name, resolved to a comma-separated chain of
-  // provider/model pairs. With "ordered" that chain is a fallback list -- the
-  // first provider answers, and a rate limit, a dead key or a 5xx on it moves
-  // the same request to the next one -- and NOTHING ELSE ever answers that
-  // name: no catalog model, no other service. That is the contract the rest of
-  // the panel (and the router) is written around.
-  //
-  // The picker exists because writing that list by hand means remembering how
-  // each service spells each model; here the services you added are searched
-  // instead.
-  function viewMyModels(d) {
-    var routes = d.routes || [];
-    var map = state.map;
-    map.caps = map.caps || {};
-    // key_count counts the pool, dead keys included, so it says nothing about
-    // whether a pair can answer. Health does: a key is usable unless it is
-    // dead (the service rejected it) or switched off by the operator. Declared
-    // before the rows below, which read it while building them.
-    var usableKeys = Object.create(null);
-    (d.health || []).forEach(function (h) {
-      usableKeys[h.provider_id] = (h.keys || []).filter(function (k) { return !k.dead && !k.disabled; }).length;
-    });
-    var flat = [];
-    (d.providers || []).forEach(function (p) {
-      (p.models || []).forEach(function (m) {
-        var keyCount = p.key_count || 0;
-        var hasKeyHealth = Object.prototype.hasOwnProperty.call(usableKeys, p.provider_id);
-        var keysUsable = hasKeyHealth ? usableKeys[p.provider_id] : null;
-        var keyless = !!p.keyless;
-        var serviceOn = p.enabled !== false;
-        var modelOn = m.enabled !== false;
-        var keyReady = keyless || (keysUsable == null ? keyCount > 0 : keysUsable > 0);
-        flat.push({
-          pair: p.provider_id + '/' + m.model_id,
-          provider: p.provider_id,
-          pname: p.display_name || p.provider_id,
-          model: m.model_id,
-          // Can this service actually answer right now? A mapping onto a
-          // provider with no credential resolves to nothing: the router drops
-          // an unreachable candidate, so the name would silently fall through
-          // to the fallback. That has to be visible HERE, not discovered later.
-          ready: keyReady,
-          canAnswer: serviceOn && modelOn && keyReady,
-          keyless: keyless,
-          keys: keyCount,
-          keysUsable: keysUsable,
-          modelOn: modelOn,
-          switchedOn: serviceOn,
-          free: !!m.free, tools: !!m.tools, vision: !!m.vision, reasoning: !!m.reasoning, ctx: m.context_window || 0, key: m.key || '',
-          // What a search for this model should look like: an id a provider
-          // prefaces with its own namespace ("@cf/meta/llama-3.1-8b") is
-          // otherwise findable only by that namespace.
-          keyword: String(m.model_id || '').split('/').pop() || m.model_id,
-          priceIn: m.input_price || 0, priceOut: m.output_price || 0, disp: m.display_name || m.model_id,
-          baseUrl: p.base_url || '', api: p.api || ''
-        });
-      });
-    });
-    var byPair = {};
-    flat.forEach(function (x) { byPair[x.pair] = x; });
-    function canServe(pair) {
-      var hit = byPair[pair];
-      if (!hit) return false;
-      if (hit.switchedOn === false) return false;
-      if (hit.modelOn === false) return false;
-      if (hit.keyless) return true;
-      var n = usableKeys[hit.provider];
-      return n == null ? hit.ready : n > 0;
-    }
-
-    // Every row the picker filters over, each fact tested the same way as on
-    // the Models tab so a chip there and a row here mean the same thing.
-    var pick = {
-      q: String(map.q || '').toLowerCase(),
-      only: false,
-      caps: map.caps || {},
-      serve: map.serve || 'any',
-      cost: map.cost || 'all',
-      minCtx: Number(map.minCtx) || 0,
-      sort: map.sort || 'name'
-    };
-    var PICK_ORDER = { free: 0, lt05: 1, lt2: 2, gte2: 3, unset: 9 };
-    var pickPrice = function (x) {
-      if (!x.free && !x.priceIn && !x.priceOut) return 'unset';
-      var hi = Math.max(x.priceOut || 0, (x.priceIn || 0) * 3);
-      return x.free || !hi ? 'free' : hi < 0.5 ? 'lt05' : hi < 2 ? 'lt2' : 'gte2';
-    };
-    var pickHas = function (x, k) {
-      if (k === 'off') return !x.canAnswer;
-      return !!x[k];
-    };
-    // "provider|model": the service list plus, optionally, the one model under
-    // the name being edited. pick.only is that second form.
-    var park = String(map.pair || '');
-    var cut = park.indexOf('|');
-    pick.provider = cut === -1 ? park : park.slice(0, cut);
-    pick.model = cut === -1 ? '' : park.slice(cut + 1);
-    pick.only = !!(pick.provider && pick.model);
-    // "This one" mode is this pair, full stop: the search is only there so
-    // switching back to every service starts from what was typed.
-    var anchor = pick.only ? park : '';
-    // A model carried by several services: "4 places carry it" is a question
-    // the picker answers with one search.
-    var alt = {};
-    flat.forEach(function (x) { alt[x.key || x.model] = (alt[x.key || x.model] || 0) + 1; });
-    var rows = flat.filter(function (x) {
-      if (pick.provider && x.provider !== pick.provider) return false;
-      if (pick.only && x.pair !== anchor) return false;
-      if (pick.q && x.pair.toLowerCase().indexOf(pick.q) === -1 &&
-        x.keyword.toLowerCase().indexOf(pick.q) === -1 &&
-        String(x.model || '').toLowerCase().indexOf(pick.q) === -1 &&
-        String(x.disp || '').toLowerCase().indexOf(pick.q) === -1 &&
-        x.pname.toLowerCase().indexOf(pick.q) === -1) return false;
-      for (var k in pick.caps) {
-        if (!pick.caps[k]) continue;
-        // "off" is a fact about right now; the rest are what the model is.
-        if (k !== 'off' && map.selected.indexOf(x.pair) === -1) continue;
-        if (!pickHas(x, k)) return false;
-      }
-      if (pick.serve === 'ready' && !x.canAnswer) return false;
-      if (pick.serve === 'nokey' && x.ready) return false;
-      if (pick.serve === 'on' && x.switchedOn === false) return false;
-      if (pick.cost !== 'all' && pickPrice(x) !== pick.cost) return false;
-      if (pick.minCtx && (x.ctx || 0) < pick.minCtx) return false;
-      return true;
-    });
-    rows.forEach(function (x) { x.alt = alt[x.key || x.model] || 1; });
-    // Keep the large catalog predictable by default; price and context remain
-    // available when those facts matter more than finding a model by name.
-    if (pick.sort) {
-      rows = rows.slice().sort(function (a, b) {
-        var r;
-        if (pick.sort === 'price') r = PICK_ORDER[pickPrice(a)] - PICK_ORDER[pickPrice(b)];
-        else if (pick.sort === 'ctx') r = (b.ctx || 0) - (a.ctx || 0);
-        else if (pick.sort === 'provider') {
-          r = String(a.pname || a.provider).localeCompare(String(b.pname || b.provider), undefined, { numeric: true, sensitivity: 'base' });
-        } else {
-          r = String(a.disp || a.model).localeCompare(String(b.disp || b.model), undefined, { numeric: true, sensitivity: 'base' });
-        }
-        return r || a.pair.localeCompare(b.pair);
-      });
-    }
-    // The whole catalog is meant to be seen here, not searched for first: a
-    // chain is built by ticking what a model is carried by, and a few hundred
-    // rows of checkbox cost a browser nothing. Only a list beyond this is cut.
-    var CAP = 1000;
-    var shown = rows.slice(0, CAP);
-    var modelGroups = [];
-    var groupByKey = Object.create(null);
-    shown.forEach(function (x) {
-      var key = String(x.key || x.model || x.pair);
-      var group = groupByKey[key];
-      if (!group) {
-        group = groupByKey[key] = { key: key, name: x.disp || x.model, rows: [] };
-        modelGroups.push(group);
-      }
-      group.rows.push(x);
-    });
-    map.groupOpen = map.groupOpen || Object.create(null);
-
-    var h = pageHead('My models',
-      'One name of yours, served by every provider you map to it — and only those. In failover order the first provider answers, and a rate limit, a dead key or a server error on it moves the same request to the next one. If the whole chain fails, the request fails: it is never answered by a model you did not map.',
-      '<span class="eyebrow">' + routes.length + ' name' + (routes.length === 1 ? '' : 's') + '</span>');
-
-    h += '<div class="body">';
-    // Aliases first, because an alias resolves before any model name: a caller
-    // who asks for one never reaches the model it happens to share a name
-    // with. The list answers per hop -- which service, which model, whether it
-    // can answer right now -- since "deepseek-v4.1" is only meaningful as the
-    // chain behind it.
-    var aliases = (d.routes && d.routes.length ? d.routes : (d.config && d.config.aliases) || []);
-    var byProvider = {};
-    d.providers.forEach(function (p) { byProvider[p.provider_id] = p; });
-    var hopOf = function (pair) {
-      var cut = pair.indexOf('/');
-      if (cut < 0) return null;
-      var pid = pair.slice(0, cut), mid = pair.slice(cut + 1);
-      var p = byProvider[pid];
-      var m = p && (p.models || []).filter(function (x) { return x.model_id === mid; })[0];
-      return { provider_id: pid, model_id: mid, display_name: p && p.display_name || pid, provider: p, model: m || null };
-    };
-    var chainQuery = String(state.aliasChainQuery || '').trim().toLowerCase();
-    var chainSort = state.aliasChainSort || 'order';
-    var totalChainRows = 0;
-    var visibleChainRows = 0;
-    var aliasEntries = aliases.map(function (a) {
-      var hops = String(a.match || '').split(/[\s,]+/).filter(Boolean).map(function (pair, i) {
-        var hop = hopOf(pair);
-        var provider = hop && hop.provider;
-        var serviceOn = !!(provider && provider.enabled);
-        var modelOn = !!(hop && hop.model && hop.model.enabled);
-        var keyless = !!(provider && provider.keyless);
-        var keyCount = Number(provider && provider.key_count) || 0;
-        var hasKeyHealth = !!(provider && Object.prototype.hasOwnProperty.call(usableKeys, hop.provider_id));
-        var usableCount = hasKeyHealth ? usableKeys[hop.provider_id] : 0;
-        var keyState = !provider ? 'unknown' : keyless ? 'keyless' : !keyCount ? 'missing'
-          : hasKeyHealth ? (usableCount ? 'ready' : 'inactive') : 'unchecked';
-        var keyLabel = keyState === 'keyless' ? 'Keyless'
-          : keyState === 'missing' ? 'No key'
-          : keyState === 'ready' ? usableCount + '/' + keyCount + ' keys usable'
-          : keyState === 'inactive' ? '0/' + keyCount + ' keys usable'
-          : keyState === 'unchecked' ? keyCount + ' configured · unchecked' : 'Unknown';
-        var providerName = hop ? hop.display_name : 'unknown service';
-        var modelName = hop && hop.model && hop.model.display_name || hop && hop.model_id || pair;
-        return {
-          pair: pair, index: i, hop: hop, serviceOn: serviceOn, modelOn: modelOn,
-          keyless: keyless, keyCount: keyCount, usableCount: usableCount, keyState: keyState, keyLabel: keyLabel,
-          providerName: providerName, modelName: modelName,
-          search: [providerName, hop && hop.provider_id, hop && hop.model_id, modelName, pair].join(' ').toLowerCase()
-        };
-      });
-      var servicesOn = hops.filter(function (row) { return row.serviceOn; }).length;
-      var modelsOn = hops.filter(function (row) { return row.modelOn; }).length;
-      var keyCounts = { ready: 0, missing: 0, inactive: 0, unchecked: 0, keyless: 0, unknown: 0 };
-      hops.forEach(function (row) { keyCounts[row.keyState] = (keyCounts[row.keyState] || 0) + 1; });
-      totalChainRows += hops.length;
-      var aliasSearch = (String(a.alias || '') + ' ' + String(a.title || '')).toLowerCase().indexOf(chainQuery) !== -1;
-      var visible = !chainQuery || aliasSearch ? hops.slice() : hops.filter(function (row) {
-        return row.search.indexOf(chainQuery) !== -1;
-      });
-      if (chainSort === 'provider') {
-        visible.sort(function (a, b) {
-          return a.providerName.localeCompare(b.providerName, undefined, { numeric: true, sensitivity: 'base' }) || a.index - b.index;
-        });
-      } else if (chainSort === 'model') {
-        visible.sort(function (a, b) {
-          return a.modelName.localeCompare(b.modelName, undefined, { numeric: true, sensitivity: 'base' }) || a.index - b.index;
-        });
-      }
-      if (chainQuery && !aliasSearch && !visible.length) return null;
-      visibleChainRows += visible.length;
-      return { alias: a, hops: hops, visible: visible, servicesOn: servicesOn, modelsOn: modelsOn, keyCounts: keyCounts };
-    }).filter(Boolean);
-    // The bands live in their own sidebar column beside the list (.split is
-    // 2fr list / 1fr bands, stacking on narrow screens), so only that wrapper
-    // is opened when there is anything to tag.
-    if (aliases.length) h += '<div class="split">';
-    h += '<section class="alist"><div class="alist-head">' +
-      '<h2>Your models</h2><span class="eyebrow">own names — resolved before any model name</span>' +
-      '<button class="primary" id="btnMapNew" style="margin-left:auto">Add new mapping</button></div>';
-    if (!aliases.length) {
-      h += '<div class="acard"><p class="hint" style="margin:0">Nothing mapped yet. Add a model name — ' +
-        (d.providers.length ? 'onto the services that carry it' : 'after adding a service under Services') +
-        ' — and a client calling that name fails over between them, and only them.</p></div></section>';
-    } else {
-      h += '<div class="alias-tools">' +
-        '<label class="field">Search providers or models<input id="aliasChainSearch" type="search" value="' + esc(state.aliasChainQuery) +
-        '" placeholder="Provider name, model ID, or model name" autocomplete="off"></label>' +
-        '<label class="field">Sort chain<select id="aliasChainSort">' +
-        '<option value="order"' + (chainSort === 'order' ? ' selected' : '') + '>Saved serving order</option>' +
-        '<option value="provider"' + (chainSort === 'provider' ? ' selected' : '') + '>Provider name A–Z</option>' +
-        '<option value="model"' + (chainSort === 'model' ? ' selected' : '') + '>Model name A–Z</option>' +
-        '</select></label>' +
-        '<span class="eyebrow alias-count">' + fmt(visibleChainRows) + ' of ' + fmt(totalChainRows) +
-        ' provider' + (totalChainRows === 1 ? '' : 's') + '</span></div>' +
-        '<p class="hint tight alias-sort-note">Sorting changes only this view; order numbers show the saved failover order.</p>';
-      if (!aliasEntries.length) {
-        h += '<div class="acard"><p class="hint" style="margin:0">No mapped models or providers match that search.</p></div>';
-      }
-      aliasEntries.forEach(function (entry) {
-        var a = entry.alias;
-        var hops = entry.hops;
-        var servicesOn = entry.servicesOn;
-        var modelsOn = entry.modelsOn;
-        var keyCounts = entry.keyCounts;
-        var keySummary = [];
-        if (keyCounts.ready) keySummary.push(keyCounts.ready + ' provider' + (keyCounts.ready === 1 ? ' has' : 's have') + ' usable keys');
-        if (keyCounts.inactive) keySummary.push(keyCounts.inactive + ' provider' + (keyCounts.inactive === 1 ? ' has' : 's have') + ' no usable key');
-        if (keyCounts.missing) keySummary.push(keyCounts.missing + ' provider' + (keyCounts.missing === 1 ? ' has' : 's have') + ' no key');
-        if (keyCounts.keyless) keySummary.push(keyCounts.keyless + ' keyless provider' + (keyCounts.keyless === 1 ? '' : 's'));
-        if (keyCounts.unchecked) keySummary.push(keyCounts.unchecked + ' provider' + (keyCounts.unchecked === 1 ? ' has' : 's have') + ' unchecked keys');
-        if (keyCounts.unknown) keySummary.push(keyCounts.unknown + ' provider' + (keyCounts.unknown === 1 ? ' has' : 's have') + ' unknown key status');
-        var ids = idsOf(a.match);
-        var hasOpenState = Object.prototype.hasOwnProperty.call(state.aliasChainOpen || {}, a.alias);
-        var chainOpen = hasOpenState ? !!state.aliasChainOpen[a.alias] : false;
-        h += '<div class="acard">' +
-          '<div class="acard-top"><span class="acard-alias">' + esc(a.alias) + '</span>' +
-          '<span class="acard-tag">' + esc(a.strategy || 'ordered') + '</span>' +
-          (a.bands || []).map(function (b) { return '<span class="acard-tag ok" title="Prism band">prism: ' + esc(b) + '</span>'; }).join('') +
-          '<span class="acard-tag' + (hops.length && servicesOn === hops.length ? ' ok' : ' warn') + '">Service ' + servicesOn + '/' + hops.length + ' on</span>' +
-          '<span class="acard-tag' + (hops.length && modelsOn === hops.length ? ' ok' : ' warn') + '">Model ' + modelsOn + '/' + hops.length + ' on</span>' +
-          '<span class="acard-tag key-summary">Keys: ' + esc(keySummary.join(' · ') || 'none') + '</span>' +
-          '<button type="button" class="chain-toggle" data-chain-toggle="' + esc(a.alias) + '" aria-expanded="' + chainOpen + '">' +
-          (chainOpen ? 'Hide providers' : 'Show ' + (chainQuery ? entry.visible.length + ' matches' : hops.length + ' providers')) +
-          '<span aria-hidden="true">' + ico(chainOpen ? ICON_CHEVD : ICON_CHEVR) + '</span></button>' +
-          '<span class="racts">' +
-          (a.ids === false ? '' : '<button class="ricon" data-copy="' + esc(ids.join(', ')) + '" title="Copy model ids" aria-label="Copy model ids">' + ico(ICON_COPY) + '</button>') +
-          '<button class="ricon" data-fetch-model="' + esc(a.alias) + '" title="Fetch model — every catalog provider carrying this model" aria-label="Fetch model">' + ico(ICON_FETCH) + '</button>' +
-          '<button class="ricon" data-map-edit="' + esc(a.alias) + '" title="Edit existing mapping" aria-label="Edit existing mapping">' + ico(ICON_EDIT) + '</button>' +
-          '<button class="ricon del" data-map-del="' + esc(a.alias) + '" title="Delete" aria-label="Delete">' + ico(ICON_TRASH) + '</button>' +
-          '</span></div>' +
-          (chainOpen ? '<div class="achain-wrap"><div class="achain-head" aria-hidden="true"><span>Order</span><span>Provider</span><span>Model</span><span>Service · model · key</span></div>' +
-          '<ol class="achain">' + entry.visible.map(function (row) {
-            var hop = row.hop;
-            var modelState = !hop || !hop.model ? 'Missing' : row.modelOn ? 'On' : 'Off';
-            var serviceState = !hop || !hop.provider ? 'Missing' : row.serviceOn ? 'On' : 'Off';
-            var serviceClass = row.serviceOn ? ' on' : ' off';
-            var modelClass = row.modelOn ? ' on' : ' off';
-            var keyClass = row.keyState === 'ready' || row.keyState === 'keyless' ? ' on'
-              : row.keyState === 'unchecked' || row.keyState === 'unknown' ? ' unknown' : ' off';
-            return '<li' + (row.serviceOn && row.modelOn ? '' : ' class="off"') + '>' +
-              '<span class="achain-order"><span class="adot ' + (row.serviceOn && row.modelOn ? 'live' : 'dead') + '"></span>' +
-              '<span class="an">' + (row.index + 1) + '</span></span>' +
-              '<span class="asvc" title="' + esc(row.providerName) + '">' + esc(row.providerName) + '</span>' +
-              '<span class="amodel-cell" title="' + esc(row.modelName) + '"><span class="amodel-title">' + esc(row.modelName) + '</span>' +
-              (hop && row.modelName !== hop.model_id ? '<code class="amodel-id">' + esc(hop.model_id) + '</code>' : '') + '</span>' +
-              '<span class="achain-meta"><span class="achain-status' + serviceClass + '" title="Provider/service enabled">' +
-              'Service ' + serviceState + '</span>' +
-              '<span class="achain-status' + modelClass + '" title="Model enabled">' +
-              'Model ' + modelState + '</span>' +
-              '<span class="achain-status key' + keyClass + '" title="' + esc(row.keyLabel) + '">' + esc(row.keyLabel) + '</span>' +
-              // A row that exists only because this chain names it: unticking
-              // it under My models is what removes it, not a delete here.
-              (hop && hop.model && hop.model.owned ? '<span class="acard-tag">chosen in My models</span>' : '') +
-              '</span></li>';
-          }).join('') + '</ol></div>' : '') +
-        '</div>';
-        // The Fetch-model list for this name: every catalog pair carrying its
-        // model, ticked to join the chain, unticked remembered as off.
-        if (state.fetchFor === a.alias && state.fetchMatches) {
-          h += '<div class="rfetch" style="margin:0">' +
-            '<div class="rfetch-h">Same model in the catalog <span class="faint">— every provider of this model is ticked for you; untick the ones to leave out, then Apply. A pair whose service has no key yet is skipped until you add one.</span>' +
-              '<span style="margin-left:auto;white-space:nowrap"><button type="button" class="linkish" id="btnFetchAll">Tick all</button>' +
-              ' · <button type="button" class="linkish" id="btnFetchNone">Untick all</button></span></div>' +
-            '<div class="rfetch-list">' + state.fetchMatches.map(function (m) {
-              return '<label class="rfetch-i">' +
-                // New arrivals are ticked: the list is opened to say "every
-                // provider of this model, please". Only a pair the operator
-                // switched off before stays out until it is ticked back.
-                '<input type="checkbox" class="fetch-pair" data-pair="' + esc(m.pair) + '"' + (m.state !== 'off' ? ' checked' : '') + ' style="width:auto">' +
-                '<code>' + esc(m.pair) + '</code>' +
-                '<span class="faint">' + esc(m.provider_name) +
-                (m.tools ? ' · tools' : '') + (m.vision ? ' · vision' : '') + (m.reasoning ? ' · reasoning' : '') +
-                (m.context_window ? ' · ' + Math.round(m.context_window / 1000) + 'k' : '') + '</span>' +
-                (m.state === 'new' ? '<span style="font-size:11px;color:var(--ok)">new in catalog</span>' : m.state === 'off' ? '<span class="faint" style="font-size:11px">off</span>' : '') +
-                '</label>';
-            }).join('') + '</div>' +
-            '<div class="rfetch-f"><button class="primary" id="btnFetchApply">Apply</button>' +
-            '<button class="secondary" id="btnFetchClose">Close</button></div>' +
-            '</div>';
-        }
-      });
-      h += '<p class="hint tight">A client only ever sends and receives the name on the left. The services behind it — yours alone to know — answer in this order' +
-        (aliases.some(function (a) { return a.ids; }) ? ', and the alias also answers to the upstream ids in its chain' : '') +
-        '. Exact alias → exact model id → normalized key → wildcard → fallback: that is the order the router resolves in, and the one above it is never reached when an alias matches.</p>' +
-        '<p class="hint tight">Claude Code only lists models whose id contains <code class="inline">claude</code> or <code class="inline">anthropic</code> — ' +
-        'an alias named that way is how a free model reaches its <code class="inline">/model</code> picker.</p></section>';
-      // Prism bands: the wrap between prism and the providers. Prism picks a
-      // band per task, then serves from the models tagged for it — attach a
-      // model here and prism reaches for it in that band; detach it and
-      // prism stops. One model can sit in several bands at once. Sidebar
-      // column: band label above its chips so the narrow column reads well.
-      h += '<aside class="panel" style="align-self:start"><div class="panel-head"><h3>Prism bands</h3>' +
-        infoBtn('prism → band → tagged My models → provider chains. Click a model to attach it to that band or detach it again.', 'flex:1 1 100%') +
-        '</div><div class="panel-pad"><p class="hint tight" style="margin-top:0">Strong for hard work, Mid for everyday turns, Small for quick ones — prism chooses per task and per reasoning effort. Attach the models each band should serve from; untagged models are still there when a client names them directly.</p>' +
-        ['strong', 'mid', 'small'].map(function (band) {
-          var chips = aliases.map(function (a) {
-            var on = (a.bands || []).indexOf(band) !== -1;
-            return '<button type="button" class="filter" data-band-toggle="' + esc(a.alias) + '|' + band + '" aria-pressed="' + on + '" title="' + esc(a.alias + ' is ' + (on ? 'in' : 'not in') + ' the ' + band + ' band — click to ' + (on ? 'detach' : 'attach')) + '">' + esc(a.title || a.alias) + '</button>';
-          }).join(' ');
-          return '<div style="margin-top:10px"><span class="eyebrow" style="display:block;margin-bottom:6px">' + band + '</span><div class="map-filter-chips">' + chips + '</div></div>';
-        }).join('') +
-        '</div></aside>' +
-        '</div>';
-    }
-
-    var strategies = [
-      ['ordered', 'Failover, in this order'],
-      ['round_robin', 'Round robin (spread load)'],
-      ['quota_aware', 'Budget-aware — skip a backend whose rpm/rpd is spent'],
-      ['lowest_latency', 'Fastest measured first']
-    ];
-
-    var chain;
-    if (!map.selected.length) {
-      chain = '<p class="hint">Nothing mapped yet. Find the model below, in one service or across all of them, and tick every provider you want to serve it.</p>';
-    } else {
-      chain = '<div class="map-chain serve">' + map.selected.map(function (pair, i) {
-        var hit = byPair[pair];
-        var label = hit ? hit.model : pair;
-        var isOff = map.off.indexOf(pair) !== -1;
-        // Only a pair that is ON can be a problem: an off one is not tried at
-        // all, so its missing key is not a warning about this name.
-        var warn = !isOff && !canServe(pair);
-        var why = isOff ? ' — switched off here: not tried by any request'
-          : !hit ? ' — not in this catalog any more'
-          : !hit.switchedOn ? ' — service switched off'
-          : !canServe(pair) ? ' — no usable key for this service' : '';
-        var detail = hit
-          ? (hit.free ? 'free' : 'paid') +
-            ' · context ' + (hit.ctx ? Math.round(hit.ctx / 1000) + 'k' : 'unknown') +
-            (hit.tools ? ' · tools' : '') + (hit.vision ? ' · vision' : '') + (hit.reasoning ? ' · reasoning' : '')
-          : pair;
-        var w = map.weights[pair];
-        CHIPINFO[(map.editing || map.name || '') + '|' + pair] = chipInfo(pair, (map.editing || map.name || 'this model'), i + 1, map.selected.length, isOff, hit, canServe(pair), (w == null ? null : w), map.strategy);
-        return '<span class="map-chip' + (isOff ? ' is-off' : '') + '" data-chip="' + esc((map.editing || map.name || '') + '|' + pair) + '" title="' + esc(pair + why + ' — click for details') + '">' +
-          '<span class="ord">' + (i + 1) + '</span>' +
-          '<span class="mc">' + (hit
-            ? '<span class="prov"' + (warn ? ' style="color:var(--warn)"' : '') + '>' + esc(hit.pname) + '</span>' +
-              '<code class="mdl"' + (warn ? ' style="color:var(--warn)"' : '') + '>' + esc(label) + '</code>'
-            : '<code' + (warn ? ' style="color:var(--warn)"' : '') + '>' + esc(label) + '</code>') +
-          '<span class="mp">' + esc(detail) + '</span></span>' +
-          // The share of this name's traffic this backend should take. Only
-          // read by round robin and budget-aware; in an ordered chain the list
-          // above IS the order and a weight would mean nothing.
-          '<input class="map-weight" data-map-weight="' + i + '" inputmode="numeric" min="1" max="20" value="' +
-          (w == null ? '' : esc(w)) + '" placeholder="1" aria-label="Weight for ' + esc(label) +
-          '" title="Share of the traffic — 3 against 1 takes three turns for every one" style="width:38px;padding:2px 4px;text-align:center;font:inherit;font-size:11px;background:transparent;color:inherit;border:1px solid var(--border);border-radius:6px">' +
-          '<button type="button" class="map-on" data-map-power="' + i + '" aria-pressed="' + (!isOff) +
-          '" aria-label="' + (isOff ? 'Switch on ' : 'Switch off ') + esc(label) + '">' + (isOff ? 'off' : 'on') + '</button>' +
-          '<button type="button" data-map-up="' + i + '" aria-label="Move up"' + (i === 0 ? ' disabled' : '') + '>\u2191</button>' +
-          '<button type="button" data-map-down="' + i + '" aria-label="Move down"' + (i === map.selected.length - 1 ? ' disabled' : '') + '>\u2193</button>' +
-          '<button type="button" data-map-remove="' + i + '" aria-label="Remove">\u2715</button>' +
-          '</span>';
-      }).join('') + '</div>';
-    }
-
-    // Counted, not guessed: a mapping is only as good as the credentials behind
-    // the services it names. Pairs switched off are excluded -- they are not
-    // part of the chain, so their missing key is not this name's problem.
-    var unready = [];
-    var offCount = 0;
-    map.selected.forEach(function (pair) {
-      if (map.off.indexOf(pair) !== -1) { offCount++; return; }
-      var hit = byPair[pair];
-      if (!hit) return;
-      if (!canServe(pair)) unready.push(hit.pname + (hit.switchedOn === false ? ' (service off)' : ''));
-    });
-    if (unready.length) {
-      chain += '<p class="hint tight" style="color:var(--warn)">No usable key yet for: ' + esc(unready.join(', ')) +
-        ' — skipped automatically; each request goes straight to the next provider. Add a key under <strong>Services</strong> and it rejoins on its own.</p>';
-    }
-    if (offCount) {
-      chain += '<p class="hint tight">' + offCount + ' provider' + (offCount === 1 ? '' : 's') +
-        ' switched off here — not tried by any request. Save to apply.</p>';
-    }
-
-    // What the ticked models support, until the operator says otherwise: a
-    // capability is claimed only when every switched-on pair carries it, so
-    // failover never lands somewhere the promise does not hold.
-    var selHits = map.selected.filter(function (p) { return map.off.indexOf(p) === -1; })
-      .map(function (p) { return byPair[p]; }).filter(Boolean);
-    var derivedCaps = {
-      tools: selHits.length > 0 && selHits.every(function (h) { return h.tools; }),
-      vision: selHits.length > 0 && selHits.every(function (h) { return h.vision; }),
-      reasoning: selHits.length > 0 && selHits.every(function (h) { return h.reasoning; })
-    };
-    var capTools = map.capsTouched ? map.tools : derivedCaps.tools;
-    var capVision = map.capsTouched ? map.vision : derivedCaps.vision;
-    var capReasoning = map.capsTouched ? map.reasoning : derivedCaps.reasoning;
-
-    function renderPickerRow(x) {
-      var pinned = map.selected.indexOf(x.pair) !== -1;
-      var keyLabel = x.keyless ? 'Keyless' : !x.keys ? 'No key'
-        : x.keysUsable == null ? x.keys + ' key' + (x.keys === 1 ? '' : 's') + ' · unchecked'
-        : x.keysUsable + '/' + x.keys + ' keys usable';
-      var keyTone = x.keyless ? ' neutral' : !x.keys || x.keysUsable === 0 ? ' off'
-        : x.keysUsable == null ? ' unknown' : ' on';
-      var keyTitle = x.keyless ? 'This provider does not require an API key'
-        : !x.keys ? 'No API key is configured for this provider'
-        : x.keysUsable == null ? 'API keys are configured; current key health is not available'
-        : x.keysUsable + ' of ' + x.keys + ' configured API keys are usable; disabled or rejected keys are excluded';
-      return '<label class="map-item' + (pinned ? ' pinned' : '') + '"><input type="checkbox" data-map-toggle="' + esc(x.pair) + '"' +
-        ' aria-label="' + (pinned ? 'Remove ' : 'Add ') + esc(x.disp || x.model) + ' from ' + esc(x.pname) + '"' +
-        (pinned ? ' checked' : '') + '>' +
-        '<span class="mm"><span class="map-identity"><span class="map-model-name">' + esc(x.disp || x.model) + '</span>' +
-        (x.disp && x.disp !== x.model ? '<code class="map-model-id">' + esc(x.model) + '</code>' : '') +
-        '</span><span class="map-provider"><span class="map-provider-name">' + esc(x.pname) + '</span><code>' + esc(x.provider) + '</code></span>' +
-        '<span class="map-facts">' + (x.free ? 'free' : 'paid') +
-        ' · context ' + (x.ctx ? Math.round(x.ctx / 1000) + 'k' : 'unknown') +
-        (x.tools ? ' · tools' : '') + (x.vision ? ' · vision' : '') + (x.reasoning ? ' · reasoning' : '') +
-        (x.alt > 1 ? ' · <button type="button" class="linkish" data-map-same="' + esc(x.keyword || x.key) + '">' + x.alt + ' places carry it</button>' : '') +
-        '</span></span><span class="map-statuses">' +
-        '<span class="map-state' + (x.switchedOn ? ' on' : ' off') + '" title="Provider/service ' + (x.switchedOn ? 'enabled' : 'disabled') + '">' +
-        'Service ' + (x.switchedOn ? 'On' : 'Off') + '</span>' +
-        '<span class="map-state' + (x.modelOn ? ' on' : ' off') + '" title="Model ' + (x.modelOn ? 'enabled' : 'disabled') + '">' +
-        'Model ' + (x.modelOn ? 'On' : 'Off') + '</span>' +
-        '<span class="map-state key' + keyTone + '" title="' + esc(keyTitle) + '">' + esc(keyLabel) + '</span>' +
-        '</span></label>';
-    }
-
-    var formOpen = !!map.editing || !!map.open;
-    var editor = '<div class="panel" id="mapFormPanel"' + (formOpen ? '' : ' style="display:none"') +
-      '><div class="panel-head"><div class="map-editor-heading">' +
-      '<span class="map-editor-mode ' + (map.editing ? 'edit' : 'new') + '">' +
-      (map.editing ? 'EDITING EXISTING MAPPING' : 'CREATING NEW MAPPING') + '</span>' +
-      '<h3>' + (map.editing ? 'Edit "' + esc(map.editing) + '"' : 'Create a model mapping') + '</h3>' +
-      '<p>' + (map.editing
-        ? 'Changes will update this existing name and its provider chain.'
-        : 'Create a new name, then choose the providers and models that serve it.') + '</p>' +
-      '</div>' + infoBtn('yours, not the catalog\'s', 'flex:1 1 100%') +
-      '<button type="button" class="ricon map-editor-close" data-map-cancel title="Close editor" aria-label="Close editor">' + ico(ICON_X) + '</button></div>' +
-      '<div class="panel-pad" style="padding-top:0">' +
-      '<div class="form-grid">' +
-      '<label class="field" style="grid-column:span 3">Your model name<input id="mapName" value="' + esc(map.name) + '" placeholder="deepseek" autocomplete="off"></label>' +
-      '<label class="field" style="grid-column:span 3">On failure<select id="mapStrategy">' + strategies.map(function (s) {
-        return '<option value="' + s[0] + '"' + (map.strategy === s[0] ? ' selected' : '') + '>' + s[1] + '</option>';
-      }).join('') + '</select></label>' +
-      // What the model is, as a customer reads it: a name of its own, a
-      // description, the context it really carries and what this gateway
-      // charges. The catalog describes what a provider lists; only you know what
-      // you sell, so these are yours and every one is optional.
-      '<label class="field" style="grid-column:span 4">Display name<input id="mapTitle" value="' + esc(map.title) + '" placeholder="DeepSeek V4.1 Flash" autocomplete="off"></label>' +
-      '<label class="field" style="grid-column:span 2">Context (tokens)<input id="mapCtx" value="' + esc(map.ctx) + '" inputmode="numeric" placeholder="1048576"></label>' +
-      '<label class="field" style="grid-column:span 2">Price in / 1M<input id="mapPriceIn" value="' + esc(map.priceIn) + '" inputmode="decimal" placeholder="0.03"></label>' +
-      '<label class="field" style="grid-column:span 2">Price out / 1M<input id="mapPriceOut" value="' + esc(map.priceOut) + '" inputmode="decimal" placeholder="0.15"></label>' +
-      '<label class="field" style="grid-column:span 2">Description<input id="mapDesc" value="' + esc(map.desc) + '" placeholder="what it is good for" autocomplete="off"></label>' +
-      '</div>' +
-      '<div class="row-form" style="margin-top:10px;align-items:center">' +
-      '<span class="eyebrow" style="flex:0 0 auto">Supports</span>' + infoBtn('from the ticked models until you change it', 'flex:1 1 100%;order:99') +
-      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap"><input type="checkbox" id="mapTools"' + (capTools ? ' checked' : '') + ' style="width:auto"> tools</label>' +
-      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap"><input type="checkbox" id="mapVision"' + (capVision ? ' checked' : '') + ' style="width:auto"> vision</label>' +
-      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap"><input type="checkbox" id="mapReasoning"' + (capReasoning ? ' checked' : '') + ' style="width:auto"> reasoning</label>' +
-      '</div>' +
-      '<div class="row-form" style="margin-top:10px;align-items:center">' +
-      '<span class="eyebrow" style="flex:0 0 auto">Prism bands</span>' + infoBtn('Which prism bands serve this model: prism picks a band per task (small / mid / strong), then serves from the models tagged for it. One model can carry several tags.', 'flex:1 1 100%;order:99') +
-      ['strong', 'mid', 'small'].map(function (b) {
-        return '<label style="display:flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap"><input type="checkbox" id="mapBand-' + b + '"' + ((map.bands || []).indexOf(b) !== -1 ? ' checked' : '') + ' style="width:auto"> ' + b + '</label>';
-      }).join('') +
-      '</div>' +
-      '<div class="row-form" style="margin-top:10px;align-items:center">' +
-      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap"><input type="checkbox" id="mapIds"' +
-      (map.ids ? ' checked' : '') + ' style="width:auto"> Also answer to the model ids</label>' + infoBtn('A client asks for this name exactly as a catalog model: <code class="inline">"model": "deepseek"</code> — your name resolves first. Also answering to the model ids means an SDK with its own list gets this failover without adopting your name.', 'flex:1 1 100%;order:99') +
-      '</div>' +
-      '<div style="margin-top:16px"><div class="eyebrow" style="margin-bottom:7px">Serving order' +
-      (map.selected.length ? ' · ' + (map.selected.length - offCount) + ' of ' + map.selected.length + ' switched on' : '') + infoBtn('Weight = turns this backend takes under round robin / budget-aware; blank is even. An ordered chain ignores weights and follows the list.') + '</div>' + chain +
-      '</div>' +
-      // The picker: what the services under Services carry, searched and
-      // narrowed until the rows left are the ones worth ticking. Filters only
-      // ever hide a row -- a ticked pair is in the chain above whatever the
-      // filter says, and saving never reads this list.
-      '<div class="map-pick">' +
-      '<div class="row-form" style="margin-top:16px;align-items:center">' +
-      '<label class="field">Search models and providers<input type="search" id="mapPickSearch" value="' + esc(map.q) + '" placeholder="Model name, model ID, or provider" autocomplete="off"></label>' +
-      '<label class="field" style="flex:1 1 210px">Provider<select id="mapPickProv">' +
-      '<option value="|"' + (pick.only ? '' : ' selected') + '>All services · ' + d.providers.length + '</option>' +
-      d.providers.slice().sort(function (a, b) {
-        return String(a.display_name || a.provider_id).localeCompare(String(b.display_name || b.provider_id));
-      }).map(function (p) {
-        // Two kinds of answer: a service and nothing else ("what does it
-        // carry"), or a service and one of its models ("who else carries
-        // this one"). The value carries both, so a re-render keeps it.
-        var every = flat.filter(function (x) { return x.provider === p.provider_id; });
-        return '<option value="' + esc(p.provider_id + '|') + '"' + (pick.provider === p.provider_id && !pick.only ? ' selected' : '') + '>' +
-          esc(p.display_name || p.provider_id) + ' · ' + every.length + '</option>' +
-          (pick.provider === p.provider_id && pick.model
-            ? '<option value="' + esc(map.pair || '') + '" selected>↳ ' + esc(pick.model) + ' only</option>' : '');
-      }).join('') +
-      '</select></label>' +
-      '<button class="secondary" id="btnMapAddAll"' + (rows.length ? '' : ' disabled') + '>Add ' + (rows.length === 1 ? 'this one' : 'all ' + rows.length) + '</button>' +
-      '<button class="secondary" id="btnMapClear">Clear</button>' + infoBtn('Ticked rows are in the chain above; unticked rows stay out and keep their place there. Filters only narrow this list — they never change the chain.', 'flex:1 1 100%;order:99') +
-      '</div>' +
-      '<div class="map-filter-toolbar">' +
-      '<div class="map-filter-chips">' +
-      '<button class="filter" data-mapcap="tools" aria-pressed="' + (!!pick.caps.tools) + '">Tools</button>' +
-      '<button class="filter" data-mapcap="vision" aria-pressed="' + (!!pick.caps.vision) + '">Vision</button>' +
-      '<button class="filter" data-mapcap="reasoning" aria-pressed="' + (!!pick.caps.reasoning) + '">Reasoning</button>' +
-      '<button class="filter" data-mapcap="off" aria-pressed="' + (!!pick.caps.off) + '" title="Service or model is off, or no usable key is available">Can\'t answer yet</button>' +
-      '</div>' +
-      '<div class="map-filter-controls">' +
-      selectHtml('mapPickServe', 'Can answer', 'Any state', [['ready', 'ready to serve'], ['nokey', 'no usable key yet'], ['on', 'service switched on']], pick.serve === 'any' ? '' : pick.serve, 'serve') +
-      selectHtml('mapPickCost', 'Cost', 'Free and paid', [['free', 'free'], ['lt05', 'under $0.50 / 1M'], ['lt2', 'under $2 / 1M'], ['gte2', '$2 / 1M and up'], ['unset', 'not priced']], pick.cost === 'all' ? '' : pick.cost, 'cost') +
-      selectHtml('mapPickCtx', 'Minimum context', 'Context: any', CTX_FLOORS, pick.minCtx ? String(pick.minCtx) : '', 'minCtx') +
-      selectHtml('mapPickSort', 'Sort', 'Sort by…', [['name', 'model name A–Z'], ['provider', 'provider A–Z'], ['price', 'cheapest first'], ['ctx', 'largest context']], pick.sort, 'sort') +
-      '<span class="eyebrow tally">' + fmt(rows.length) + ' of ' + fmt(flat.length) + '</span></div></div>' +
-      // Ticking the one service a named model belongs to shows that model
-      // again: the filter is a question ("what else carries it?"), never a way
-      // to lose the pair being edited.
-      (pick.only ? '<p class="hint tight">Showing only <code class="inline">' + esc(map.pair) + '</code> — ' +
-        '<button type="button" class="linkish" id="mapPickAny">back to every service</button>.</p>' : '') +
-      '<div class="map-list" role="group" aria-label="Available models">' +
-      '<div class="map-list-head" aria-hidden="true"><span></span><span class="map-columns"><span>Model</span><span>Provider</span></span><span>Status</span></div>' +
-      (modelGroups.length ? modelGroups.map(function (group) {
-        var open = !!map.groupOpen[group.key];
-        var providerIds = Object.create(null);
-        var serviceOn = 0, modelOn = 0, keyUsable = 0, noKey = 0, keyless = 0, keyInactive = 0, keyUnchecked = 0;
-        var selected = 0;
-        group.rows.forEach(function (x) {
-          providerIds[x.provider] = true;
-          if (x.switchedOn) serviceOn++;
-          if (x.modelOn) modelOn++;
-          if (map.selected.indexOf(x.pair) !== -1) selected++;
-          if (x.keyless) keyless++;
-          else if (!x.keys) noKey++;
-          else if (x.keysUsable == null) keyUnchecked++;
-          else if (x.keysUsable > 0) keyUsable++;
-          else keyInactive++;
-        });
-        var providers = Object.keys(providerIds).length;
-        var keySummary = [];
-        if (keyUsable) keySummary.push(keyUsable + ' provider' + (keyUsable === 1 ? ' has' : 's have') + ' usable keys');
-        if (keyInactive) keySummary.push(keyInactive + ' provider' + (keyInactive === 1 ? ' has' : 's have') + ' no usable key');
-        if (noKey) keySummary.push(noKey + ' provider' + (noKey === 1 ? ' has' : 's have') + ' no key');
-        if (keyless) keySummary.push(keyless + ' keyless provider' + (keyless === 1 ? '' : 's'));
-        if (keyUnchecked) keySummary.push(keyUnchecked + ' provider' + (keyUnchecked === 1 ? ' has' : 's have') + ' unchecked keys');
-        var first = group.rows[0];
-        return '<section class="map-model-group">' +
-          '<button type="button" class="map-group-toggle" data-model-group-toggle="' + esc(group.key) + '" aria-expanded="' + open + '">' +
-          '<span class="map-group-identity"><span class="map-group-name">' + esc(group.name) + '</span>' +
-          (group.name !== first.model ? '<code>' + esc(first.model) + '</code>' : '') + '</span>' +
-          '<span class="map-group-health">' +
-          '<span class="map-state' + (serviceOn === group.rows.length ? ' on' : ' off') + '">Service ' + serviceOn + '/' + group.rows.length + ' on</span>' +
-          '<span class="map-state' + (modelOn === group.rows.length ? ' on' : ' off') + '">Model ' + modelOn + '/' + group.rows.length + ' on</span>' +
-          '<span class="map-group-keys">Keys: ' + esc(keySummary.join(' · ') || 'none') + '</span></span>' +
-          '<span class="map-group-count">' + providers + ' provider' + (providers === 1 ? '' : 's') +
-          ' · ' + selected + ' selected' + '<span class="map-group-chevron" aria-hidden="true">' + ico(open ? ICON_CHEVD : ICON_CHEVR) + '</span></span>' +
-          '</button>' +
-          (open ? '<div class="map-group-rows">' + group.rows.map(renderPickerRow).join('') + '</div>' : '') +
-          '</section>';
-      }).join('') : '<div class="panel-pad"><p class="hint">Nothing matches. Widen the filters, or search for part of a model id — ' +
-        (d.providers.length ? 'the rows come from the services under <strong>Services</strong>.' : 'first add a service under <strong>Services</strong>.') + '</p></div>') + '</div>' +
-      (rows.length > shown.length ? '<p class="hint tight">Showing the first ' + shown.length + ' of ' + rows.length + ' matches — narrow the search to see the rest.</p>' : '') +
-      '</div>' +
-      '<div class="map-editor-actions">' +
-      '<button type="button" class="secondary" data-map-cancel>Cancel</button>' +
-      '<button type="button" class="primary" id="btnMapSave">' + (map.editing ? 'Save mapping changes' : 'Create mapping') + '</button>' +
-      '</div></div></div>';
-
-    // The names and their chains are at the top of the page; the editor comes
-    // last, above the hint that says what a name means.
-    h += editor;
-    h += '</div>';
-    return h;
-  }
-
   /* ================= playground ================= */
 
   // One real request through this gateway, from the panel.
@@ -3276,11 +2496,12 @@ export const CLIENT = String.raw`
     var ready = d.providers.filter(function (x) { return x.enabled && (x.keyless || x.key_count); });
     var msgs = p.messages || [];
 
-    // The picker offers only this install's own names — auto plus the models
-    // under My models — by their display names. What stands behind a name
-    // (the upstream ids, the catalog) stays in the alias map, not in a chat
-    // box: a 400-row native dropdown is neither searchable nor responsive,
-    // and the names this install exists to test are the ones in front.
+    // The picker offers only this install's own names — prism plus the model
+    // names this gateway serves — by their display names. What stands behind a
+    // name (the upstream ids, the catalog) stays in the alias map, not in a
+    // chat box: a 400-row native dropdown is neither searchable nor
+    // responsive, and the names this install exists to test are the ones in
+    // front.
     var own = (d.routes || []).map(function (r) {
       return { value: r.alias, label: (r.title && String(r.title).trim()) || r.alias };
     }).filter(function (o) { return o.value && o.value !== 'prism'; });
@@ -3323,7 +2544,7 @@ export const CLIENT = String.raw`
           return '<button type="button" class="chat-opt' + (sel ? ' selected' : '') + '" data-playmodel="' + esc(o.value) + '" data-search="' + esc((o.label + ' ' + o.value).toLowerCase()) + '">' +
             '<span>' + esc(o.label) + '</span>' + (sel ? '<span class="chat-opt-check">✓</span>' : '') + '</button>';
         }).join('') +
-        (!own.length ? '<div class="chat-menu-empty">No models yet — add one under My models.</div>' :
+        (!own.length ? '<div class="chat-menu-empty">No model names yet — this gateway serves its catalog until you add one.</div>' :
           (!pickList.length ? '<div class="chat-menu-empty">No model matches “' + esc(p.pickerQuery) + '”.</div>' : '')) +
         '<div class="chat-menu-empty q" style="display:none">No model matches.</div>' +
         '</div></div>' : '') +
@@ -3733,10 +2954,10 @@ export const CLIENT = String.raw`
         '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;margin-top:8px">' +
         '<input type="checkbox" id="hideUpstream" style="width:auto"' + (d.settings.hide_upstream ? ' checked' : '') + '> Hide upstream names from customers</label>' +
         '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;margin-top:8px">' +
-        '<input type="checkbox" id="prismOwnOnly" style="width:auto"' + (d.settings.prism_own_only ? ' checked' : '') + '> Prism serves My models only</label>' +
+        '<input type="checkbox" id="prismOwnOnly" style="width:auto"' + (d.settings.prism_own_only ? ' checked' : '') + '> Prism serves your model names only</label>' +
         '<div class="row-form" style="margin-top:14px"><button class="primary" id="btnSaveSettings">Save routing</button></div>' +
         '<p class="hint tight"><strong>Own models only</strong> makes <code class="inline">/v1/models</code> list just <code class="inline">auto</code> and your aliases — the names you chose — and hide the catalog rows beneath them. A client\'s picker then shows only your models. What a client may ask for is unchanged: a hidden catalog model still serves when named.</p>' +
-        '<p class="hint tight"><strong>Prism serves My models only</strong> removes the catalog safety net from <code class="inline">prism</code>: every prism request resolves through the band tags under <strong>My models</strong>, and when no tagged model can answer right now the request fails with a 404 instead of being served by a catalog model you never mapped.</p>' +
+        '<p class="hint tight"><strong>Prism serves your model names only</strong> removes the catalog safety net from <code class="inline">prism</code>: every prism request resolves through the model names tagged for the band it asks for, and when no tagged name can answer right now the request fails with a 404 instead of being served by a catalog model.</p>' +
         '<p class="hint tight"><strong>Hide upstream names from customers</strong> keeps the upstream to yourself: the answer, the headers, the model list and every streamed chunk carry the model name the caller asked for, and no provider, no real model id and no hop count. The request log, the Activity tab and the health table still record the pair that answered — for you.</p>' +
         '<p class="hint tight">When the first service has been silent this long, the next one is asked in parallel and whichever answers first is served; the other is cancelled. Empty adapts to each pair (3× its usual time to first byte, 1.5–8 s, 4 s when unknown); <code class="inline">0</code> switches hedging off.</p>' +
         '<p class="hint tight"><strong>Key rotation</strong> decides which of a service\'s keys takes the next request. Round robin walks the pool in order. <strong>Least used first</strong> hands each request to the key that has spent the smallest share of its day.</p></div></div>';
@@ -3902,10 +3123,9 @@ export const CLIENT = String.raw`
   function render() {
     var d = state.data;
     if (!d) return;
-    // "routes" opens the same page as the nav's "mapping" entry: the Models tab
-    // links here ("in deepseek") and needs a name for it.
-    var tab = state.tab === 'routes' ? 'mapping' : state.tab;
-    var fn = { overview: viewOverview, services: viewServices, models: viewModels, mapping: viewMyModels, playground: viewPlay, connect: viewConnect, users: viewUsers, activity: viewActivity, reports: viewReports, settings: viewSettings }[tab] || viewOverview;
+    // A tab the panel no longer ships ("routes", the old name of the removed
+    // mapping page, or a stale URL) falls through to the Overview.
+    var fn = { overview: viewOverview, services: viewServices, models: viewModels, playground: viewPlay, connect: viewConnect, users: viewUsers, activity: viewActivity, reports: viewReports, settings: viewSettings }[state.tab] || viewOverview;
     // A re-render replaces every node, which quietly resets both scroll
     // positions to the top. On the Models page that meant every toggle
     // action (load() after it) threw the operator back to the header, and in
@@ -3940,7 +3160,7 @@ export const CLIENT = String.raw`
   // The tab lives in the URL as well as in memory, so a reload lands where the
   // operator was instead of on the Overview. replaceState, not a hash: no
   // history entry per click, no jump, and the server never sees it.
-  var TABS = ['overview', 'services', 'models', 'mapping', 'playground', 'connect', 'users', 'activity', 'reports', 'settings'];
+  var TABS = ['overview', 'services', 'models', 'playground', 'connect', 'users', 'activity', 'reports', 'settings'];
   function tabFromUrl() {
     var m = /[?&]tab=([a-z]+)/.exec(location.search || '');
     return m && TABS.indexOf(m[1]) !== -1 ? m[1] : '';
@@ -4077,7 +3297,7 @@ export const CLIENT = String.raw`
     // name and see it answer, not to let the router hide which one ran.
     on('btnPlayRandom', 'click', function () {
       var list = (state.data.routes || []).map(function (r) { return r.alias; }).filter(function (v) { return v && v !== 'prism'; });
-      if (!list.length) { toast('Add a model under My models first', true); return; }
+      if (!list.length) { toast('This gateway has no model names to test yet', true); return; }
       state.play.model = list[Math.floor(Math.random() * list.length)];
       state.play.pickerOpen = false;
       state.play.pickerQuery = '';
@@ -4414,14 +3634,6 @@ export const CLIENT = String.raw`
         });
       });
     });
-    // "3 refs carry it" on a Models card: the picker in My models, with this
-    // exact pair, so a row that exists because of a chain has its chain one
-    // click away -- tick or untick it there.
-    each('[data-model-refs]', function (b) {
-      b.addEventListener('click', function () {
-        modelPickerAt(b.getAttribute('data-model-refs'), b.getAttribute('data-model'));
-      });
-    });
     each('[data-refresh-custom]', function (b) {
       b.addEventListener('click', function () {
         var id = b.getAttribute('data-refresh-custom');
@@ -4449,484 +3661,6 @@ export const CLIENT = String.raw`
             .then(function () { toast(id + ' removed'); return load(); }));
         });
       });
-    });
-
-    /* ---- my models ---- */
-
-    each('[data-model-group-toggle]', function (b) {
-      b.addEventListener('click', function () {
-        var key = b.getAttribute('data-model-group-toggle');
-        if (!state.map.groupOpen) state.map.groupOpen = Object.create(null);
-        state.map.groupOpen[key] = b.getAttribute('aria-expanded') !== 'true';
-        render();
-      });
-    });
-    each('[data-chain-toggle]', function (b) {
-      b.addEventListener('click', function () {
-        var alias = b.getAttribute('data-chain-toggle');
-        if (!state.aliasChainOpen) state.aliasChainOpen = {};
-        state.aliasChainOpen[alias] = b.getAttribute('aria-expanded') !== 'true';
-        render();
-      });
-    });
-    var aliasChainSearch = document.getElementById('aliasChainSearch');
-    if (aliasChainSearch) {
-      aliasChainSearch.addEventListener('input', function () {
-        state.aliasChainQuery = aliasChainSearch.value;
-        render();
-        var again = document.getElementById('aliasChainSearch');
-        if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
-      });
-    }
-    var aliasChainSort = document.getElementById('aliasChainSort');
-    if (aliasChainSort) {
-      aliasChainSort.addEventListener('change', function () {
-        state.aliasChainSort = aliasChainSort.value;
-        render();
-      });
-    }
-
-    // Everything typed into the picker is re-rendered on every keystroke, so
-    // each box takes its value back and its caret with it. The rest of the
-    // picker is filters and selects, which render on change only.
-    function mapInput(id, key) {
-      var el = document.getElementById(id);
-      if (!el) return;
-      el.addEventListener('input', function () {
-        state.map[key] = el.value;
-        render();
-        var again = document.getElementById(id);
-        if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
-      });
-    }
-    mapInput('mapName', 'name');
-    mapInput('mapTitle', 'title');
-    mapInput('mapCtx', 'ctx');
-    mapInput('mapPriceIn', 'priceIn');
-    mapInput('mapPriceOut', 'priceOut');
-    mapInput('mapDesc', 'desc');
-    mapInput('mapPickSearch', 'q');
-    var mapPickProv = document.getElementById('mapPickProv');
-    if (mapPickProv) {
-      mapPickProv.addEventListener('change', function () {
-        state.map.pair = mapPickProv.value;
-        render();
-      });
-    }
-    each('[data-mapcap]', function (b) {
-      b.addEventListener('click', function () {
-        var k = b.getAttribute('data-mapcap');
-        if (!state.map.caps) state.map.caps = {};
-        state.map.caps[k] = !state.map.caps[k];
-        render();
-      });
-    });
-    each('[data-map-filt]', function (sel) {
-      sel.addEventListener('change', function () {
-        state.map[sel.getAttribute('data-map-filt')] = sel.value;
-        render();
-      });
-    });
-    // "4 places carry it": the search box becomes the model, and every
-    // service carrying it comes up -- which is the question behind the row.
-    each('[data-map-same]', function (b) {
-      b.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        state.map.q = b.getAttribute('data-map-same');
-        state.map.serve = 'any';
-        state.map.cost = 'all';
-        state.map.minCtx = '';
-        state.map.caps = {};
-        render();
-      });
-    });
-    on('mapPickAny', 'click', function () { state.map.pair = ''; render(); });
-    // Ticking a row from a service's own list is also how that model joins
-    // this install's models: the chain needs the row to exist, and a service's
-    // form does not have to be filled in again to route what it already
-    // lists. Saved before the chain is, so a Save that follows never names a
-    // pair the router cannot find.
-    function pickRow(pair) {
-      var cut = pair.indexOf('/');
-      var provider = cut === -1 ? '' : pair.slice(0, cut);
-      var model = cut === -1 ? pair : pair.slice(cut + 1);
-      var p = (state.data.providers || []).filter(function (x) { return x.provider_id === provider; })[0];
-      var m = p ? (p.models || []).filter(function (x) { return x.model_id === model; })[0] : null;
-      if (!m || m.custom) return Promise.resolve();
-      var said = {};
-      said[model] = { display_name: m.display_name, free: m.free, tools: m.tools, vision: m.vision, reasoning: m.reasoning,
-        context_window: m.context_window, input_price: m.input_price, output_price: m.output_price };
-      return api('/panel/api/models/custom', { method: 'POST', body: { pick: true, provider_id: provider, model_ids: [model], models: said } })
-        .then(function () { return null; })
-        // Rethrow, do not swallow: a Save that chains this must fail loudly if
-        // a pair could not be pinned, or it reports success for a model that
-        // will still revert to a shared row on the next catalog sync.
-        .catch(function (e) { toast('Could not add ' + model + ' to ' + provider + ': ' + e.message, true); throw e; });
-    }
-    each('[data-map-toggle]', function (el) {
-      el.addEventListener('change', function () {
-        var pair = el.getAttribute('data-map-toggle');
-        var at = state.map.selected.indexOf(pair);
-        if (at === -1) {
-          if (state.map.selected.length >= 12) {
-            toast('Twelve providers is already more than one request will ever try', true);
-            el.checked = false;
-            return;
-          }
-          // Added before it is drawn anywhere: a re-render in between would
-          // show the pair as "gone from the catalog".
-          state.data = state.data || {};
-          var cut = pair.indexOf('/');
-          var prov = (state.data.providers || []).filter(function (x) { return x.provider_id === pair.slice(0, cut); })[0];
-          var hit = prov ? (prov.models || []).filter(function (x) { return x.model_id === pair.slice(cut + 1); })[0] : null;
-          // A shared catalog row joins this install's models by being picked:
-          // pinned into custom_models so it survives a catalog sync and reads as
-          // yours. A row already custom (a service form or an earlier pick)
-          // needs no post. The earlier guard tested for an unknown row, but a picker row
-          // is drawn from the very list that guard checked, so it could never be
-          // unknown -- the post never fired on tick, and Save re-posted every
-          // shared pair on each save instead.
-          if (hit && !hit.custom) {
-            // pickRow already toasted the failure; swallow it here so the tick
-            // stays responsive. Save re-attempts every selected pair, so a miss
-            // now is not a permanent one.
-            pickRow(pair).then(function () { return state.map.selected.indexOf(pair) === -1 ? null : load(); }).catch(function () {});
-          }
-          state.map.selected.push(pair);
-          // Ticking it puts it back in the chain, so it is no longer off.
-          state.map.off = state.map.off.filter(function (p) { return p !== pair; });
-        } else {
-          state.map.selected.splice(at, 1);
-          state.map.off = state.map.off.filter(function (p) { return p !== pair; });
-        }
-        render();
-      });
-    });
-    // The per-provider switch inside the chain: off keeps the pair (and its
-    // place) but takes it out of the mapping, so no request is ever tried on it
-    // and no attempt is spent discovering that.
-    each('[data-map-power]', function (b) {
-      b.addEventListener('click', function () {
-        var pair = state.map.selected[Number(b.getAttribute('data-map-power'))];
-        if (!pair) return;
-        var at = state.map.off.indexOf(pair);
-        if (at === -1) state.map.off.push(pair);
-        else state.map.off.splice(at, 1);
-        render();
-      });
-    });
-    each('[data-map-remove]', function (b) {
-      b.addEventListener('click', function () {
-        var gone = state.map.selected.splice(Number(b.getAttribute('data-map-remove')), 1)[0];
-        state.map.off = state.map.off.filter(function (p) { return p !== gone; });
-        render();
-      });
-    });
-    each('[data-map-up]', function (b) {
-      b.addEventListener('click', function () {
-        var i = Number(b.getAttribute('data-map-up'));
-        var sel = state.map.selected;
-        if (i <= 0 || i >= sel.length) return;
-        var swap = sel[i - 1]; sel[i - 1] = sel[i]; sel[i] = swap;
-        render();
-      });
-    });
-    each('[data-map-down]', function (b) {
-      b.addEventListener('click', function () {
-        var i = Number(b.getAttribute('data-map-down'));
-        var sel = state.map.selected;
-        if (i < 0 || i >= sel.length - 1) return;
-        var swap = sel[i + 1]; sel[i + 1] = sel[i]; sel[i] = swap;
-        render();
-      });
-    });
-    on('btnMapAddAll', 'click', function () {
-      var q = String(state.map.q || '').trim().toLowerCase();
-      var added = 0;
-      (state.data.providers || []).forEach(function (p) {
-        (p.models || []).forEach(function (m) {
-          var pair = p.provider_id + '/' + m.model_id;
-          var hit = !q || pair.toLowerCase().indexOf(q) !== -1 ||
-            m.model_id.toLowerCase().indexOf(q) !== -1 ||
-            (p.display_name || '').toLowerCase().indexOf(q) !== -1;
-          if (!hit || state.map.selected.indexOf(pair) !== -1) return;
-          if (state.map.selected.length >= 12) return;
-          state.map.selected.push(pair);
-          added++;
-        });
-      });
-      toast(added ? added + ' provider' + (added === 1 ? '' : 's') + ' added to the chain' : 'Nothing new to add');
-      render();
-    });
-    // The weight box changes on blur, not on every keystroke: a re-render per
-    // character would steal focus from the input being typed into.
-    each('[data-map-weight]', function (b) {
-      b.addEventListener('change', function () {
-        var pair = state.map.selected[Number(b.getAttribute('data-map-weight'))];
-        if (!pair) return;
-        var raw = String(b.value || '').trim();
-        if (!raw) { delete state.map.weights[pair]; return; }
-        var n = Math.round(Number(raw));
-        if (!Number.isFinite(n)) { delete state.map.weights[pair]; b.value = ''; return; }
-        state.map.weights[pair] = Math.max(1, Math.min(20, n));
-        b.value = String(state.map.weights[pair]);
-      });
-    });
-    on('btnMapNew', 'click', function () {
-      state.map = { name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', open: true,
-        title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false, weights: {},
-        caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '', q: '' };
-      render();
-      var el = document.getElementById('mapName');
-      if (el) { el.focus(); el.scrollIntoView({ block: 'center' }); }
-    });
-    each('[data-map-cancel]', function (b) {
-      b.addEventListener('click', function () {
-        state.map = { name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', open: false,
-          title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false, weights: {},
-          caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '', q: '' };
-        render();
-      });
-    });
-    on('btnMapClear', 'click', function () {
-      state.map = { name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', open: true, title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false, weights: {}, caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '', q: '' };
-      render();
-    });
-    on('mapTools', 'change', function (ev) { state.map.tools = !!(ev.target || {}).checked; state.map.capsTouched = true; });
-    on('mapVision', 'change', function (ev) { state.map.vision = !!(ev.target || {}).checked; state.map.capsTouched = true; });
-    on('mapReasoning', 'change', function (ev) { state.map.reasoning = !!(ev.target || {}).checked; state.map.capsTouched = true; });
-    on('btnMapSave', 'click', function () {
-      var name = val('mapName');
-      var selected = state.map.selected.slice();
-      var editing = state.map.editing;
-      // Switched-off pairs are saved beside the chain, not inside it: the
-      // gateway resolves the alias from its match list alone, so an off pair is one the
-      // router cannot reach at all -- not a pair it tries and then abandons.
-      var off = selected.filter(function (p) { return state.map.off.indexOf(p) !== -1; });
-      var on = selected.filter(function (p) { return state.map.off.indexOf(p) === -1; });
-      if (!name) { toast('Give your model a name first', true); return; }
-      if (!on.length) { toast(off.length ? 'Switch at least one provider back on' : 'Tick at least one provider model', true); return; }
-      state.map.title = val('mapTitle');
-      state.map.desc = val('mapDesc');
-      state.map.ctx = val('mapCtx');
-      state.map.priceIn = val('mapPriceIn');
-      state.map.priceOut = val('mapPriceOut');
-      // Only the pairs still in the chain: a weight on a pair that was removed
-      // would come back with it the next time it is ticked, which is a stale
-      // number nobody intended.
-      var weights = {};
-      on.forEach(function (p) {
-        var w = state.map.weights[p];
-        if (w != null && w !== 1) weights[p] = w;
-      });
-      var save = api('/panel/api/routes', {
-        method: 'POST',
-        body: {
-          alias: name, match: on.join(', '), strategy: val('mapStrategy'), off: off,
-          weights: weights,
-          // Answering to the real ids is what makes the mapping usable by a
-          // client that never learns the operator's name.
-          ids: (document.getElementById('mapIds') || {}).checked === false ? '0' : '1',
-          title: state.map.title, desc: state.map.desc,
-          context: state.map.ctx, price_in: state.map.priceIn, price_out: state.map.priceOut,
-          tools: !!(document.getElementById('mapTools') || {}).checked,
-          vision: !!(document.getElementById('mapVision') || {}).checked,
-          reasoning: !!(document.getElementById('mapReasoning') || {}).checked,
-          bands: ['strong', 'mid', 'small'].filter(function (b) { return !!(document.getElementById('mapBand-' + b) || {}).checked; })
-        }
-      });
-      // A rename is a save plus a delete: the old name must not keep serving.
-      if (editing && editing !== name) {
-        save = save.then(function () {
-          return api('/panel/api/routes/' + encodeURIComponent(editing), { method: 'DELETE' }).catch(function () {});
-        });
-      }
-      // Pin every pair BEFORE the success message. pickRow rethrows on a failed
-      // POST, so Promise.all rejects and the save is reported as failed rather
-      // than claiming a chain that a catalog sync will quietly unpick.
-      run(document.getElementById('btnMapSave'), save.then(function () {
-        return Promise.all(on.map(pickRow));
-      }).then(function () {
-        toast('"' + name + '" serves from ' + on.length + ' provider' + (on.length === 1 ? '' : 's') +
-          (off.length ? ', ' + off.length + ' switched off' : ''));
-        state.map = { name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false, weights: {}, caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '', q: '' };
-        return load();
-      }));
-    });
-    each('[data-map-edit]', function (b) {
-      b.addEventListener('click', function () {
-        var alias = b.getAttribute('data-map-edit');
-        var r = (state.data.routes || []).filter(function (x) { return x.alias === alias; })[0];
-        if (!r) return;
-        var on = String(r.match || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
-        var off = ((state.data.mapping_off || {})[alias] || []).filter(function (p) { return on.indexOf(p) === -1; });
-        // Supports the chain models carry, for a route that never declared
-        // its own: every switched-on pair must carry the capability.
-        var provs = state.data.providers || [];
-        var dc = { tools: true, vision: true, reasoning: true };
-        var anyHit = false;
-        on.forEach(function (pair) {
-          var hit = null;
-          provs.forEach(function (p) {
-            if (hit || pair.indexOf(p.provider_id + '/') !== 0) return;
-            var mid = pair.slice(p.provider_id.length + 1);
-            (p.models || []).forEach(function (m) { if (m.model_id === mid) hit = m; });
-          });
-          if (hit) { anyHit = true; dc.tools = dc.tools && !!hit.tools; dc.vision = dc.vision && !!hit.vision; dc.reasoning = dc.reasoning && !!hit.reasoning; }
-        });
-        var declared = (r.tools != null || r.vision != null || r.reasoning != null);
-        state.map = {
-          name: r.alias,
-          strategy: r.strategy === 'first' ? 'ordered' : r.strategy,
-          // The chain is shown whole: the pairs this name serves, then the ones
-          // switched off, so the switch that put them there is one click back.
-          selected: on.concat(off),
-          off: off.slice(),
-          ids: r.ids !== false,
-          editing: r.alias,
-          open: true,
-          // The picker opens on this name's own model, every service that
-          // carries it: "who else has it?" is the question an edit asks.
-          q: idsOf(r.match)[0] || '',
-          pair: '', caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '',
-          title: r.title || '',
-          desc: r.desc || '',
-          ctx: r.ctx ? String(r.ctx) : '',
-          priceIn: r.price_in ? String(r.price_in) : '',
-          priceOut: r.price_out ? String(r.price_out) : '',
-          tools: r.tools != null ? r.tools : (anyHit ? dc.tools : false),
-          vision: r.vision != null ? r.vision : (anyHit ? dc.vision : false),
-          reasoning: r.reasoning != null ? r.reasoning : (anyHit ? dc.reasoning : false),
-          capsTouched: declared,
-          bands: (r.bands || []).slice(),
-          weights: Object.assign({}, r.weights || {})
-        };
-        render();
-        var el = document.getElementById('mapName');
-        if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
-      });
-    });
-    each('[data-band-toggle]', function (b) {
-      b.addEventListener('click', function () {
-        var parts = String(b.getAttribute('data-band-toggle') || '').split('|');
-        var alias = parts[0];
-        var band = parts[1];
-        var r = (state.data.routes || []).filter(function (x) { return x.alias === alias; })[0];
-        if (!r || !band) return;
-        var bands = (r.bands || []).slice();
-        var at = bands.indexOf(band);
-        if (at === -1) bands.push(band); else bands.splice(at, 1);
-        bands = ['strong', 'mid', 'small'].filter(function (x) { return bands.indexOf(x) !== -1; });
-        // The whole mapping rides along — saving bands must not quietly
-        // switch back on pairs the operator switched off, or drop weights
-        // and the operator's own description of the model.
-        run(b, api('/panel/api/routes', {
-          method: 'POST',
-          body: {
-            alias: r.alias, match: r.match, strategy: r.strategy,
-            ids: r.ids === false ? '0' : '1',
-            off: ((state.data.mapping_off || {})[alias] || []).slice(),
-            weights: r.weights || {},
-            bands: bands,
-            title: r.title || '', desc: r.desc || '', context: r.ctx || 0,
-            price_in: r.price_in || 0, price_out: r.price_out || 0,
-            tools: r.tools, vision: r.vision, reasoning: r.reasoning
-          }
-        }).then(function () {
-          toast('"' + alias + '" ' + (at === -1 ? 'attached to' : 'detached from') + ' the ' + band + ' band');
-          return load();
-        }));
-      });
-    });
-    each('[data-map-del]', function (b) {
-      b.addEventListener('click', function () {
-        var alias = b.getAttribute('data-map-del');
-        confirmThen('Delete "' + alias + '"?',
-          'A client asking for that name stops resolving to these providers and falls through to the catalog or the fallback.',
-          function () {
-            run(b, api('/panel/api/routes/' + encodeURIComponent(alias), { method: 'DELETE' })
-              .then(function () {
-                // A deleted mapping must not linger as a draft that a stray
-                // Save would recreate.
-                if (state.map.editing === alias) {
-                  state.map = { name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false, weights: {}, caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '', q: '' };
-                }
-                toast(alias + ' deleted');
-                return load();
-              }));
-          });
-      });
-    });
-
-    each('[data-fetch-model]', function (b) {
-      b.addEventListener('click', function () {
-        var alias = b.getAttribute('data-fetch-model');
-        if (state.fetchFor === alias) { state.fetchFor = ''; state.fetchMatches = null; render(); return; }
-        run(b, api('/panel/api/routes/' + encodeURIComponent(alias) + '/fetch-model', { method: 'POST', body: {} })
-          .then(function (res) {
-            state.fetchFor = alias;
-            state.fetchMatches = res.matches || [];
-            render();
-          }));
-      });
-    });
-    each('[data-info-toggle]', function (b) {
-      b.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        var pop = b.nextElementSibling;
-        if (pop && pop.classList.contains('info-pop')) pop.hidden = !pop.hidden;
-      });
-    });
-    each('[data-col-toggle]', function (b) {
-      b.addEventListener('click', function () {
-        var alias = b.getAttribute('data-col-toggle');
-        state.col[alias] = !(state.col[alias] === true);
-        if (!state.col[alias] && state.fetchFor === alias) { state.fetchFor = ''; state.fetchMatches = null; }
-        render();
-      });
-    });
-    each('[data-chip]', function (b) {
-      b.addEventListener('click', function (ev) {
-        // The chip also carries its own controls (weight, on/off, arrows) in
-        // the editor; only a click on the chip itself opens the details.
-        if (ev.target.closest && ev.target.closest('button, input, select, textarea')) return;
-        openChipPop(b.getAttribute('data-chip'));
-      });
-    });
-    on('btnFetchClose', 'click', function () { state.fetchFor = ''; state.fetchMatches = null; render(); });
-    // The list usually exists to answer "every provider of this model", and
-    // ticking them one by one is a chore. A pair whose service has no key yet
-    // is no reason to leave one out: it is skipped until the key arrives and
-    // rejoins the chain on its own.
-    on('btnFetchAll', 'click', function () { each('.fetch-pair', function (b) { b.checked = true; }); });
-    on('btnFetchNone', 'click', function () { each('.fetch-pair', function (b) { b.checked = false; }); });
-    on('btnFetchApply', 'click', function () {
-      var alias = state.fetchFor;
-      var r = (state.data.routes || []).filter(function (x) { return x.alias === alias; })[0];
-      if (!r) return;
-      var checked = [], untouched = [];
-      each('.fetch-pair', function (b) { (b.checked ? checked : untouched).push(b.getAttribute('data-pair')); });
-      // The pairs already in the chain keep their order; newly ticked ones
-      // append after them, exactly as a fresh save in the editor would.
-      var current = String(r.match || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
-      var matchList = current.filter(function (p) { return checked.indexOf(p) !== -1; })
-        .concat(checked.filter(function (p) { return current.indexOf(p) === -1; }));
-      if (!matchList.length) { toast('Tick at least one pair', true); return; }
-      run(document.getElementById('btnFetchApply'),
-        api('/panel/api/routes', { method: 'POST', body: {
-          alias: alias, match: matchList.join(', '), strategy: r.strategy,
-          ids: r.ids === false ? '0' : '1', off: untouched,
-          title: r.title, desc: r.desc, context: r.ctx,
-          price_in: r.price_in, price_out: r.price_out,
-          tools: r.tools, vision: r.vision, reasoning: r.reasoning,
-          weights: r.weights || {}
-        } }).then(function () {
-          state.fetchFor = ''; state.fetchMatches = null;
-          toast('"' + alias + '" now serves from ' + matchList.length + ' provider' + (matchList.length === 1 ? '' : 's'));
-          return load();
-        }));
     });
 
     /* ---- accounts ---- */

@@ -120,6 +120,9 @@ test('the first service is added from the panel', async () => {
   assert.equal(res.status, 200);
   added = (await res.json()).provider_id;
   assert.equal(added, 'acme');
+  // Nothing serves without a credential, and the public pages say so. The rest
+  // of this file describes a service an operator actually added and can call.
+  await repo.putProviderKeys(store, added, ['sk-test-seeded']);
 
   const state = await (await app.request('http://t/panel/api/state', { headers: { cookie } })).json();
   const row = state.providers.find((p) => p.provider_id === 'acme');
@@ -138,6 +141,9 @@ test('the panel is handed every provider and every model, untruncated', async ()
     body: JSON.stringify({ provider_id: 'bulk', display_name: 'Bulk', base_url: 'https://bulk.acme.test/v1', models: many })
   });
   assert.equal(res.status, 200);
+  // A service with no credential cannot answer, and is not listed on the public
+  // page: give this one a key so the thirty models below are on it.
+  await repo.putProviderKeys(store, 'bulk', ['sk-bulk-test']);
 
   const state = await (await app.request('http://t/panel/api/state', { headers: { cookie } })).json();
   // There is no catalog source and no remote switch any more, so the panel is
@@ -236,6 +242,7 @@ test('the models page lists every model once, with context and price', async () 
 
   const rows = (html.match(/class="mrow"/g) || []).length;
   assert.ok(rows >= 33, 'the page shows every model the operator added, not an empty table');
+  assert.ok(!/context of a service with no key/i.test(html));
   assert.ok(html.includes('data-copy="acme-reasoner"'), 'the model id is shown and copyable');
   assert.ok(/Context/.test(html) && /Price \/ 1M/.test(html) && /Providers/.test(html));
 });

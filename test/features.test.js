@@ -512,7 +512,6 @@ test('a mapped model carries the supports the operator declares', async () => {
 
   const pageRes = await app.request('http://t/panel', { headers: { cookie: await cookie() } });
   const pageText = await pageRes.text();
-  assert.ok(pageText.includes('mapTools'), 'the mapping form carries the supports checkboxes');
 
   await panel('/panel/api/routes/caps-demo', { method: 'DELETE' });
   await panel('/panel/api/routes/caps-plain', { method: 'DELETE' });
@@ -540,19 +539,14 @@ test('fetch-model lists every catalog pair carrying the same model, however spel
   // The tab survives a reload: the tab is written to the URL and read back at
   // boot, so the panel does not dump the operator on the Overview.
   assert.ok(pageText.includes('tabFromUrl') && pageText.includes('rememberTab'), 'the open tab survives a reload via the URL');
-  // My models is a page of its own (it was a block on Models and a sub-tab of
-  // Settings), and everything that names a model lives on it.
-  assert.ok(pageText.includes('data-tab="mapping"'), 'the panel ships the My models tab');
+  // My models was removed from the panel: the nav carries no mapping tab and
+  // the page is gone. Routes themselves are still served and manageable over
+  // /panel/api/routes; only the editor UI left.
+  assert.ok(!pageText.includes('data-tab="mapping"'), 'the panel ships no My models tab');
   const client = (await import('node:fs')).readFileSync(new URL('../src/panel/client.js', import.meta.url), 'utf8');
-  assert.ok(client.includes('function viewMyModels'), 'My models has its own view');
-  assert.ok(!client.includes('function viewMapping'), 'and the old tab name is gone');
-  assert.ok(client.includes("var fn = { overview: viewOverview, services: viewServices, models: viewModels, mapping: viewMyModels"),
-    'the nav button renders it');
+  assert.ok(!client.includes('viewMyModels'), 'the My models view is gone');
+  assert.ok(!client.includes("'mapping'") && !client.includes('"mapping"'), 'no code path opens a mapping tab');
   assert.ok(client.includes("st === 'aliases'") === false, 'Settings no longer carries a second copy of the list');
-  for (const bit of ['data-map-edit', 'data-map-del', 'btnMapNew', 'id="mapFormPanel"', 'data-map-edit=',
-    'data-chip=', 'acard', 'achain', 'map-chain serve', 'btnMapSave']) {
-    assert.ok(client.includes(bit), 'My models still carries ' + bit);
-  }
 
   await panel('/panel/api/routes/fetch-demo', { method: 'DELETE' });
 });

@@ -147,15 +147,6 @@ a:hover { color:var(--accent-hover); text-decoration:underline; }
 .panel-pad { padding:18px 20px; }
 .panel-head { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:14px; padding:16px 20px 13px; }
 .panel-head h3 { margin:0; font-size:14px; font-weight:600; letter-spacing:-.01em; }
-.map-editor-heading { flex:1 1 280px; min-width:0; }
-.map-editor-mode { display:inline-flex; align-items:center; border:1px solid var(--border); border-radius:999px;
-  padding:3px 8px; font-size:9.5px; font-weight:700; letter-spacing:.07em; text-transform:uppercase; }
-.map-editor-mode.edit { color:var(--accent-text); background:var(--accent-soft); border-color:color-mix(in srgb, var(--accent) 45%, transparent); }
-.map-editor-mode.new { color:var(--ok); background:color-mix(in srgb, var(--ok) 10%, transparent); border-color:color-mix(in srgb, var(--ok) 40%, transparent); }
-.map-editor-heading h3 { margin:5px 0 0; }
-.map-editor-heading p { margin:4px 0 0; color:var(--text-muted); font-size:12px; line-height:1.45; }
-.map-editor-close { flex:0 0 auto; align-self:flex-start; margin-left:auto; }
-.map-editor-actions { display:flex; justify-content:flex-end; align-items:center; gap:8px;
   margin-top:18px; padding-top:14px; border-top:1px solid var(--hairline); }
 .split { display:grid; grid-template-columns:2fr 1fr; gap:18px; }
 /* Grid items also refuse to shrink below content unless told: without this a
@@ -610,177 +601,13 @@ dialog.custom-dialog label.field { margin-bottom:0; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation-duration:.01ms !important; transition-duration:.01ms !important; } }
 
-/* ---- My models: map one name of yours onto many providers ---- */
-
-/* The picker is a long list of 300+ catalog rows beside an ordered chain, so it
-   scrolls inside a fixed box rather than turning the page into a wall. */
-.map-filter-toolbar { display:grid; gap:8px; margin:8px 0; }
-.map-filter-chips { display:flex; flex-wrap:wrap; gap:8px; }
-.map-filter-controls { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)) auto; gap:8px; align-items:center; }
-.map-filter-controls select { width:100%; min-width:0; padding:7px 10px; font-size:12px; }
-.map-filter-controls .tally { justify-self:end; white-space:nowrap; }
-.map-list { max-height:420px; overflow:auto; border:1px solid var(--border); border-radius:var(--radius); background:var(--bg-sunken); }
-.map-list-head { position:sticky; top:0; z-index:2; display:grid; grid-template-columns:16px minmax(0,1fr) auto;
-  gap:10px; padding:8px 12px; border-bottom:1px solid var(--border); background:var(--surface-2);
-  color:var(--text-muted); font-size:10px; font-weight:700; letter-spacing:.07em; text-transform:uppercase; }
-.map-list-head .map-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(140px,.7fr); gap:14px; }
-.map-list-head > span:last-child { text-align:right; }
-.map-model-group { border-bottom:1px solid var(--hairline); }
-.map-model-group:last-child { border-bottom:none; }
-.map-group-toggle { width:100%; display:grid; grid-template-columns:minmax(170px,.8fr) minmax(280px,1.25fr) auto;
-  align-items:center; gap:12px; padding:10px 12px; border:0; background:var(--surface); color:var(--text);
-  font:inherit; text-align:left; cursor:pointer; }
-.map-group-toggle:hover { background:var(--surface-hover); }
-.map-group-identity { display:flex; flex-direction:column; gap:3px; min-width:0; }
-.map-group-name { overflow:hidden; color:var(--text); font-size:13px; font-weight:650; text-overflow:ellipsis; white-space:nowrap; }
-.map-group-identity code { overflow:hidden; color:var(--text-faint); font-family:var(--mono); font-size:10.5px; text-overflow:ellipsis; white-space:nowrap; }
-.map-group-health { display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; }
-.map-group-keys { color:var(--text-muted); font-size:10px; }
-.map-group-count { display:flex; align-items:center; gap:8px; color:var(--text-muted); font-size:11px; white-space:nowrap; }
-.map-group-chevron { display:inline-flex; color:var(--text-faint); }
-.map-group-rows { border-top:1px solid var(--hairline); }
-.map-item { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:10px; align-items:center;
-  padding:9px 12px; font-size:12.5px; border-bottom:1px solid var(--hairline); cursor:pointer; }
-.map-item:last-child { border-bottom:none; }
-.map-item:hover { background:var(--surface-hover); }
-.map-item:focus-within { outline:2px solid var(--accent); outline-offset:-2px; }
-.map-item input { width:auto; flex:0 0 auto; }
-.map-item .mm { display:grid; grid-template-columns:minmax(0,1fr) minmax(140px,.7fr); gap:3px 14px; align-items:center; min-width:0; }
-.map-identity, .map-provider { display:flex; flex-direction:column; gap:2px; min-width:0; }
-.map-model-name, .map-provider-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.map-model-name { color:var(--text); font-size:13px; font-weight:600; }
-.map-model-id, .map-provider code { overflow:hidden; color:var(--text-faint); font-family:var(--mono); font-size:10.5px; text-overflow:ellipsis; white-space:nowrap; }
-.map-provider-name { color:var(--text-muted); font-size:11.5px; }
-.map-facts { grid-column:1 / -1; color:var(--text-faint); font-size:11px; line-height:1.5; }
-.map-statuses { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px; max-width:300px; min-width:0; }
-.map-state { border:1px solid var(--border); border-radius:999px; padding:3px 7px; color:var(--text-muted);
-  font-size:10px; font-weight:650; line-height:1.2; white-space:nowrap; }
-.map-state.on { color:var(--ok); border-color:color-mix(in srgb, var(--ok) 45%, transparent); }
-.map-state.off { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
-.map-state.neutral, .map-state.unknown { color:var(--text-muted); }
-@media (max-width:900px) {
-  .map-filter-controls { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .map-filter-controls .tally { grid-column:1 / -1; }
-  .map-group-toggle { grid-template-columns:minmax(0,1fr) auto; gap:7px; }
-  .map-group-health { grid-column:1 / -1; grid-row:2; }
-  .map-group-count { grid-column:2; grid-row:1; justify-self:end; }
-}
-/* Already in the chain: the row keeps its place at a glance while the filters
-   move the list under it. */
-.map-item.pinned { background:var(--accent-soft); }
-.map-item.pinned .map-model-name { color:var(--accent); }
-/* A hint that is also a control ("3 places carry it", "back to every
-   service"): reads as a word, acts as a button. */
-.linkish { font:inherit; font-size:inherit; color:var(--accent); background:none; border:none; padding:0;
-  cursor:pointer; text-decoration:none; }
-.linkish:hover { color:var(--accent-hover); text-decoration:underline; }
-/* One box size per chain: equal tracks, so every provider in a chain reads
-   as the same-sized tile however long its name or id is. The serving-order
-   chips carry controls, so their tile is wider. */
-.map-chain { display:grid; grid-template-columns:repeat(auto-fill,minmax(132px,1fr)); gap:7px; }
-.map-chain.serve { grid-template-columns:repeat(auto-fill,minmax(308px,1fr)); }
-.map-chain .map-chip { height:100%; box-sizing:border-box; }
-.map-chain.eq { grid-template-columns:repeat(auto-fill,minmax(172px,1fr)); gap:8px; }
-.map-chain.eq .prov { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.map-chain.eq code { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-/* ---- A mapped name: one header line, the chain under it ---- */
-.rrow { border-bottom:1px solid var(--hairline); }
-.rrow:last-child { border-bottom:none; }
-.rrow:hover { background:var(--surface-hover); }
-.rrow.open { background:var(--surface-2); }
-.rhead { display:flex; align-items:center; gap:10px; padding:10px 16px 10px 10px; }
-.rchev { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px;
-  padding:0; border:0; border-radius:7px; background:none; color:var(--text-faint); cursor:pointer; line-height:0; }
-.rchev:hover { background:var(--surface-hover); color:var(--text); }
-.rname { flex:1 1 auto; min-width:0; }
-.rline { display:flex; align-items:baseline; gap:9px; min-width:0; }
-.ralias { font-size:13px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.rtitle { font-size:11.5px; color:var(--text-faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.rmeta { font-size:11.5px; color:var(--text-faint); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.rstate { flex:0 0 auto; font-size:10.5px; font-weight:600; letter-spacing:.04em; text-transform:uppercase;
-  border:1px solid var(--border); border-radius:999px; padding:2px 8px; color:var(--text-muted); white-space:nowrap; }
-.rstate.ok { color:var(--ok); border-color:color-mix(in srgb, var(--ok) 45%, transparent); }
-.rstate.warn { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
-.racts { flex:0 0 auto; display:flex; align-items:center; gap:2px; }
-.ricon { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; padding:0;
-  border:0; border-radius:7px; background:none; color:var(--text-faint); cursor:pointer; line-height:0; }
-.ricon:hover { background:var(--surface-hover); color:var(--text); }
-.ricon.del:hover { color:var(--danger-text); }
-.rbody { padding:2px 16px 14px 46px; }
-.rfetch { margin:0 16px 12px 46px; padding:11px 13px; border:1px solid var(--border); border-radius:10px; background:var(--surface); }
-.rfetch-h { font-size:12.5px; margin-bottom:7px; }
-.rfetch-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:2px 14px; }
-.rfetch-i { display:flex; gap:8px; align-items:center; padding:3px 0; font-size:12.5px; min-width:0; }
-.rfetch-i input { width:auto; flex:0 0 auto; }
-.rfetch-i code { font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.rfetch-i .faint { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.rfetch-f { display:flex; gap:6px; margin-top:9px; }
-@media (max-width:640px) {
-  .rbody { padding-left:16px; }
-  .rfetch { margin-left:16px; }
-  .rmeta, .rstate { display:none; }
-}
-/* Model form: fields in one compact grid; explanations live behind an info
-   icon next to the label they belong to, opened on click. */
-.form-grid { display:grid; grid-template-columns:repeat(6,1fr); gap:10px 14px; }
-@media (max-width:640px) { .form-grid { grid-template-columns:1fr; } .form-grid > * { grid-column:auto !important; } }
-.info-btn { display:inline-flex; align-items:center; padding:2px; background:none; border:0; color:var(--text-faint); cursor:pointer; line-height:0; border-radius:50%; flex:0 0 auto; }
-.info-btn:hover { color:var(--text); }
-.row-form .info-btn { width:auto; }
-.info-pop { display:block; font-size:12px; line-height:1.55; color:var(--muted); max-width:640px; }
-.info-pop[hidden] { display:none; }
-.map-chip { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--border); border-radius:10px;
-  padding:7px 10px; font-size:12px; background:var(--surface); max-width:100%;
-  transition:border-color var(--speed), background var(--speed); }
-.map-chip:hover { border-color:var(--border-strong); }
-.map-chip.no-key { border-style:dashed; }
-.map-chip.no-key .prov { color:var(--text-muted); }
-/* The id and the facts under it, both whole: an ellipsis here used to hide the
-   one thing the row exists to show (which model, on which service). */
-.map-chip .mc { display:flex; flex-direction:column; min-width:0; gap:1px; flex:1 1 auto; }
-.map-chip code { font-family:var(--mono); font-size:12px; white-space:normal; overflow-wrap:anywhere; }
-.map-chip .mp { font-family:var(--font); font-size:10.5px; color:var(--text-faint); line-height:1.4; white-space:normal; }
-/* A chain tile: the provider on top, the facts on a second line, and the
-   order as a quiet index so "first one answers" is readable at a glance. */
-.map-chain.eq .map-chip { padding:8px 10px 8px 9px; gap:8px; align-items:flex-start; }
-.map-chain.eq .map-chip .idx { flex:0 0 auto; min-width:16px; font-family:var(--mono); font-size:10px; line-height:16px;
-  text-align:center; color:var(--text-faint); border:1px solid var(--border); border-radius:5px; margin-top:1px; }
-.map-chain.eq .map-chip .mp { display:block; margin-top:2px; font-size:10.5px; }
-/* Provider-first chips: when every pair carries the same model, the repeated
-   id is noise — the provider leads and the id sits small underneath. */
-.map-chip .prov { font-weight:600; font-size:12px; color:var(--text); line-height:1.35; }
-.map-chip code.mdl { font-size:11px; color:var(--text-faint); }
-.map-chip[data-chip] { cursor:pointer; }
-/* Click a chain chip: the provider behind it, its cost, and whether it can
-   answer right now — the facts the chip itself is too small to show. */
+/* A dialog opened over the page: the Reports per-alias configuration status. */
 .pop-veil { position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; z-index:999; padding:16px; }
 .pop-card { background:var(--surface); border:1px solid var(--border-strong); border-radius:14px; max-width:520px; width:100%; padding:18px 20px; box-shadow:0 18px 50px rgba(0,0,0,.45); max-height:calc(100vh - 40px); overflow:auto; }
 .pop-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
 .pop-head .prov { font-weight:600; font-size:15px; }
 .pop-x { border:none; background:transparent; color:var(--text-faint); cursor:pointer; font-size:15px; padding:4px 8px; border-radius:8px; }
 .pop-x:hover { color:var(--text); background:var(--surface-hover); }
-.pop-row { display:flex; gap:12px; padding:5px 0; font-size:13px; border-top:1px solid var(--border); }
-.pop-k { flex:0 0 104px; color:var(--text-faint); }
-.pop-v { min-width:0; overflow-wrap:anywhere; }
-.map-chip .ord { color:var(--text-faint); font-size:10.5px; font-family:var(--mono); }
-.map-chip button { border:none; background:transparent; color:var(--text-faint); cursor:pointer; font:inherit;
-  line-height:1; padding:3px 5px; border-radius:6px; }
-.map-chip button:hover:not(:disabled) { background:var(--surface-hover); color:var(--text); }
-.map-chip button:disabled { opacity:.3; cursor:default; }
-.map-chip button:focus-visible { outline:none; box-shadow:var(--ring); }
-
-@media (max-width:560px) {
-  .map-list-head { display:none; }
-  .map-item { grid-template-columns:auto minmax(0,1fr); gap:8px; }
-  .map-item .mm { grid-template-columns:minmax(0,1fr); gap:5px; }
-  .map-statuses { grid-column:2; justify-content:flex-start; max-width:none; }
-}
-/* A pair switched off inside a mapping: kept, and visibly out of the chain. */
-.map-chip.is-off { opacity:.55; border-style:dashed; text-decoration:line-through; }
-.map-chip button.map-on { font-family:var(--font); font-size:9.5px; font-weight:700; letter-spacing:.06em;
-  text-transform:uppercase; border:1px solid var(--border); border-radius:999px; color:var(--text-muted); padding:1px 7px; }
-.map-chip button.map-on[aria-pressed="true"] { color:var(--ok); border-color:var(--ok); }
-
 /* ---- Get serving: the Overview checklist ---- */
 .step-mark { width:20px; height:20px; border-radius:50%; border:1px solid var(--border-strong);
   display:flex; align-items:center; justify-content:center; font-size:11px; color:var(--text-faint); }
@@ -925,68 +752,6 @@ b.bad, .kpi-sub b.bad { color:var(--danger-text); font-weight:600; }
 /* ---- Playground ---- */
 textarea { resize:vertical; min-height:96px; line-height:1.6; font-family:var(--font); }
 .play-out { white-space:pre-wrap; }
-/* ---- Aliases on the Models page: the chain behind each name ---- */
-.alist { display:flex; flex-direction:column; gap:10px; }
-.alist-head { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; }
-.alist-head h2 { font-size:14px; font-weight:600; letter-spacing:-.01em; }
-.alias-tools { display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap; }
-.alias-tools .field:first-child { flex:2 1 280px; }
-.alias-tools .field:nth-child(2) { flex:0 1 220px; }
-.alias-count { align-self:center; margin-left:auto; }
-.alias-sort-note { margin-top:-5px; }
-.acard { border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); padding:12px 14px;
-  display:flex; flex-direction:column; gap:8px; box-shadow:var(--shadow-sm); }
-.acard.off { opacity:.65; }
-.acard-top { display:flex; align-items:center; gap:9px; flex-wrap:wrap; }
-.acard-top .racts { gap:1px; margin-left:auto; }
-.acard-top .ricon { width:26px; height:26px; }
-.acard-top .racts + .acard-tag, .acard-top .acard-tag + .racts { margin-left:auto; }
-.acard-alias { font-family:var(--mono,ui-monospace,monospace); font-size:13px; font-weight:600; color:var(--accent-text); }
-.acard-tag { font-size:9.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--text-faint);
-  border:1px solid var(--border); border-radius:var(--radius-pill); padding:1px 8px; }
-.acard-tag.ok { color:var(--ok); border-color:var(--ok); }
-.acard-tag.warn { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
-.acard-tag.key-summary { text-transform:none; letter-spacing:0; font-weight:500; }
-.chain-toggle { display:inline-flex; align-items:center; gap:5px; padding:4px 8px; border:1px solid var(--border);
-  border-radius:var(--radius-pill); background:var(--surface-2); color:var(--text-muted); font:inherit; font-size:11px; cursor:pointer; }
-.chain-toggle:hover { border-color:var(--border-strong); color:var(--text); background:var(--surface-hover); }
-.chain-toggle span { display:inline-flex; }
-.achain-wrap { border:1px solid var(--border); border-radius:9px; overflow:hidden; background:var(--bg-sunken); }
-.achain-head, .achain li { display:grid; grid-template-columns:52px minmax(150px,.8fr) minmax(0,1.2fr) minmax(250px,1.4fr);
-  gap:10px; align-items:center; }
-.achain-head { position:sticky; top:0; z-index:1; padding:8px 10px; border-bottom:1px solid var(--border);
-  background:var(--surface-2); color:var(--text-muted); font-size:10px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; }
-.achain { list-style:none; max-height:360px; overflow:auto; margin:0; padding:0; }
-.achain li { padding:7px 10px; border-bottom:1px solid var(--hairline); font-size:12px; }
-.achain li:last-child { border-bottom:none; }
-.achain li:hover { background:var(--surface-hover); }
-.achain li.off { opacity:.55; }
-.adot { width:7px; height:7px; border-radius:50%; flex:0 0 7px; }
-.adot.live { background:var(--ok); }
-.adot.dead { background:var(--text-faint); }
-.achain-order { display:flex; align-items:center; gap:8px; }
-.an { font-size:10px; color:var(--text-faint); width:20px; text-align:right; font-variant-numeric:tabular-nums; }
-.asvc { color:var(--text); font-weight:550; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.amodel-cell { display:flex; flex-direction:column; gap:2px; min-width:0; }
-.amodel-title { color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.amodel-id { color:var(--text-faint); font-family:var(--mono); font-size:10.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.achain-meta { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
-.achain-status { border:1px solid var(--border); border-radius:999px; padding:2px 7px; color:var(--text-muted);
-  font-size:9.5px; font-weight:650; line-height:1.3; white-space:nowrap; }
-.achain-status.on { color:var(--ok); border-color:color-mix(in srgb, var(--ok) 45%, transparent); }
-.achain-status.off { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
-.achain-status.unknown { color:var(--text-muted); }
-@media (max-width:720px) {
-  .achain-head, .achain li { grid-template-columns:42px minmax(0,1fr) minmax(0,1.2fr); }
-  .achain-head span:last-child { display:none; }
-  .achain-meta { grid-column:2 / -1; }
-}
-@media (max-width:560px) {
-  .alias-count { margin-left:0; }
-  .achain-head { display:none; }
-  .achain li { grid-template-columns:36px minmax(0,1fr); gap:5px 8px; }
-  .amodel-cell, .achain-meta { grid-column:2; }
-}
 .chat-picker { display:flex; align-items:center; gap:8px; flex:1 1 auto; min-width:0; position:relative; }
 .chat-model-btn { flex:1 1 auto; min-width:0; display:flex; align-items:center; justify-content:space-between; gap:8px;
   background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text);

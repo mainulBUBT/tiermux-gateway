@@ -10469,15 +10469,6 @@ a:hover { color:var(--accent-hover); text-decoration:underline; }
 .panel-pad { padding:18px 20px; }
 .panel-head { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:14px; padding:16px 20px 13px; }
 .panel-head h3 { margin:0; font-size:14px; font-weight:600; letter-spacing:-.01em; }
-.map-editor-heading { flex:1 1 280px; min-width:0; }
-.map-editor-mode { display:inline-flex; align-items:center; border:1px solid var(--border); border-radius:999px;
-  padding:3px 8px; font-size:9.5px; font-weight:700; letter-spacing:.07em; text-transform:uppercase; }
-.map-editor-mode.edit { color:var(--accent-text); background:var(--accent-soft); border-color:color-mix(in srgb, var(--accent) 45%, transparent); }
-.map-editor-mode.new { color:var(--ok); background:color-mix(in srgb, var(--ok) 10%, transparent); border-color:color-mix(in srgb, var(--ok) 40%, transparent); }
-.map-editor-heading h3 { margin:5px 0 0; }
-.map-editor-heading p { margin:4px 0 0; color:var(--text-muted); font-size:12px; line-height:1.45; }
-.map-editor-close { flex:0 0 auto; align-self:flex-start; margin-left:auto; }
-.map-editor-actions { display:flex; justify-content:flex-end; align-items:center; gap:8px;
   margin-top:18px; padding-top:14px; border-top:1px solid var(--hairline); }
 .split { display:grid; grid-template-columns:2fr 1fr; gap:18px; }
 /* Grid items also refuse to shrink below content unless told: without this a
@@ -10932,177 +10923,13 @@ dialog.custom-dialog label.field { margin-bottom:0; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation-duration:.01ms !important; transition-duration:.01ms !important; } }
 
-/* ---- My models: map one name of yours onto many providers ---- */
-
-/* The picker is a long list of 300+ catalog rows beside an ordered chain, so it
-   scrolls inside a fixed box rather than turning the page into a wall. */
-.map-filter-toolbar { display:grid; gap:8px; margin:8px 0; }
-.map-filter-chips { display:flex; flex-wrap:wrap; gap:8px; }
-.map-filter-controls { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)) auto; gap:8px; align-items:center; }
-.map-filter-controls select { width:100%; min-width:0; padding:7px 10px; font-size:12px; }
-.map-filter-controls .tally { justify-self:end; white-space:nowrap; }
-.map-list { max-height:420px; overflow:auto; border:1px solid var(--border); border-radius:var(--radius); background:var(--bg-sunken); }
-.map-list-head { position:sticky; top:0; z-index:2; display:grid; grid-template-columns:16px minmax(0,1fr) auto;
-  gap:10px; padding:8px 12px; border-bottom:1px solid var(--border); background:var(--surface-2);
-  color:var(--text-muted); font-size:10px; font-weight:700; letter-spacing:.07em; text-transform:uppercase; }
-.map-list-head .map-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(140px,.7fr); gap:14px; }
-.map-list-head > span:last-child { text-align:right; }
-.map-model-group { border-bottom:1px solid var(--hairline); }
-.map-model-group:last-child { border-bottom:none; }
-.map-group-toggle { width:100%; display:grid; grid-template-columns:minmax(170px,.8fr) minmax(280px,1.25fr) auto;
-  align-items:center; gap:12px; padding:10px 12px; border:0; background:var(--surface); color:var(--text);
-  font:inherit; text-align:left; cursor:pointer; }
-.map-group-toggle:hover { background:var(--surface-hover); }
-.map-group-identity { display:flex; flex-direction:column; gap:3px; min-width:0; }
-.map-group-name { overflow:hidden; color:var(--text); font-size:13px; font-weight:650; text-overflow:ellipsis; white-space:nowrap; }
-.map-group-identity code { overflow:hidden; color:var(--text-faint); font-family:var(--mono); font-size:10.5px; text-overflow:ellipsis; white-space:nowrap; }
-.map-group-health { display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; }
-.map-group-keys { color:var(--text-muted); font-size:10px; }
-.map-group-count { display:flex; align-items:center; gap:8px; color:var(--text-muted); font-size:11px; white-space:nowrap; }
-.map-group-chevron { display:inline-flex; color:var(--text-faint); }
-.map-group-rows { border-top:1px solid var(--hairline); }
-.map-item { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:10px; align-items:center;
-  padding:9px 12px; font-size:12.5px; border-bottom:1px solid var(--hairline); cursor:pointer; }
-.map-item:last-child { border-bottom:none; }
-.map-item:hover { background:var(--surface-hover); }
-.map-item:focus-within { outline:2px solid var(--accent); outline-offset:-2px; }
-.map-item input { width:auto; flex:0 0 auto; }
-.map-item .mm { display:grid; grid-template-columns:minmax(0,1fr) minmax(140px,.7fr); gap:3px 14px; align-items:center; min-width:0; }
-.map-identity, .map-provider { display:flex; flex-direction:column; gap:2px; min-width:0; }
-.map-model-name, .map-provider-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.map-model-name { color:var(--text); font-size:13px; font-weight:600; }
-.map-model-id, .map-provider code { overflow:hidden; color:var(--text-faint); font-family:var(--mono); font-size:10.5px; text-overflow:ellipsis; white-space:nowrap; }
-.map-provider-name { color:var(--text-muted); font-size:11.5px; }
-.map-facts { grid-column:1 / -1; color:var(--text-faint); font-size:11px; line-height:1.5; }
-.map-statuses { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px; max-width:300px; min-width:0; }
-.map-state { border:1px solid var(--border); border-radius:999px; padding:3px 7px; color:var(--text-muted);
-  font-size:10px; font-weight:650; line-height:1.2; white-space:nowrap; }
-.map-state.on { color:var(--ok); border-color:color-mix(in srgb, var(--ok) 45%, transparent); }
-.map-state.off { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
-.map-state.neutral, .map-state.unknown { color:var(--text-muted); }
-@media (max-width:900px) {
-  .map-filter-controls { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .map-filter-controls .tally { grid-column:1 / -1; }
-  .map-group-toggle { grid-template-columns:minmax(0,1fr) auto; gap:7px; }
-  .map-group-health { grid-column:1 / -1; grid-row:2; }
-  .map-group-count { grid-column:2; grid-row:1; justify-self:end; }
-}
-/* Already in the chain: the row keeps its place at a glance while the filters
-   move the list under it. */
-.map-item.pinned { background:var(--accent-soft); }
-.map-item.pinned .map-model-name { color:var(--accent); }
-/* A hint that is also a control ("3 places carry it", "back to every
-   service"): reads as a word, acts as a button. */
-.linkish { font:inherit; font-size:inherit; color:var(--accent); background:none; border:none; padding:0;
-  cursor:pointer; text-decoration:none; }
-.linkish:hover { color:var(--accent-hover); text-decoration:underline; }
-/* One box size per chain: equal tracks, so every provider in a chain reads
-   as the same-sized tile however long its name or id is. The serving-order
-   chips carry controls, so their tile is wider. */
-.map-chain { display:grid; grid-template-columns:repeat(auto-fill,minmax(132px,1fr)); gap:7px; }
-.map-chain.serve { grid-template-columns:repeat(auto-fill,minmax(308px,1fr)); }
-.map-chain .map-chip { height:100%; box-sizing:border-box; }
-.map-chain.eq { grid-template-columns:repeat(auto-fill,minmax(172px,1fr)); gap:8px; }
-.map-chain.eq .prov { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.map-chain.eq code { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-/* ---- A mapped name: one header line, the chain under it ---- */
-.rrow { border-bottom:1px solid var(--hairline); }
-.rrow:last-child { border-bottom:none; }
-.rrow:hover { background:var(--surface-hover); }
-.rrow.open { background:var(--surface-2); }
-.rhead { display:flex; align-items:center; gap:10px; padding:10px 16px 10px 10px; }
-.rchev { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px;
-  padding:0; border:0; border-radius:7px; background:none; color:var(--text-faint); cursor:pointer; line-height:0; }
-.rchev:hover { background:var(--surface-hover); color:var(--text); }
-.rname { flex:1 1 auto; min-width:0; }
-.rline { display:flex; align-items:baseline; gap:9px; min-width:0; }
-.ralias { font-size:13px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.rtitle { font-size:11.5px; color:var(--text-faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.rmeta { font-size:11.5px; color:var(--text-faint); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.rstate { flex:0 0 auto; font-size:10.5px; font-weight:600; letter-spacing:.04em; text-transform:uppercase;
-  border:1px solid var(--border); border-radius:999px; padding:2px 8px; color:var(--text-muted); white-space:nowrap; }
-.rstate.ok { color:var(--ok); border-color:color-mix(in srgb, var(--ok) 45%, transparent); }
-.rstate.warn { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
-.racts { flex:0 0 auto; display:flex; align-items:center; gap:2px; }
-.ricon { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; padding:0;
-  border:0; border-radius:7px; background:none; color:var(--text-faint); cursor:pointer; line-height:0; }
-.ricon:hover { background:var(--surface-hover); color:var(--text); }
-.ricon.del:hover { color:var(--danger-text); }
-.rbody { padding:2px 16px 14px 46px; }
-.rfetch { margin:0 16px 12px 46px; padding:11px 13px; border:1px solid var(--border); border-radius:10px; background:var(--surface); }
-.rfetch-h { font-size:12.5px; margin-bottom:7px; }
-.rfetch-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:2px 14px; }
-.rfetch-i { display:flex; gap:8px; align-items:center; padding:3px 0; font-size:12.5px; min-width:0; }
-.rfetch-i input { width:auto; flex:0 0 auto; }
-.rfetch-i code { font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.rfetch-i .faint { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.rfetch-f { display:flex; gap:6px; margin-top:9px; }
-@media (max-width:640px) {
-  .rbody { padding-left:16px; }
-  .rfetch { margin-left:16px; }
-  .rmeta, .rstate { display:none; }
-}
-/* Model form: fields in one compact grid; explanations live behind an info
-   icon next to the label they belong to, opened on click. */
-.form-grid { display:grid; grid-template-columns:repeat(6,1fr); gap:10px 14px; }
-@media (max-width:640px) { .form-grid { grid-template-columns:1fr; } .form-grid > * { grid-column:auto !important; } }
-.info-btn { display:inline-flex; align-items:center; padding:2px; background:none; border:0; color:var(--text-faint); cursor:pointer; line-height:0; border-radius:50%; flex:0 0 auto; }
-.info-btn:hover { color:var(--text); }
-.row-form .info-btn { width:auto; }
-.info-pop { display:block; font-size:12px; line-height:1.55; color:var(--muted); max-width:640px; }
-.info-pop[hidden] { display:none; }
-.map-chip { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--border); border-radius:10px;
-  padding:7px 10px; font-size:12px; background:var(--surface); max-width:100%;
-  transition:border-color var(--speed), background var(--speed); }
-.map-chip:hover { border-color:var(--border-strong); }
-.map-chip.no-key { border-style:dashed; }
-.map-chip.no-key .prov { color:var(--text-muted); }
-/* The id and the facts under it, both whole: an ellipsis here used to hide the
-   one thing the row exists to show (which model, on which service). */
-.map-chip .mc { display:flex; flex-direction:column; min-width:0; gap:1px; flex:1 1 auto; }
-.map-chip code { font-family:var(--mono); font-size:12px; white-space:normal; overflow-wrap:anywhere; }
-.map-chip .mp { font-family:var(--font); font-size:10.5px; color:var(--text-faint); line-height:1.4; white-space:normal; }
-/* A chain tile: the provider on top, the facts on a second line, and the
-   order as a quiet index so "first one answers" is readable at a glance. */
-.map-chain.eq .map-chip { padding:8px 10px 8px 9px; gap:8px; align-items:flex-start; }
-.map-chain.eq .map-chip .idx { flex:0 0 auto; min-width:16px; font-family:var(--mono); font-size:10px; line-height:16px;
-  text-align:center; color:var(--text-faint); border:1px solid var(--border); border-radius:5px; margin-top:1px; }
-.map-chain.eq .map-chip .mp { display:block; margin-top:2px; font-size:10.5px; }
-/* Provider-first chips: when every pair carries the same model, the repeated
-   id is noise \u2014 the provider leads and the id sits small underneath. */
-.map-chip .prov { font-weight:600; font-size:12px; color:var(--text); line-height:1.35; }
-.map-chip code.mdl { font-size:11px; color:var(--text-faint); }
-.map-chip[data-chip] { cursor:pointer; }
-/* Click a chain chip: the provider behind it, its cost, and whether it can
-   answer right now \u2014 the facts the chip itself is too small to show. */
+/* A dialog opened over the page: the Reports per-alias configuration status. */
 .pop-veil { position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; z-index:999; padding:16px; }
 .pop-card { background:var(--surface); border:1px solid var(--border-strong); border-radius:14px; max-width:520px; width:100%; padding:18px 20px; box-shadow:0 18px 50px rgba(0,0,0,.45); max-height:calc(100vh - 40px); overflow:auto; }
 .pop-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
 .pop-head .prov { font-weight:600; font-size:15px; }
 .pop-x { border:none; background:transparent; color:var(--text-faint); cursor:pointer; font-size:15px; padding:4px 8px; border-radius:8px; }
 .pop-x:hover { color:var(--text); background:var(--surface-hover); }
-.pop-row { display:flex; gap:12px; padding:5px 0; font-size:13px; border-top:1px solid var(--border); }
-.pop-k { flex:0 0 104px; color:var(--text-faint); }
-.pop-v { min-width:0; overflow-wrap:anywhere; }
-.map-chip .ord { color:var(--text-faint); font-size:10.5px; font-family:var(--mono); }
-.map-chip button { border:none; background:transparent; color:var(--text-faint); cursor:pointer; font:inherit;
-  line-height:1; padding:3px 5px; border-radius:6px; }
-.map-chip button:hover:not(:disabled) { background:var(--surface-hover); color:var(--text); }
-.map-chip button:disabled { opacity:.3; cursor:default; }
-.map-chip button:focus-visible { outline:none; box-shadow:var(--ring); }
-
-@media (max-width:560px) {
-  .map-list-head { display:none; }
-  .map-item { grid-template-columns:auto minmax(0,1fr); gap:8px; }
-  .map-item .mm { grid-template-columns:minmax(0,1fr); gap:5px; }
-  .map-statuses { grid-column:2; justify-content:flex-start; max-width:none; }
-}
-/* A pair switched off inside a mapping: kept, and visibly out of the chain. */
-.map-chip.is-off { opacity:.55; border-style:dashed; text-decoration:line-through; }
-.map-chip button.map-on { font-family:var(--font); font-size:9.5px; font-weight:700; letter-spacing:.06em;
-  text-transform:uppercase; border:1px solid var(--border); border-radius:999px; color:var(--text-muted); padding:1px 7px; }
-.map-chip button.map-on[aria-pressed="true"] { color:var(--ok); border-color:var(--ok); }
-
 /* ---- Get serving: the Overview checklist ---- */
 .step-mark { width:20px; height:20px; border-radius:50%; border:1px solid var(--border-strong);
   display:flex; align-items:center; justify-content:center; font-size:11px; color:var(--text-faint); }
@@ -11247,68 +11074,6 @@ b.bad, .kpi-sub b.bad { color:var(--danger-text); font-weight:600; }
 /* ---- Playground ---- */
 textarea { resize:vertical; min-height:96px; line-height:1.6; font-family:var(--font); }
 .play-out { white-space:pre-wrap; }
-/* ---- Aliases on the Models page: the chain behind each name ---- */
-.alist { display:flex; flex-direction:column; gap:10px; }
-.alist-head { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; }
-.alist-head h2 { font-size:14px; font-weight:600; letter-spacing:-.01em; }
-.alias-tools { display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap; }
-.alias-tools .field:first-child { flex:2 1 280px; }
-.alias-tools .field:nth-child(2) { flex:0 1 220px; }
-.alias-count { align-self:center; margin-left:auto; }
-.alias-sort-note { margin-top:-5px; }
-.acard { border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); padding:12px 14px;
-  display:flex; flex-direction:column; gap:8px; box-shadow:var(--shadow-sm); }
-.acard.off { opacity:.65; }
-.acard-top { display:flex; align-items:center; gap:9px; flex-wrap:wrap; }
-.acard-top .racts { gap:1px; margin-left:auto; }
-.acard-top .ricon { width:26px; height:26px; }
-.acard-top .racts + .acard-tag, .acard-top .acard-tag + .racts { margin-left:auto; }
-.acard-alias { font-family:var(--mono,ui-monospace,monospace); font-size:13px; font-weight:600; color:var(--accent-text); }
-.acard-tag { font-size:9.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--text-faint);
-  border:1px solid var(--border); border-radius:var(--radius-pill); padding:1px 8px; }
-.acard-tag.ok { color:var(--ok); border-color:var(--ok); }
-.acard-tag.warn { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
-.acard-tag.key-summary { text-transform:none; letter-spacing:0; font-weight:500; }
-.chain-toggle { display:inline-flex; align-items:center; gap:5px; padding:4px 8px; border:1px solid var(--border);
-  border-radius:var(--radius-pill); background:var(--surface-2); color:var(--text-muted); font:inherit; font-size:11px; cursor:pointer; }
-.chain-toggle:hover { border-color:var(--border-strong); color:var(--text); background:var(--surface-hover); }
-.chain-toggle span { display:inline-flex; }
-.achain-wrap { border:1px solid var(--border); border-radius:9px; overflow:hidden; background:var(--bg-sunken); }
-.achain-head, .achain li { display:grid; grid-template-columns:52px minmax(150px,.8fr) minmax(0,1.2fr) minmax(250px,1.4fr);
-  gap:10px; align-items:center; }
-.achain-head { position:sticky; top:0; z-index:1; padding:8px 10px; border-bottom:1px solid var(--border);
-  background:var(--surface-2); color:var(--text-muted); font-size:10px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; }
-.achain { list-style:none; max-height:360px; overflow:auto; margin:0; padding:0; }
-.achain li { padding:7px 10px; border-bottom:1px solid var(--hairline); font-size:12px; }
-.achain li:last-child { border-bottom:none; }
-.achain li:hover { background:var(--surface-hover); }
-.achain li.off { opacity:.55; }
-.adot { width:7px; height:7px; border-radius:50%; flex:0 0 7px; }
-.adot.live { background:var(--ok); }
-.adot.dead { background:var(--text-faint); }
-.achain-order { display:flex; align-items:center; gap:8px; }
-.an { font-size:10px; color:var(--text-faint); width:20px; text-align:right; font-variant-numeric:tabular-nums; }
-.asvc { color:var(--text); font-weight:550; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.amodel-cell { display:flex; flex-direction:column; gap:2px; min-width:0; }
-.amodel-title { color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.amodel-id { color:var(--text-faint); font-family:var(--mono); font-size:10.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.achain-meta { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
-.achain-status { border:1px solid var(--border); border-radius:999px; padding:2px 7px; color:var(--text-muted);
-  font-size:9.5px; font-weight:650; line-height:1.3; white-space:nowrap; }
-.achain-status.on { color:var(--ok); border-color:color-mix(in srgb, var(--ok) 45%, transparent); }
-.achain-status.off { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
-.achain-status.unknown { color:var(--text-muted); }
-@media (max-width:720px) {
-  .achain-head, .achain li { grid-template-columns:42px minmax(0,1fr) minmax(0,1.2fr); }
-  .achain-head span:last-child { display:none; }
-  .achain-meta { grid-column:2 / -1; }
-}
-@media (max-width:560px) {
-  .alias-count { margin-left:0; }
-  .achain-head { display:none; }
-  .achain li { grid-template-columns:36px minmax(0,1fr); gap:5px 8px; }
-  .amodel-cell, .achain-meta { grid-column:2; }
-}
 .chat-picker { display:flex; align-items:center; gap:8px; flex:1 1 auto; min-width:0; position:relative; }
 .chat-model-btn { flex:1 1 auto; min-width:0; display:flex; align-items:center; justify-content:space-between; gap:8px;
   background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text);
@@ -11492,27 +11257,6 @@ var CLIENT = String.raw`
     // Overview service-health view: what is serving beats what is waiting on a
     // key, but the operator can flip to the other two without leaving the page.
     ovHealth: 'serving',
-    // The "My models" editor: one name of yours mapped onto an ordered chain of
-    // provider/model pairs, picked from what the services under Services carry.
-    // The picker's filters and its provider: pair -> ids shows only the
-    // services the model was found on, and the search box the model ids.
-    map: { name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', open: false,
-      title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false,
-      // Prism bands this model is tagged for: prism reaches it tag-wise.
-      bands: [],
-      // pair -> share of the traffic, only for pairs the operator weighted.
-      // A chain with none behaves exactly as it did before weights existed.
-      weights: {},
-      // Across what is ticked, and the service list: whichever is not 'all'
-      // wins. Unfiltered by default, so the editor opens on the whole chain.
-      caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '', q: '' },
-    aliasChainQuery: '', aliasChainSort: 'order', aliasChainOpen: Object.create(null),
-    // The Fetch-model list under a route row: which name it belongs to and
-    // every catalog pair carrying that name's model.
-    fetchFor: '', fetchMatches: null,
-    // Which route rows are opened up: a name is collapsed until toggled, so
-    // the list reads as one summary line per model.
-    col: {},
     // A key the admin pastes back in so every example on the page reads with
     // their real value. Held in this page only -- keys are stored as hashes,
     // so the gateway itself could not fill these in even if it wanted to.
@@ -11533,10 +11277,7 @@ var CLIENT = String.raw`
     return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
   }
   var ICON_COPY = '<rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>';
-  var ICON_FETCH = '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>';
-  var ICON_EDIT = '<path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>';
   var ICON_TRASH = '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>';
-  var ICON_CHEVD = '<polyline points="6 9 12 15 18 9"/>';
   var ICON_CHEVR = '<polyline points="9 18 15 12 9 6"/>';
   var ICON_X = '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>';
   var ICON_INFO = '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>';
@@ -11548,81 +11289,7 @@ var CLIENT = String.raw`
   var ICO_HASH = '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M8 13h.01M12 13h.01M16 13h.01M8 16.5h8"/>';
   var ICO_COIN = '<circle cx="12" cy="12" r="9"/><path d="M15.5 9.4c-.8-1-1.9-1.6-3.3-1.6-1.8 0-3.2.9-3.2 2.2s1.4 2.1 3.2 2.1 3.2.9 3.2 2.2-1.4 2.2-3.2 2.2c-1.4 0-2.5-.6-3.3-1.6"/><path d="M12 5.8v12.4"/>';
   var ICO_SHIELD = '<path d="M12 2.5 20 6v6c0 5-3.4 8-8 9.5C7.4 20 4 17 4 12V6l8-3.5Z"/><path d="m9 12 2 2 4-4"/>';
-  // An explanation kept behind its icon: the ⓘ sits beside the label it
-  // belongs to, and the text opens under it only when asked — the form
-  // itself stays one clean grid of fields.
-  function infoBtn(text, style) {
-    return '<button type="button" class="info-btn" data-info-toggle aria-label="More information" title="More information">' + ico(ICON_INFO) + '</button>' +
-      '<span class="info-pop"' + (style ? ' style="' + style + '"' : '') + ' hidden>' + text + '</span>';
-  }
 
-  // Everything a chain chip knows about its pair, kept beside the render that
-  // built it so a click can open the details without re-deriving the routing
-  // state in the click handler. Keyed by model name + pair.
-  var CHIPINFO = {};
-  function chipInfo(pair, alias, idx, total, off, hit, ready, weight, strategy) {
-    return {
-      pair: pair, alias: alias, idx: idx, total: total, off: off,
-      pname: hit ? hit.pname : '', provider: hit ? hit.provider : '',
-      model: hit ? hit.model : pair, disp: hit ? hit.disp : '',
-      free: hit ? hit.free : false, priceIn: hit ? hit.priceIn : 0, priceOut: hit ? hit.priceOut : 0,
-      ctx: hit ? hit.ctx : 0, tools: hit ? hit.tools : false, vision: hit ? hit.vision : false,
-      reasoning: hit ? hit.reasoning : false, ready: ready,
-      keyless: hit ? hit.keyless : false, keys: hit ? hit.keys : 0,
-      switchedOn: hit ? hit.switchedOn : true, baseUrl: hit ? hit.baseUrl : '', api: hit ? hit.api : '',
-      weight: weight, strategy: strategy
-    };
-  }
-  // A chain chip, opened up: the provider behind it, what it costs, what it
-  // carries and whether it can answer right now — the facts the row keeps
-  // too small to show. Reasoning effort is not catalog data (no provider
-  // publishes per-effort limits), so the popup says what the gateway does
-  // with it instead of inventing levels.
-  function openChipPop(key) {
-    var info = CHIPINFO[key];
-    if (!info) return;
-    var old = document.querySelector('.pop-veil');
-    if (old) old.remove();
-    function row(k, v) { return '<div class="pop-row"><span class="pop-k">' + esc(k) + '</span><span class="pop-v">' + v + '</span></div>'; }
-    var supports = [['tools', info.tools], ['vision', info.vision], ['reasoning', info.reasoning]]
-      .map(function (x) { return x[0] + ' ' + (x[1] ? 'yes' : 'no'); }).join(' · ');
-    var price = info.free ? 'free'
-      : (info.priceIn || info.priceOut ? '$' + info.priceIn + ' in / $' + info.priceOut + ' out, per 1M' : 'unknown');
-    var keys = info.off ? 'switched off in this mapping — not tried by any request'
-      : info.switchedOn === false ? 'service switched off'
-      : info.keyless ? 'keyless endpoint — no key needed'
-      : info.ready ? 'usable key ready (' + info.keys + ' in the pool)'
-      : 'no usable key yet';
-    var chain = info.off ? 'switched off here — outside the serving order'
-      : '#' + info.idx + ' of ' + info.total + ' · ' + info.strategy + ' chain';
-    var reasoning = info.reasoning
-      ? 'supported — effort low / medium / high is forwarded to the provider exactly as the caller asks; the catalog carries no per-effort limits to show'
-      : 'not supported';
-    var veil = document.createElement('div');
-    veil.className = 'pop-veil';
-    veil.innerHTML = '<div class="pop-card" role="dialog" aria-modal="true" aria-label="Provider details">' +
-      '<div class="pop-head"><span class="prov">' + esc(info.pname || info.provider || info.pair) + '</span><button class="pop-x" aria-label="Close">✕</button></div>' +
-      row('Provider', esc(info.pname ? info.pname + ' (' + info.provider + ')' : (info.provider || '—'))) +
-      row('Model', '<code>' + esc(info.model) + '</code>' + (info.disp && info.disp !== info.model ? ' <span class="faint">' + esc(info.disp) + '</span>' : '')) +
-      row('Pair', '<code>' + esc(info.pair) + '</code>') +
-      (info.baseUrl ? row('Endpoint', esc(info.baseUrl)) : '') +
-      row('Price', esc(price)) +
-      row('Context', esc(info.ctx ? String(info.ctx).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' tokens' : 'unknown')) +
-      row('Supports', esc(supports)) +
-      row('Reasoning', esc(reasoning)) +
-      row('Keys', esc(keys)) +
-      row('Chain', esc(chain)) +
-      (info.weight != null ? row('Weight', esc(String(info.weight))) : '') +
-      row('Serves', '<code>' + esc(info.alias) + '</code>') +
-      '</div>';
-    document.body.appendChild(veil);
-    function close() { veil.remove(); document.removeEventListener('keydown', onKey); }
-    function onKey(ev) { if (ev.key === 'Escape') close(); }
-    veil.addEventListener('click', function (ev) { if (ev.target === veil) close(); });
-    var x = veil.querySelector('.pop-x');
-    if (x) x.addEventListener('click', close);
-    document.addEventListener('keydown', onKey);
-  }
   function fmt(n) { return (n || 0).toLocaleString(); }
   // Tokens read better rounded: 1.2M, 340k, 980.
   function fmtTokens(n) {
@@ -11923,21 +11590,19 @@ var CLIENT = String.raw`
     var steps = [
       { done: ready.length > 0, text: 'Add a provider key', tab: 'services' },
       { done: d.api_keys.some(function (k) { return !k.revoked; }), text: 'Create a gateway key', tab: 'connect' },
-      { done: (m.total_24h || 0) > 0, text: 'Send the first request', tab: 'playground' },
-      { done: (d.routes || []).length > 0, text: 'Map a name of your own', tab: 'mapping' }
+      { done: (m.total_24h || 0) > 0, text: 'Send the first request', tab: 'playground' }
     ];
     var left = steps.filter(function (s) { return !s.done; });
     h += '<div class="ov-foot-grid">';
     h += '<div class="panel">';
     if (!left.length) {
       h += '<div class="quick-done"><span class="qd-mark">' + ico(ICO_CHECK) + '</span>' +
-        '<div class="qd-body"><b>Setup complete</b><p>Provider key, gateway key, first request and a mapped name are all in place. Your gateway is live.</p></div>' +
+        '<div class="qd-body"><b>Setup complete</b><p>Provider key, gateway key and first request are all in place. Your gateway is live.</p></div>' +
         '<button class="secondary" data-goto="activity">View activity</button></div>' +
         '<div class="panel-pad ov-quick" style="border-top:1px solid var(--hairline)">' +
         '<button class="secondary" data-goto="services">Add a service</button>' +
         '<button class="secondary" data-goto="connect">Create a key</button>' +
-        '<button class="secondary" data-goto="playground">Open playground</button>' +
-        '<button class="secondary" data-goto="mapping">Map a model</button></div>';
+        '<button class="secondary" data-goto="playground">Open playground</button></div>';
     } else {
       h += '<div class="panel-head"><h3>Get serving</h3><span class="eyebrow">' + (steps.length - left.length) + ' of ' + steps.length + ' done</span></div><div class="rows">' +
         steps.map(function (s) {
@@ -11967,7 +11632,7 @@ var CLIENT = String.raw`
     // no deploy ever overwrites. This card is how they still move: one file,
     // downloaded here, restored on any other gateway.
     h += '<div class="panel"><div class="panel-head"><h3>Backup &amp; restore</h3><span class="eyebrow">move this install anywhere</span></div>' +
-      '<p class="hint">One file with your services, My models mappings, switches and every key. Download it here and restore it on another gateway — a fresh one, or one you just updated — and the whole setup carries over. Restoring overwrites the matching settings on that install with the values in the file.</p>' +
+      '<p class="hint">One file with your services, model names, switches and every key. Download it here and restore it on another gateway — a fresh one, or one you just updated — and the whole setup carries over. Restoring overwrites the matching settings on that install with the values in the file.</p>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
       '<button class="secondary" id="btnBackup" type="button">Download backup</button>' +
       '<button class="secondary" id="btnRestore" type="button">Restore a backup…</button>' +
@@ -12016,7 +11681,7 @@ var CLIENT = String.raw`
       return api('/panel/api/import', { method: 'POST', body: text });
     }).then(function (r) {
       if (msg) msg.textContent = 'Restored — ' + (r.summary || 'done') + '.';
-      load(); // every tab now reflects the restored services, mappings and keys
+      load(); // every tab now reflects the restored services, names and keys
     }).catch(function (e) {
       if (msg) msg.textContent = 'Restore failed: ' + e.message;
     }).then(function () { if (b) b.disabled = false; });
@@ -12360,10 +12025,10 @@ var CLIENT = String.raw`
   var COST_BANDS = [['free', 'Free'], ['lt05', 'under $0.50'], ['lt2', '$0.50 – $2'], ['gte2', '$2 and up'], ['unset', 'price not set']];
   var CTX_FLOORS = [['32768', '32k+'], ['131072', '128k+'], ['204800', '200k+'], ['1048576', '1M+']];
 
-  // The attr argument names the state field the select is wired to (see each
-  // [data-map-filt]); a select with none is read on click, not on change.
-  function selectHtml(id, label, first, opts, current, attr) {
-    return '<select id="' + id + '" aria-label="' + label + '"' + (attr ? ' data-map-filt="' + attr + '"' : '') + '>' +
+  // One labelled select; the caller wires its own handler and decides when
+  // the value is read.
+  function selectHtml(id, label, first, opts, current) {
+    return '<select id="' + id + '" aria-label="' + label + '">' +
       '<option value=""' + (!current ? ' selected' : '') + '>' + first + '</option>' +
       opts.map(function (o) { return '<option value="' + o[0] + '"' + (String(current) === String(o[0]) ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
       '</select>';
@@ -12897,48 +12562,22 @@ var CLIENT = String.raw`
       '<label class="field" style="flex-direction:row;align-items:center;gap:8px;flex:0 0 auto"><input type="checkbox" id="mdReasoning" style="width:auto"' + (f.reasoning ? ' checked' : '') + '> reasoning</label>' +
       '</div>' +
       '<div class="row-form" style="margin-top:14px">' +
-      (editing ? '<button class="danger" type="button" id="btnDeleteModel"' + (f.shared ? ' data-remove-from-picker="1"' : '') + '>Remove</button>' : '') +
+      (editing && !f.shared ? '<button class="danger" type="button" id="btnDeleteModel">Remove</button>' : '') +
       '<span style="flex:1"></span>' +
       '<button class="ghost" type="button" id="btnCancelModel">Cancel</button>' +
       '<button class="primary" type="button" id="btnSaveModel">Save model</button>' +
       '</div>' +
       (editing && f.shared ? '<p class="hint tight">This id is a fixed part of <strong>' + esc(f.provider_id) +
-        '</strong>\'s own list, so it cannot be removed here — switching it off is what stops it serving. ' +
-        'Remove takes it out of every one of your models, and it stays switched off until you switch it back on.</p>' : '') +
+        '</strong>\'s own list, so it cannot be removed — switching it off is what stops it serving.</p>' : '') +
       '<p class="hint tight">The service keeps the rest of its list — this changes one row. ' +
       '<strong>free to run</strong> is what the price table shows as $0; the two prices are per million tokens and feed the cost column and the storefront. ' +
       'The band is what <code class="inline">auto</code> ranks on, and the capabilities decide which requests may be routed to it.</p>';
   }
 
-  // One of your models, opened on one pair: untick it there to take it out of
-  // that chain, or tick it under every other service carrying the same model.
-  // The way back from a catalog row to the names that serve it -- a row a
-  // chain chose exists because of that chain, and only the chain can retire it.
-  function modelPickerAt(provider, model) {
-    state.tab = 'routes';
-    state.map = {
-      name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', open: true,
-      title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false,
-      weights: {}, caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '',
-      // "This one" mode shows the pair regardless; the box starts on the
-      // model's short name so switching back to every service lists the other
-      // services carrying it, not just the one this was clicked from.
-      q: String(model || '').split('/').pop(),
-      pair: provider + '/' + model
-    };
-    render();
-    // The page is rendered, not navigated to: the nav's highlight follows.
-    Array.prototype.forEach.call(document.querySelectorAll('.nav button'), function (b) {
-      b.classList.toggle('active', b.getAttribute('data-tab') === 'mapping');
-    });
-    var panel = document.getElementById('mapFormPanel');
-    if (panel) panel.scrollIntoView({ block: 'center' });
-  }
-
   function openModelDialog(prefill) {
     prefill = Object.assign({}, prefill || {});
     // Editing a row that is a fixed part of its service's list: there is
-    // nothing to delete, so the button changes what it means.
+    // nothing to delete, so the dialog offers no Remove.
     if (prefill.editing) {
       var src = (state.data.providers || []).filter(function (x) { return x.provider_id === prefill.provider_id; })[0];
       var row = src ? (src.models || []).filter(function (x) { return x.model_id === prefill.model_id; })[0] : null;
@@ -12981,15 +12620,7 @@ var CLIENT = String.raw`
     });
 
     var del = el('btnDeleteModel');
-    if (del && del.getAttribute('data-remove-from-picker')) {
-      // A catalog row has no delete: it is there because a service lists it.
-      // Removing it means taking it out of the names of yours that carry it,
-      // so the picker opens on the pair and the chain is unticked there.
-      del.addEventListener('click', function () {
-        close();
-        modelPickerAt(prefill.provider_id, prefill.model_id);
-      });
-    } else if (del) {
+    if (del) {
       del.addEventListener('click', function () {
         run(del, api('/panel/api/models/custom/delete', {
           method: 'POST', body: { provider_id: prefill.provider_id, model_id: prefill.model_id }
@@ -13183,10 +12814,9 @@ var CLIENT = String.raw`
         '</dl>' +
         (caps.length ? '<div class="mcard-caps">' + caps.map(function (c) { return '<span>' + esc(c) + '</span>'; }).join('') + '</div>' : '') +
         (siblings.length ? '<div class="mcard-also">also ' + esc(siblings.slice(0, 3).join(', ')) + (siblings.length > 3 ? ' +' + (siblings.length - 3) : '') + '</div>' : '') +
-        // Which names of yours this pair sits in: the row's place in the
-        // storefront, and the way back to the chain that put it there.
-        (r.names && r.names.length ? '<div class="mcard-also">in ' + '<button type="button" class="linkish" data-model-refs="' + esc(r.provider.provider_id) + '" data-model="' + esc(r.model_id) + '" ' +
-          'title="See this model in your own models, or add it to one">' + esc(r.names.join(', ')) + '</button></div>' : '') +
+        // Which names of yours this pair serves: informative only — the row's
+        // place in the gateway's own names, wherever they were created.
+        (r.names && r.names.length ? '<div class="mcard-also">in ' + esc(r.names.join(', ')) + '</div>' : '') +
       '</article>';
     });
     h += '</div>';
@@ -13998,7 +13628,7 @@ var CLIENT = String.raw`
     aliases.sort(function (a, b) { return b.requests - a.requests || a.alias.localeCompare(b.alias); });
     if (state.reportSection === 'aliases') {
       h += reliabilityPanel('My model aliases', 'Your mapped names, measured across the provider chain clients received.', aliases, true,
-        query ? 'No aliases match this search.' : 'Add a mapping under My models to track its reliability here.');
+        query ? 'No aliases match this search.' : 'No names to measure yet — aliases this gateway serves show up here once requests reach them.');
     } else if (state.reportSection === 'costs') {
       h += '<div class="panel report-panel"><div class="panel-head"><div><h3>Cost by provider model</h3>' +
         '<p class="hint">Estimated from reported token usage · top 50 by tokens</p></div><span class="eyebrow">' + fmt(costs.length) + ' shown</span></div>';
@@ -14079,651 +13709,6 @@ var CLIENT = String.raw`
     }, 300);
   }
 
-  /* ================= my models (mappings) ================= */
-
-  // "provider/model-id" to "model-id", split at the FIRST slash because model
-  // ids carry their own ("deepseek-ai/DeepSeek-V4.1-Flash-1017"). These are the
-  // names a client that never heard of "deepseek" will ask for.
-  function idsOf(match) {
-    var out = [];
-    String(match || '').split(',').forEach(function (part) {
-      var p = part.trim();
-      var at = p.indexOf('/');
-      if (at === -1) return;
-      var id = p.slice(at + 1).trim();
-      if (id && out.indexOf(id) === -1) out.push(id);
-    });
-    return out;
-  }
-
-  // Where an operator turns "deepseek" into a name this gateway serves from
-  // several providers at once.
-  //
-  // A mapping IS an alias: one name, resolved to a comma-separated chain of
-  // provider/model pairs. With "ordered" that chain is a fallback list -- the
-  // first provider answers, and a rate limit, a dead key or a 5xx on it moves
-  // the same request to the next one -- and NOTHING ELSE ever answers that
-  // name: no catalog model, no other service. That is the contract the rest of
-  // the panel (and the router) is written around.
-  //
-  // The picker exists because writing that list by hand means remembering how
-  // each service spells each model; here the services you added are searched
-  // instead.
-  function viewMyModels(d) {
-    var routes = d.routes || [];
-    var map = state.map;
-    map.caps = map.caps || {};
-    // key_count counts the pool, dead keys included, so it says nothing about
-    // whether a pair can answer. Health does: a key is usable unless it is
-    // dead (the service rejected it) or switched off by the operator. Declared
-    // before the rows below, which read it while building them.
-    var usableKeys = Object.create(null);
-    (d.health || []).forEach(function (h) {
-      usableKeys[h.provider_id] = (h.keys || []).filter(function (k) { return !k.dead && !k.disabled; }).length;
-    });
-    var flat = [];
-    (d.providers || []).forEach(function (p) {
-      (p.models || []).forEach(function (m) {
-        var keyCount = p.key_count || 0;
-        var hasKeyHealth = Object.prototype.hasOwnProperty.call(usableKeys, p.provider_id);
-        var keysUsable = hasKeyHealth ? usableKeys[p.provider_id] : null;
-        var keyless = !!p.keyless;
-        var serviceOn = p.enabled !== false;
-        var modelOn = m.enabled !== false;
-        var keyReady = keyless || (keysUsable == null ? keyCount > 0 : keysUsable > 0);
-        flat.push({
-          pair: p.provider_id + '/' + m.model_id,
-          provider: p.provider_id,
-          pname: p.display_name || p.provider_id,
-          model: m.model_id,
-          // Can this service actually answer right now? A mapping onto a
-          // provider with no credential resolves to nothing: the router drops
-          // an unreachable candidate, so the name would silently fall through
-          // to the fallback. That has to be visible HERE, not discovered later.
-          ready: keyReady,
-          canAnswer: serviceOn && modelOn && keyReady,
-          keyless: keyless,
-          keys: keyCount,
-          keysUsable: keysUsable,
-          modelOn: modelOn,
-          switchedOn: serviceOn,
-          free: !!m.free, tools: !!m.tools, vision: !!m.vision, reasoning: !!m.reasoning, ctx: m.context_window || 0, key: m.key || '',
-          // What a search for this model should look like: an id a provider
-          // prefaces with its own namespace ("@cf/meta/llama-3.1-8b") is
-          // otherwise findable only by that namespace.
-          keyword: String(m.model_id || '').split('/').pop() || m.model_id,
-          priceIn: m.input_price || 0, priceOut: m.output_price || 0, disp: m.display_name || m.model_id,
-          baseUrl: p.base_url || '', api: p.api || ''
-        });
-      });
-    });
-    var byPair = {};
-    flat.forEach(function (x) { byPair[x.pair] = x; });
-    function canServe(pair) {
-      var hit = byPair[pair];
-      if (!hit) return false;
-      if (hit.switchedOn === false) return false;
-      if (hit.modelOn === false) return false;
-      if (hit.keyless) return true;
-      var n = usableKeys[hit.provider];
-      return n == null ? hit.ready : n > 0;
-    }
-
-    // Every row the picker filters over, each fact tested the same way as on
-    // the Models tab so a chip there and a row here mean the same thing.
-    var pick = {
-      q: String(map.q || '').toLowerCase(),
-      only: false,
-      caps: map.caps || {},
-      serve: map.serve || 'any',
-      cost: map.cost || 'all',
-      minCtx: Number(map.minCtx) || 0,
-      sort: map.sort || 'name'
-    };
-    var PICK_ORDER = { free: 0, lt05: 1, lt2: 2, gte2: 3, unset: 9 };
-    var pickPrice = function (x) {
-      if (!x.free && !x.priceIn && !x.priceOut) return 'unset';
-      var hi = Math.max(x.priceOut || 0, (x.priceIn || 0) * 3);
-      return x.free || !hi ? 'free' : hi < 0.5 ? 'lt05' : hi < 2 ? 'lt2' : 'gte2';
-    };
-    var pickHas = function (x, k) {
-      if (k === 'off') return !x.canAnswer;
-      return !!x[k];
-    };
-    // "provider|model": the service list plus, optionally, the one model under
-    // the name being edited. pick.only is that second form.
-    var park = String(map.pair || '');
-    var cut = park.indexOf('|');
-    pick.provider = cut === -1 ? park : park.slice(0, cut);
-    pick.model = cut === -1 ? '' : park.slice(cut + 1);
-    pick.only = !!(pick.provider && pick.model);
-    // "This one" mode is this pair, full stop: the search is only there so
-    // switching back to every service starts from what was typed.
-    var anchor = pick.only ? park : '';
-    // A model carried by several services: "4 places carry it" is a question
-    // the picker answers with one search.
-    var alt = {};
-    flat.forEach(function (x) { alt[x.key || x.model] = (alt[x.key || x.model] || 0) + 1; });
-    var rows = flat.filter(function (x) {
-      if (pick.provider && x.provider !== pick.provider) return false;
-      if (pick.only && x.pair !== anchor) return false;
-      if (pick.q && x.pair.toLowerCase().indexOf(pick.q) === -1 &&
-        x.keyword.toLowerCase().indexOf(pick.q) === -1 &&
-        String(x.model || '').toLowerCase().indexOf(pick.q) === -1 &&
-        String(x.disp || '').toLowerCase().indexOf(pick.q) === -1 &&
-        x.pname.toLowerCase().indexOf(pick.q) === -1) return false;
-      for (var k in pick.caps) {
-        if (!pick.caps[k]) continue;
-        // "off" is a fact about right now; the rest are what the model is.
-        if (k !== 'off' && map.selected.indexOf(x.pair) === -1) continue;
-        if (!pickHas(x, k)) return false;
-      }
-      if (pick.serve === 'ready' && !x.canAnswer) return false;
-      if (pick.serve === 'nokey' && x.ready) return false;
-      if (pick.serve === 'on' && x.switchedOn === false) return false;
-      if (pick.cost !== 'all' && pickPrice(x) !== pick.cost) return false;
-      if (pick.minCtx && (x.ctx || 0) < pick.minCtx) return false;
-      return true;
-    });
-    rows.forEach(function (x) { x.alt = alt[x.key || x.model] || 1; });
-    // Keep the large catalog predictable by default; price and context remain
-    // available when those facts matter more than finding a model by name.
-    if (pick.sort) {
-      rows = rows.slice().sort(function (a, b) {
-        var r;
-        if (pick.sort === 'price') r = PICK_ORDER[pickPrice(a)] - PICK_ORDER[pickPrice(b)];
-        else if (pick.sort === 'ctx') r = (b.ctx || 0) - (a.ctx || 0);
-        else if (pick.sort === 'provider') {
-          r = String(a.pname || a.provider).localeCompare(String(b.pname || b.provider), undefined, { numeric: true, sensitivity: 'base' });
-        } else {
-          r = String(a.disp || a.model).localeCompare(String(b.disp || b.model), undefined, { numeric: true, sensitivity: 'base' });
-        }
-        return r || a.pair.localeCompare(b.pair);
-      });
-    }
-    // The whole catalog is meant to be seen here, not searched for first: a
-    // chain is built by ticking what a model is carried by, and a few hundred
-    // rows of checkbox cost a browser nothing. Only a list beyond this is cut.
-    var CAP = 1000;
-    var shown = rows.slice(0, CAP);
-    var modelGroups = [];
-    var groupByKey = Object.create(null);
-    shown.forEach(function (x) {
-      var key = String(x.key || x.model || x.pair);
-      var group = groupByKey[key];
-      if (!group) {
-        group = groupByKey[key] = { key: key, name: x.disp || x.model, rows: [] };
-        modelGroups.push(group);
-      }
-      group.rows.push(x);
-    });
-    map.groupOpen = map.groupOpen || Object.create(null);
-
-    var h = pageHead('My models',
-      'One name of yours, served by every provider you map to it — and only those. In failover order the first provider answers, and a rate limit, a dead key or a server error on it moves the same request to the next one. If the whole chain fails, the request fails: it is never answered by a model you did not map.',
-      '<span class="eyebrow">' + routes.length + ' name' + (routes.length === 1 ? '' : 's') + '</span>');
-
-    h += '<div class="body">';
-    // Aliases first, because an alias resolves before any model name: a caller
-    // who asks for one never reaches the model it happens to share a name
-    // with. The list answers per hop -- which service, which model, whether it
-    // can answer right now -- since "deepseek-v4.1" is only meaningful as the
-    // chain behind it.
-    var aliases = (d.routes && d.routes.length ? d.routes : (d.config && d.config.aliases) || []);
-    var byProvider = {};
-    d.providers.forEach(function (p) { byProvider[p.provider_id] = p; });
-    var hopOf = function (pair) {
-      var cut = pair.indexOf('/');
-      if (cut < 0) return null;
-      var pid = pair.slice(0, cut), mid = pair.slice(cut + 1);
-      var p = byProvider[pid];
-      var m = p && (p.models || []).filter(function (x) { return x.model_id === mid; })[0];
-      return { provider_id: pid, model_id: mid, display_name: p && p.display_name || pid, provider: p, model: m || null };
-    };
-    var chainQuery = String(state.aliasChainQuery || '').trim().toLowerCase();
-    var chainSort = state.aliasChainSort || 'order';
-    var totalChainRows = 0;
-    var visibleChainRows = 0;
-    var aliasEntries = aliases.map(function (a) {
-      var hops = String(a.match || '').split(/[\s,]+/).filter(Boolean).map(function (pair, i) {
-        var hop = hopOf(pair);
-        var provider = hop && hop.provider;
-        var serviceOn = !!(provider && provider.enabled);
-        var modelOn = !!(hop && hop.model && hop.model.enabled);
-        var keyless = !!(provider && provider.keyless);
-        var keyCount = Number(provider && provider.key_count) || 0;
-        var hasKeyHealth = !!(provider && Object.prototype.hasOwnProperty.call(usableKeys, hop.provider_id));
-        var usableCount = hasKeyHealth ? usableKeys[hop.provider_id] : 0;
-        var keyState = !provider ? 'unknown' : keyless ? 'keyless' : !keyCount ? 'missing'
-          : hasKeyHealth ? (usableCount ? 'ready' : 'inactive') : 'unchecked';
-        var keyLabel = keyState === 'keyless' ? 'Keyless'
-          : keyState === 'missing' ? 'No key'
-          : keyState === 'ready' ? usableCount + '/' + keyCount + ' keys usable'
-          : keyState === 'inactive' ? '0/' + keyCount + ' keys usable'
-          : keyState === 'unchecked' ? keyCount + ' configured · unchecked' : 'Unknown';
-        var providerName = hop ? hop.display_name : 'unknown service';
-        var modelName = hop && hop.model && hop.model.display_name || hop && hop.model_id || pair;
-        return {
-          pair: pair, index: i, hop: hop, serviceOn: serviceOn, modelOn: modelOn,
-          keyless: keyless, keyCount: keyCount, usableCount: usableCount, keyState: keyState, keyLabel: keyLabel,
-          providerName: providerName, modelName: modelName,
-          search: [providerName, hop && hop.provider_id, hop && hop.model_id, modelName, pair].join(' ').toLowerCase()
-        };
-      });
-      var servicesOn = hops.filter(function (row) { return row.serviceOn; }).length;
-      var modelsOn = hops.filter(function (row) { return row.modelOn; }).length;
-      var keyCounts = { ready: 0, missing: 0, inactive: 0, unchecked: 0, keyless: 0, unknown: 0 };
-      hops.forEach(function (row) { keyCounts[row.keyState] = (keyCounts[row.keyState] || 0) + 1; });
-      totalChainRows += hops.length;
-      var aliasSearch = (String(a.alias || '') + ' ' + String(a.title || '')).toLowerCase().indexOf(chainQuery) !== -1;
-      var visible = !chainQuery || aliasSearch ? hops.slice() : hops.filter(function (row) {
-        return row.search.indexOf(chainQuery) !== -1;
-      });
-      if (chainSort === 'provider') {
-        visible.sort(function (a, b) {
-          return a.providerName.localeCompare(b.providerName, undefined, { numeric: true, sensitivity: 'base' }) || a.index - b.index;
-        });
-      } else if (chainSort === 'model') {
-        visible.sort(function (a, b) {
-          return a.modelName.localeCompare(b.modelName, undefined, { numeric: true, sensitivity: 'base' }) || a.index - b.index;
-        });
-      }
-      if (chainQuery && !aliasSearch && !visible.length) return null;
-      visibleChainRows += visible.length;
-      return { alias: a, hops: hops, visible: visible, servicesOn: servicesOn, modelsOn: modelsOn, keyCounts: keyCounts };
-    }).filter(Boolean);
-    // The bands live in their own sidebar column beside the list (.split is
-    // 2fr list / 1fr bands, stacking on narrow screens), so only that wrapper
-    // is opened when there is anything to tag.
-    if (aliases.length) h += '<div class="split">';
-    h += '<section class="alist"><div class="alist-head">' +
-      '<h2>Your models</h2><span class="eyebrow">own names — resolved before any model name</span>' +
-      '<button class="primary" id="btnMapNew" style="margin-left:auto">Add new mapping</button></div>';
-    if (!aliases.length) {
-      h += '<div class="acard"><p class="hint" style="margin:0">Nothing mapped yet. Add a model name — ' +
-        (d.providers.length ? 'onto the services that carry it' : 'after adding a service under Services') +
-        ' — and a client calling that name fails over between them, and only them.</p></div></section>';
-    } else {
-      h += '<div class="alias-tools">' +
-        '<label class="field">Search providers or models<input id="aliasChainSearch" type="search" value="' + esc(state.aliasChainQuery) +
-        '" placeholder="Provider name, model ID, or model name" autocomplete="off"></label>' +
-        '<label class="field">Sort chain<select id="aliasChainSort">' +
-        '<option value="order"' + (chainSort === 'order' ? ' selected' : '') + '>Saved serving order</option>' +
-        '<option value="provider"' + (chainSort === 'provider' ? ' selected' : '') + '>Provider name A–Z</option>' +
-        '<option value="model"' + (chainSort === 'model' ? ' selected' : '') + '>Model name A–Z</option>' +
-        '</select></label>' +
-        '<span class="eyebrow alias-count">' + fmt(visibleChainRows) + ' of ' + fmt(totalChainRows) +
-        ' provider' + (totalChainRows === 1 ? '' : 's') + '</span></div>' +
-        '<p class="hint tight alias-sort-note">Sorting changes only this view; order numbers show the saved failover order.</p>';
-      if (!aliasEntries.length) {
-        h += '<div class="acard"><p class="hint" style="margin:0">No mapped models or providers match that search.</p></div>';
-      }
-      aliasEntries.forEach(function (entry) {
-        var a = entry.alias;
-        var hops = entry.hops;
-        var servicesOn = entry.servicesOn;
-        var modelsOn = entry.modelsOn;
-        var keyCounts = entry.keyCounts;
-        var keySummary = [];
-        if (keyCounts.ready) keySummary.push(keyCounts.ready + ' provider' + (keyCounts.ready === 1 ? ' has' : 's have') + ' usable keys');
-        if (keyCounts.inactive) keySummary.push(keyCounts.inactive + ' provider' + (keyCounts.inactive === 1 ? ' has' : 's have') + ' no usable key');
-        if (keyCounts.missing) keySummary.push(keyCounts.missing + ' provider' + (keyCounts.missing === 1 ? ' has' : 's have') + ' no key');
-        if (keyCounts.keyless) keySummary.push(keyCounts.keyless + ' keyless provider' + (keyCounts.keyless === 1 ? '' : 's'));
-        if (keyCounts.unchecked) keySummary.push(keyCounts.unchecked + ' provider' + (keyCounts.unchecked === 1 ? ' has' : 's have') + ' unchecked keys');
-        if (keyCounts.unknown) keySummary.push(keyCounts.unknown + ' provider' + (keyCounts.unknown === 1 ? ' has' : 's have') + ' unknown key status');
-        var ids = idsOf(a.match);
-        var hasOpenState = Object.prototype.hasOwnProperty.call(state.aliasChainOpen || {}, a.alias);
-        var chainOpen = hasOpenState ? !!state.aliasChainOpen[a.alias] : false;
-        h += '<div class="acard">' +
-          '<div class="acard-top"><span class="acard-alias">' + esc(a.alias) + '</span>' +
-          '<span class="acard-tag">' + esc(a.strategy || 'ordered') + '</span>' +
-          (a.bands || []).map(function (b) { return '<span class="acard-tag ok" title="Prism band">prism: ' + esc(b) + '</span>'; }).join('') +
-          '<span class="acard-tag' + (hops.length && servicesOn === hops.length ? ' ok' : ' warn') + '">Service ' + servicesOn + '/' + hops.length + ' on</span>' +
-          '<span class="acard-tag' + (hops.length && modelsOn === hops.length ? ' ok' : ' warn') + '">Model ' + modelsOn + '/' + hops.length + ' on</span>' +
-          '<span class="acard-tag key-summary">Keys: ' + esc(keySummary.join(' · ') || 'none') + '</span>' +
-          '<button type="button" class="chain-toggle" data-chain-toggle="' + esc(a.alias) + '" aria-expanded="' + chainOpen + '">' +
-          (chainOpen ? 'Hide providers' : 'Show ' + (chainQuery ? entry.visible.length + ' matches' : hops.length + ' providers')) +
-          '<span aria-hidden="true">' + ico(chainOpen ? ICON_CHEVD : ICON_CHEVR) + '</span></button>' +
-          '<span class="racts">' +
-          (a.ids === false ? '' : '<button class="ricon" data-copy="' + esc(ids.join(', ')) + '" title="Copy model ids" aria-label="Copy model ids">' + ico(ICON_COPY) + '</button>') +
-          '<button class="ricon" data-fetch-model="' + esc(a.alias) + '" title="Fetch model — every catalog provider carrying this model" aria-label="Fetch model">' + ico(ICON_FETCH) + '</button>' +
-          '<button class="ricon" data-map-edit="' + esc(a.alias) + '" title="Edit existing mapping" aria-label="Edit existing mapping">' + ico(ICON_EDIT) + '</button>' +
-          '<button class="ricon del" data-map-del="' + esc(a.alias) + '" title="Delete" aria-label="Delete">' + ico(ICON_TRASH) + '</button>' +
-          '</span></div>' +
-          (chainOpen ? '<div class="achain-wrap"><div class="achain-head" aria-hidden="true"><span>Order</span><span>Provider</span><span>Model</span><span>Service · model · key</span></div>' +
-          '<ol class="achain">' + entry.visible.map(function (row) {
-            var hop = row.hop;
-            var modelState = !hop || !hop.model ? 'Missing' : row.modelOn ? 'On' : 'Off';
-            var serviceState = !hop || !hop.provider ? 'Missing' : row.serviceOn ? 'On' : 'Off';
-            var serviceClass = row.serviceOn ? ' on' : ' off';
-            var modelClass = row.modelOn ? ' on' : ' off';
-            var keyClass = row.keyState === 'ready' || row.keyState === 'keyless' ? ' on'
-              : row.keyState === 'unchecked' || row.keyState === 'unknown' ? ' unknown' : ' off';
-            return '<li' + (row.serviceOn && row.modelOn ? '' : ' class="off"') + '>' +
-              '<span class="achain-order"><span class="adot ' + (row.serviceOn && row.modelOn ? 'live' : 'dead') + '"></span>' +
-              '<span class="an">' + (row.index + 1) + '</span></span>' +
-              '<span class="asvc" title="' + esc(row.providerName) + '">' + esc(row.providerName) + '</span>' +
-              '<span class="amodel-cell" title="' + esc(row.modelName) + '"><span class="amodel-title">' + esc(row.modelName) + '</span>' +
-              (hop && row.modelName !== hop.model_id ? '<code class="amodel-id">' + esc(hop.model_id) + '</code>' : '') + '</span>' +
-              '<span class="achain-meta"><span class="achain-status' + serviceClass + '" title="Provider/service enabled">' +
-              'Service ' + serviceState + '</span>' +
-              '<span class="achain-status' + modelClass + '" title="Model enabled">' +
-              'Model ' + modelState + '</span>' +
-              '<span class="achain-status key' + keyClass + '" title="' + esc(row.keyLabel) + '">' + esc(row.keyLabel) + '</span>' +
-              // A row that exists only because this chain names it: unticking
-              // it under My models is what removes it, not a delete here.
-              (hop && hop.model && hop.model.owned ? '<span class="acard-tag">chosen in My models</span>' : '') +
-              '</span></li>';
-          }).join('') + '</ol></div>' : '') +
-        '</div>';
-        // The Fetch-model list for this name: every catalog pair carrying its
-        // model, ticked to join the chain, unticked remembered as off.
-        if (state.fetchFor === a.alias && state.fetchMatches) {
-          h += '<div class="rfetch" style="margin:0">' +
-            '<div class="rfetch-h">Same model in the catalog <span class="faint">— every provider of this model is ticked for you; untick the ones to leave out, then Apply. A pair whose service has no key yet is skipped until you add one.</span>' +
-              '<span style="margin-left:auto;white-space:nowrap"><button type="button" class="linkish" id="btnFetchAll">Tick all</button>' +
-              ' · <button type="button" class="linkish" id="btnFetchNone">Untick all</button></span></div>' +
-            '<div class="rfetch-list">' + state.fetchMatches.map(function (m) {
-              return '<label class="rfetch-i">' +
-                // New arrivals are ticked: the list is opened to say "every
-                // provider of this model, please". Only a pair the operator
-                // switched off before stays out until it is ticked back.
-                '<input type="checkbox" class="fetch-pair" data-pair="' + esc(m.pair) + '"' + (m.state !== 'off' ? ' checked' : '') + ' style="width:auto">' +
-                '<code>' + esc(m.pair) + '</code>' +
-                '<span class="faint">' + esc(m.provider_name) +
-                (m.tools ? ' · tools' : '') + (m.vision ? ' · vision' : '') + (m.reasoning ? ' · reasoning' : '') +
-                (m.context_window ? ' · ' + Math.round(m.context_window / 1000) + 'k' : '') + '</span>' +
-                (m.state === 'new' ? '<span style="font-size:11px;color:var(--ok)">new in catalog</span>' : m.state === 'off' ? '<span class="faint" style="font-size:11px">off</span>' : '') +
-                '</label>';
-            }).join('') + '</div>' +
-            '<div class="rfetch-f"><button class="primary" id="btnFetchApply">Apply</button>' +
-            '<button class="secondary" id="btnFetchClose">Close</button></div>' +
-            '</div>';
-        }
-      });
-      h += '<p class="hint tight">A client only ever sends and receives the name on the left. The services behind it — yours alone to know — answer in this order' +
-        (aliases.some(function (a) { return a.ids; }) ? ', and the alias also answers to the upstream ids in its chain' : '') +
-        '. Exact alias → exact model id → normalized key → wildcard → fallback: that is the order the router resolves in, and the one above it is never reached when an alias matches.</p>' +
-        '<p class="hint tight">Claude Code only lists models whose id contains <code class="inline">claude</code> or <code class="inline">anthropic</code> — ' +
-        'an alias named that way is how a free model reaches its <code class="inline">/model</code> picker.</p></section>';
-      // Prism bands: the wrap between prism and the providers. Prism picks a
-      // band per task, then serves from the models tagged for it — attach a
-      // model here and prism reaches for it in that band; detach it and
-      // prism stops. One model can sit in several bands at once. Sidebar
-      // column: band label above its chips so the narrow column reads well.
-      h += '<aside class="panel" style="align-self:start"><div class="panel-head"><h3>Prism bands</h3>' +
-        infoBtn('prism → band → tagged My models → provider chains. Click a model to attach it to that band or detach it again.', 'flex:1 1 100%') +
-        '</div><div class="panel-pad"><p class="hint tight" style="margin-top:0">Strong for hard work, Mid for everyday turns, Small for quick ones — prism chooses per task and per reasoning effort. Attach the models each band should serve from; untagged models are still there when a client names them directly.</p>' +
-        ['strong', 'mid', 'small'].map(function (band) {
-          var chips = aliases.map(function (a) {
-            var on = (a.bands || []).indexOf(band) !== -1;
-            return '<button type="button" class="filter" data-band-toggle="' + esc(a.alias) + '|' + band + '" aria-pressed="' + on + '" title="' + esc(a.alias + ' is ' + (on ? 'in' : 'not in') + ' the ' + band + ' band — click to ' + (on ? 'detach' : 'attach')) + '">' + esc(a.title || a.alias) + '</button>';
-          }).join(' ');
-          return '<div style="margin-top:10px"><span class="eyebrow" style="display:block;margin-bottom:6px">' + band + '</span><div class="map-filter-chips">' + chips + '</div></div>';
-        }).join('') +
-        '</div></aside>' +
-        '</div>';
-    }
-
-    var strategies = [
-      ['ordered', 'Failover, in this order'],
-      ['round_robin', 'Round robin (spread load)'],
-      ['quota_aware', 'Budget-aware — skip a backend whose rpm/rpd is spent'],
-      ['lowest_latency', 'Fastest measured first']
-    ];
-
-    var chain;
-    if (!map.selected.length) {
-      chain = '<p class="hint">Nothing mapped yet. Find the model below, in one service or across all of them, and tick every provider you want to serve it.</p>';
-    } else {
-      chain = '<div class="map-chain serve">' + map.selected.map(function (pair, i) {
-        var hit = byPair[pair];
-        var label = hit ? hit.model : pair;
-        var isOff = map.off.indexOf(pair) !== -1;
-        // Only a pair that is ON can be a problem: an off one is not tried at
-        // all, so its missing key is not a warning about this name.
-        var warn = !isOff && !canServe(pair);
-        var why = isOff ? ' — switched off here: not tried by any request'
-          : !hit ? ' — not in this catalog any more'
-          : !hit.switchedOn ? ' — service switched off'
-          : !canServe(pair) ? ' — no usable key for this service' : '';
-        var detail = hit
-          ? (hit.free ? 'free' : 'paid') +
-            ' · context ' + (hit.ctx ? Math.round(hit.ctx / 1000) + 'k' : 'unknown') +
-            (hit.tools ? ' · tools' : '') + (hit.vision ? ' · vision' : '') + (hit.reasoning ? ' · reasoning' : '')
-          : pair;
-        var w = map.weights[pair];
-        CHIPINFO[(map.editing || map.name || '') + '|' + pair] = chipInfo(pair, (map.editing || map.name || 'this model'), i + 1, map.selected.length, isOff, hit, canServe(pair), (w == null ? null : w), map.strategy);
-        return '<span class="map-chip' + (isOff ? ' is-off' : '') + '" data-chip="' + esc((map.editing || map.name || '') + '|' + pair) + '" title="' + esc(pair + why + ' — click for details') + '">' +
-          '<span class="ord">' + (i + 1) + '</span>' +
-          '<span class="mc">' + (hit
-            ? '<span class="prov"' + (warn ? ' style="color:var(--warn)"' : '') + '>' + esc(hit.pname) + '</span>' +
-              '<code class="mdl"' + (warn ? ' style="color:var(--warn)"' : '') + '>' + esc(label) + '</code>'
-            : '<code' + (warn ? ' style="color:var(--warn)"' : '') + '>' + esc(label) + '</code>') +
-          '<span class="mp">' + esc(detail) + '</span></span>' +
-          // The share of this name's traffic this backend should take. Only
-          // read by round robin and budget-aware; in an ordered chain the list
-          // above IS the order and a weight would mean nothing.
-          '<input class="map-weight" data-map-weight="' + i + '" inputmode="numeric" min="1" max="20" value="' +
-          (w == null ? '' : esc(w)) + '" placeholder="1" aria-label="Weight for ' + esc(label) +
-          '" title="Share of the traffic — 3 against 1 takes three turns for every one" style="width:38px;padding:2px 4px;text-align:center;font:inherit;font-size:11px;background:transparent;color:inherit;border:1px solid var(--border);border-radius:6px">' +
-          '<button type="button" class="map-on" data-map-power="' + i + '" aria-pressed="' + (!isOff) +
-          '" aria-label="' + (isOff ? 'Switch on ' : 'Switch off ') + esc(label) + '">' + (isOff ? 'off' : 'on') + '</button>' +
-          '<button type="button" data-map-up="' + i + '" aria-label="Move up"' + (i === 0 ? ' disabled' : '') + '>\u2191</button>' +
-          '<button type="button" data-map-down="' + i + '" aria-label="Move down"' + (i === map.selected.length - 1 ? ' disabled' : '') + '>\u2193</button>' +
-          '<button type="button" data-map-remove="' + i + '" aria-label="Remove">\u2715</button>' +
-          '</span>';
-      }).join('') + '</div>';
-    }
-
-    // Counted, not guessed: a mapping is only as good as the credentials behind
-    // the services it names. Pairs switched off are excluded -- they are not
-    // part of the chain, so their missing key is not this name's problem.
-    var unready = [];
-    var offCount = 0;
-    map.selected.forEach(function (pair) {
-      if (map.off.indexOf(pair) !== -1) { offCount++; return; }
-      var hit = byPair[pair];
-      if (!hit) return;
-      if (!canServe(pair)) unready.push(hit.pname + (hit.switchedOn === false ? ' (service off)' : ''));
-    });
-    if (unready.length) {
-      chain += '<p class="hint tight" style="color:var(--warn)">No usable key yet for: ' + esc(unready.join(', ')) +
-        ' — skipped automatically; each request goes straight to the next provider. Add a key under <strong>Services</strong> and it rejoins on its own.</p>';
-    }
-    if (offCount) {
-      chain += '<p class="hint tight">' + offCount + ' provider' + (offCount === 1 ? '' : 's') +
-        ' switched off here — not tried by any request. Save to apply.</p>';
-    }
-
-    // What the ticked models support, until the operator says otherwise: a
-    // capability is claimed only when every switched-on pair carries it, so
-    // failover never lands somewhere the promise does not hold.
-    var selHits = map.selected.filter(function (p) { return map.off.indexOf(p) === -1; })
-      .map(function (p) { return byPair[p]; }).filter(Boolean);
-    var derivedCaps = {
-      tools: selHits.length > 0 && selHits.every(function (h) { return h.tools; }),
-      vision: selHits.length > 0 && selHits.every(function (h) { return h.vision; }),
-      reasoning: selHits.length > 0 && selHits.every(function (h) { return h.reasoning; })
-    };
-    var capTools = map.capsTouched ? map.tools : derivedCaps.tools;
-    var capVision = map.capsTouched ? map.vision : derivedCaps.vision;
-    var capReasoning = map.capsTouched ? map.reasoning : derivedCaps.reasoning;
-
-    function renderPickerRow(x) {
-      var pinned = map.selected.indexOf(x.pair) !== -1;
-      var keyLabel = x.keyless ? 'Keyless' : !x.keys ? 'No key'
-        : x.keysUsable == null ? x.keys + ' key' + (x.keys === 1 ? '' : 's') + ' · unchecked'
-        : x.keysUsable + '/' + x.keys + ' keys usable';
-      var keyTone = x.keyless ? ' neutral' : !x.keys || x.keysUsable === 0 ? ' off'
-        : x.keysUsable == null ? ' unknown' : ' on';
-      var keyTitle = x.keyless ? 'This provider does not require an API key'
-        : !x.keys ? 'No API key is configured for this provider'
-        : x.keysUsable == null ? 'API keys are configured; current key health is not available'
-        : x.keysUsable + ' of ' + x.keys + ' configured API keys are usable; disabled or rejected keys are excluded';
-      return '<label class="map-item' + (pinned ? ' pinned' : '') + '"><input type="checkbox" data-map-toggle="' + esc(x.pair) + '"' +
-        ' aria-label="' + (pinned ? 'Remove ' : 'Add ') + esc(x.disp || x.model) + ' from ' + esc(x.pname) + '"' +
-        (pinned ? ' checked' : '') + '>' +
-        '<span class="mm"><span class="map-identity"><span class="map-model-name">' + esc(x.disp || x.model) + '</span>' +
-        (x.disp && x.disp !== x.model ? '<code class="map-model-id">' + esc(x.model) + '</code>' : '') +
-        '</span><span class="map-provider"><span class="map-provider-name">' + esc(x.pname) + '</span><code>' + esc(x.provider) + '</code></span>' +
-        '<span class="map-facts">' + (x.free ? 'free' : 'paid') +
-        ' · context ' + (x.ctx ? Math.round(x.ctx / 1000) + 'k' : 'unknown') +
-        (x.tools ? ' · tools' : '') + (x.vision ? ' · vision' : '') + (x.reasoning ? ' · reasoning' : '') +
-        (x.alt > 1 ? ' · <button type="button" class="linkish" data-map-same="' + esc(x.keyword || x.key) + '">' + x.alt + ' places carry it</button>' : '') +
-        '</span></span><span class="map-statuses">' +
-        '<span class="map-state' + (x.switchedOn ? ' on' : ' off') + '" title="Provider/service ' + (x.switchedOn ? 'enabled' : 'disabled') + '">' +
-        'Service ' + (x.switchedOn ? 'On' : 'Off') + '</span>' +
-        '<span class="map-state' + (x.modelOn ? ' on' : ' off') + '" title="Model ' + (x.modelOn ? 'enabled' : 'disabled') + '">' +
-        'Model ' + (x.modelOn ? 'On' : 'Off') + '</span>' +
-        '<span class="map-state key' + keyTone + '" title="' + esc(keyTitle) + '">' + esc(keyLabel) + '</span>' +
-        '</span></label>';
-    }
-
-    var formOpen = !!map.editing || !!map.open;
-    var editor = '<div class="panel" id="mapFormPanel"' + (formOpen ? '' : ' style="display:none"') +
-      '><div class="panel-head"><div class="map-editor-heading">' +
-      '<span class="map-editor-mode ' + (map.editing ? 'edit' : 'new') + '">' +
-      (map.editing ? 'EDITING EXISTING MAPPING' : 'CREATING NEW MAPPING') + '</span>' +
-      '<h3>' + (map.editing ? 'Edit "' + esc(map.editing) + '"' : 'Create a model mapping') + '</h3>' +
-      '<p>' + (map.editing
-        ? 'Changes will update this existing name and its provider chain.'
-        : 'Create a new name, then choose the providers and models that serve it.') + '</p>' +
-      '</div>' + infoBtn('yours, not the catalog\'s', 'flex:1 1 100%') +
-      '<button type="button" class="ricon map-editor-close" data-map-cancel title="Close editor" aria-label="Close editor">' + ico(ICON_X) + '</button></div>' +
-      '<div class="panel-pad" style="padding-top:0">' +
-      '<div class="form-grid">' +
-      '<label class="field" style="grid-column:span 3">Your model name<input id="mapName" value="' + esc(map.name) + '" placeholder="deepseek" autocomplete="off"></label>' +
-      '<label class="field" style="grid-column:span 3">On failure<select id="mapStrategy">' + strategies.map(function (s) {
-        return '<option value="' + s[0] + '"' + (map.strategy === s[0] ? ' selected' : '') + '>' + s[1] + '</option>';
-      }).join('') + '</select></label>' +
-      // What the model is, as a customer reads it: a name of its own, a
-      // description, the context it really carries and what this gateway
-      // charges. The catalog describes what a provider lists; only you know what
-      // you sell, so these are yours and every one is optional.
-      '<label class="field" style="grid-column:span 4">Display name<input id="mapTitle" value="' + esc(map.title) + '" placeholder="DeepSeek V4.1 Flash" autocomplete="off"></label>' +
-      '<label class="field" style="grid-column:span 2">Context (tokens)<input id="mapCtx" value="' + esc(map.ctx) + '" inputmode="numeric" placeholder="1048576"></label>' +
-      '<label class="field" style="grid-column:span 2">Price in / 1M<input id="mapPriceIn" value="' + esc(map.priceIn) + '" inputmode="decimal" placeholder="0.03"></label>' +
-      '<label class="field" style="grid-column:span 2">Price out / 1M<input id="mapPriceOut" value="' + esc(map.priceOut) + '" inputmode="decimal" placeholder="0.15"></label>' +
-      '<label class="field" style="grid-column:span 2">Description<input id="mapDesc" value="' + esc(map.desc) + '" placeholder="what it is good for" autocomplete="off"></label>' +
-      '</div>' +
-      '<div class="row-form" style="margin-top:10px;align-items:center">' +
-      '<span class="eyebrow" style="flex:0 0 auto">Supports</span>' + infoBtn('from the ticked models until you change it', 'flex:1 1 100%;order:99') +
-      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap"><input type="checkbox" id="mapTools"' + (capTools ? ' checked' : '') + ' style="width:auto"> tools</label>' +
-      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap"><input type="checkbox" id="mapVision"' + (capVision ? ' checked' : '') + ' style="width:auto"> vision</label>' +
-      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap"><input type="checkbox" id="mapReasoning"' + (capReasoning ? ' checked' : '') + ' style="width:auto"> reasoning</label>' +
-      '</div>' +
-      '<div class="row-form" style="margin-top:10px;align-items:center">' +
-      '<span class="eyebrow" style="flex:0 0 auto">Prism bands</span>' + infoBtn('Which prism bands serve this model: prism picks a band per task (small / mid / strong), then serves from the models tagged for it. One model can carry several tags.', 'flex:1 1 100%;order:99') +
-      ['strong', 'mid', 'small'].map(function (b) {
-        return '<label style="display:flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap"><input type="checkbox" id="mapBand-' + b + '"' + ((map.bands || []).indexOf(b) !== -1 ? ' checked' : '') + ' style="width:auto"> ' + b + '</label>';
-      }).join('') +
-      '</div>' +
-      '<div class="row-form" style="margin-top:10px;align-items:center">' +
-      '<label style="display:flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap"><input type="checkbox" id="mapIds"' +
-      (map.ids ? ' checked' : '') + ' style="width:auto"> Also answer to the model ids</label>' + infoBtn('A client asks for this name exactly as a catalog model: <code class="inline">"model": "deepseek"</code> — your name resolves first. Also answering to the model ids means an SDK with its own list gets this failover without adopting your name.', 'flex:1 1 100%;order:99') +
-      '</div>' +
-      '<div style="margin-top:16px"><div class="eyebrow" style="margin-bottom:7px">Serving order' +
-      (map.selected.length ? ' · ' + (map.selected.length - offCount) + ' of ' + map.selected.length + ' switched on' : '') + infoBtn('Weight = turns this backend takes under round robin / budget-aware; blank is even. An ordered chain ignores weights and follows the list.') + '</div>' + chain +
-      '</div>' +
-      // The picker: what the services under Services carry, searched and
-      // narrowed until the rows left are the ones worth ticking. Filters only
-      // ever hide a row -- a ticked pair is in the chain above whatever the
-      // filter says, and saving never reads this list.
-      '<div class="map-pick">' +
-      '<div class="row-form" style="margin-top:16px;align-items:center">' +
-      '<label class="field">Search models and providers<input type="search" id="mapPickSearch" value="' + esc(map.q) + '" placeholder="Model name, model ID, or provider" autocomplete="off"></label>' +
-      '<label class="field" style="flex:1 1 210px">Provider<select id="mapPickProv">' +
-      '<option value="|"' + (pick.only ? '' : ' selected') + '>All services · ' + d.providers.length + '</option>' +
-      d.providers.slice().sort(function (a, b) {
-        return String(a.display_name || a.provider_id).localeCompare(String(b.display_name || b.provider_id));
-      }).map(function (p) {
-        // Two kinds of answer: a service and nothing else ("what does it
-        // carry"), or a service and one of its models ("who else carries
-        // this one"). The value carries both, so a re-render keeps it.
-        var every = flat.filter(function (x) { return x.provider === p.provider_id; });
-        return '<option value="' + esc(p.provider_id + '|') + '"' + (pick.provider === p.provider_id && !pick.only ? ' selected' : '') + '>' +
-          esc(p.display_name || p.provider_id) + ' · ' + every.length + '</option>' +
-          (pick.provider === p.provider_id && pick.model
-            ? '<option value="' + esc(map.pair || '') + '" selected>↳ ' + esc(pick.model) + ' only</option>' : '');
-      }).join('') +
-      '</select></label>' +
-      '<button class="secondary" id="btnMapAddAll"' + (rows.length ? '' : ' disabled') + '>Add ' + (rows.length === 1 ? 'this one' : 'all ' + rows.length) + '</button>' +
-      '<button class="secondary" id="btnMapClear">Clear</button>' + infoBtn('Ticked rows are in the chain above; unticked rows stay out and keep their place there. Filters only narrow this list — they never change the chain.', 'flex:1 1 100%;order:99') +
-      '</div>' +
-      '<div class="map-filter-toolbar">' +
-      '<div class="map-filter-chips">' +
-      '<button class="filter" data-mapcap="tools" aria-pressed="' + (!!pick.caps.tools) + '">Tools</button>' +
-      '<button class="filter" data-mapcap="vision" aria-pressed="' + (!!pick.caps.vision) + '">Vision</button>' +
-      '<button class="filter" data-mapcap="reasoning" aria-pressed="' + (!!pick.caps.reasoning) + '">Reasoning</button>' +
-      '<button class="filter" data-mapcap="off" aria-pressed="' + (!!pick.caps.off) + '" title="Service or model is off, or no usable key is available">Can\'t answer yet</button>' +
-      '</div>' +
-      '<div class="map-filter-controls">' +
-      selectHtml('mapPickServe', 'Can answer', 'Any state', [['ready', 'ready to serve'], ['nokey', 'no usable key yet'], ['on', 'service switched on']], pick.serve === 'any' ? '' : pick.serve, 'serve') +
-      selectHtml('mapPickCost', 'Cost', 'Free and paid', [['free', 'free'], ['lt05', 'under $0.50 / 1M'], ['lt2', 'under $2 / 1M'], ['gte2', '$2 / 1M and up'], ['unset', 'not priced']], pick.cost === 'all' ? '' : pick.cost, 'cost') +
-      selectHtml('mapPickCtx', 'Minimum context', 'Context: any', CTX_FLOORS, pick.minCtx ? String(pick.minCtx) : '', 'minCtx') +
-      selectHtml('mapPickSort', 'Sort', 'Sort by…', [['name', 'model name A–Z'], ['provider', 'provider A–Z'], ['price', 'cheapest first'], ['ctx', 'largest context']], pick.sort, 'sort') +
-      '<span class="eyebrow tally">' + fmt(rows.length) + ' of ' + fmt(flat.length) + '</span></div></div>' +
-      // Ticking the one service a named model belongs to shows that model
-      // again: the filter is a question ("what else carries it?"), never a way
-      // to lose the pair being edited.
-      (pick.only ? '<p class="hint tight">Showing only <code class="inline">' + esc(map.pair) + '</code> — ' +
-        '<button type="button" class="linkish" id="mapPickAny">back to every service</button>.</p>' : '') +
-      '<div class="map-list" role="group" aria-label="Available models">' +
-      '<div class="map-list-head" aria-hidden="true"><span></span><span class="map-columns"><span>Model</span><span>Provider</span></span><span>Status</span></div>' +
-      (modelGroups.length ? modelGroups.map(function (group) {
-        var open = !!map.groupOpen[group.key];
-        var providerIds = Object.create(null);
-        var serviceOn = 0, modelOn = 0, keyUsable = 0, noKey = 0, keyless = 0, keyInactive = 0, keyUnchecked = 0;
-        var selected = 0;
-        group.rows.forEach(function (x) {
-          providerIds[x.provider] = true;
-          if (x.switchedOn) serviceOn++;
-          if (x.modelOn) modelOn++;
-          if (map.selected.indexOf(x.pair) !== -1) selected++;
-          if (x.keyless) keyless++;
-          else if (!x.keys) noKey++;
-          else if (x.keysUsable == null) keyUnchecked++;
-          else if (x.keysUsable > 0) keyUsable++;
-          else keyInactive++;
-        });
-        var providers = Object.keys(providerIds).length;
-        var keySummary = [];
-        if (keyUsable) keySummary.push(keyUsable + ' provider' + (keyUsable === 1 ? ' has' : 's have') + ' usable keys');
-        if (keyInactive) keySummary.push(keyInactive + ' provider' + (keyInactive === 1 ? ' has' : 's have') + ' no usable key');
-        if (noKey) keySummary.push(noKey + ' provider' + (noKey === 1 ? ' has' : 's have') + ' no key');
-        if (keyless) keySummary.push(keyless + ' keyless provider' + (keyless === 1 ? '' : 's'));
-        if (keyUnchecked) keySummary.push(keyUnchecked + ' provider' + (keyUnchecked === 1 ? ' has' : 's have') + ' unchecked keys');
-        var first = group.rows[0];
-        return '<section class="map-model-group">' +
-          '<button type="button" class="map-group-toggle" data-model-group-toggle="' + esc(group.key) + '" aria-expanded="' + open + '">' +
-          '<span class="map-group-identity"><span class="map-group-name">' + esc(group.name) + '</span>' +
-          (group.name !== first.model ? '<code>' + esc(first.model) + '</code>' : '') + '</span>' +
-          '<span class="map-group-health">' +
-          '<span class="map-state' + (serviceOn === group.rows.length ? ' on' : ' off') + '">Service ' + serviceOn + '/' + group.rows.length + ' on</span>' +
-          '<span class="map-state' + (modelOn === group.rows.length ? ' on' : ' off') + '">Model ' + modelOn + '/' + group.rows.length + ' on</span>' +
-          '<span class="map-group-keys">Keys: ' + esc(keySummary.join(' · ') || 'none') + '</span></span>' +
-          '<span class="map-group-count">' + providers + ' provider' + (providers === 1 ? '' : 's') +
-          ' · ' + selected + ' selected' + '<span class="map-group-chevron" aria-hidden="true">' + ico(open ? ICON_CHEVD : ICON_CHEVR) + '</span></span>' +
-          '</button>' +
-          (open ? '<div class="map-group-rows">' + group.rows.map(renderPickerRow).join('') + '</div>' : '') +
-          '</section>';
-      }).join('') : '<div class="panel-pad"><p class="hint">Nothing matches. Widen the filters, or search for part of a model id — ' +
-        (d.providers.length ? 'the rows come from the services under <strong>Services</strong>.' : 'first add a service under <strong>Services</strong>.') + '</p></div>') + '</div>' +
-      (rows.length > shown.length ? '<p class="hint tight">Showing the first ' + shown.length + ' of ' + rows.length + ' matches — narrow the search to see the rest.</p>' : '') +
-      '</div>' +
-      '<div class="map-editor-actions">' +
-      '<button type="button" class="secondary" data-map-cancel>Cancel</button>' +
-      '<button type="button" class="primary" id="btnMapSave">' + (map.editing ? 'Save mapping changes' : 'Create mapping') + '</button>' +
-      '</div></div></div>';
-
-    // The names and their chains are at the top of the page; the editor comes
-    // last, above the hint that says what a name means.
-    h += editor;
-    h += '</div>';
-    return h;
-  }
-
   /* ================= playground ================= */
 
   // One real request through this gateway, from the panel.
@@ -14748,11 +13733,12 @@ var CLIENT = String.raw`
     var ready = d.providers.filter(function (x) { return x.enabled && (x.keyless || x.key_count); });
     var msgs = p.messages || [];
 
-    // The picker offers only this install's own names — auto plus the models
-    // under My models — by their display names. What stands behind a name
-    // (the upstream ids, the catalog) stays in the alias map, not in a chat
-    // box: a 400-row native dropdown is neither searchable nor responsive,
-    // and the names this install exists to test are the ones in front.
+    // The picker offers only this install's own names — prism plus the model
+    // names this gateway serves — by their display names. What stands behind a
+    // name (the upstream ids, the catalog) stays in the alias map, not in a
+    // chat box: a 400-row native dropdown is neither searchable nor
+    // responsive, and the names this install exists to test are the ones in
+    // front.
     var own = (d.routes || []).map(function (r) {
       return { value: r.alias, label: (r.title && String(r.title).trim()) || r.alias };
     }).filter(function (o) { return o.value && o.value !== 'prism'; });
@@ -14795,7 +13781,7 @@ var CLIENT = String.raw`
           return '<button type="button" class="chat-opt' + (sel ? ' selected' : '') + '" data-playmodel="' + esc(o.value) + '" data-search="' + esc((o.label + ' ' + o.value).toLowerCase()) + '">' +
             '<span>' + esc(o.label) + '</span>' + (sel ? '<span class="chat-opt-check">✓</span>' : '') + '</button>';
         }).join('') +
-        (!own.length ? '<div class="chat-menu-empty">No models yet — add one under My models.</div>' :
+        (!own.length ? '<div class="chat-menu-empty">No model names yet — this gateway serves its catalog until you add one.</div>' :
           (!pickList.length ? '<div class="chat-menu-empty">No model matches “' + esc(p.pickerQuery) + '”.</div>' : '')) +
         '<div class="chat-menu-empty q" style="display:none">No model matches.</div>' +
         '</div></div>' : '') +
@@ -15205,10 +14191,10 @@ var CLIENT = String.raw`
         '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;margin-top:8px">' +
         '<input type="checkbox" id="hideUpstream" style="width:auto"' + (d.settings.hide_upstream ? ' checked' : '') + '> Hide upstream names from customers</label>' +
         '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;margin-top:8px">' +
-        '<input type="checkbox" id="prismOwnOnly" style="width:auto"' + (d.settings.prism_own_only ? ' checked' : '') + '> Prism serves My models only</label>' +
+        '<input type="checkbox" id="prismOwnOnly" style="width:auto"' + (d.settings.prism_own_only ? ' checked' : '') + '> Prism serves your model names only</label>' +
         '<div class="row-form" style="margin-top:14px"><button class="primary" id="btnSaveSettings">Save routing</button></div>' +
         '<p class="hint tight"><strong>Own models only</strong> makes <code class="inline">/v1/models</code> list just <code class="inline">auto</code> and your aliases — the names you chose — and hide the catalog rows beneath them. A client\'s picker then shows only your models. What a client may ask for is unchanged: a hidden catalog model still serves when named.</p>' +
-        '<p class="hint tight"><strong>Prism serves My models only</strong> removes the catalog safety net from <code class="inline">prism</code>: every prism request resolves through the band tags under <strong>My models</strong>, and when no tagged model can answer right now the request fails with a 404 instead of being served by a catalog model you never mapped.</p>' +
+        '<p class="hint tight"><strong>Prism serves your model names only</strong> removes the catalog safety net from <code class="inline">prism</code>: every prism request resolves through the model names tagged for the band it asks for, and when no tagged name can answer right now the request fails with a 404 instead of being served by a catalog model.</p>' +
         '<p class="hint tight"><strong>Hide upstream names from customers</strong> keeps the upstream to yourself: the answer, the headers, the model list and every streamed chunk carry the model name the caller asked for, and no provider, no real model id and no hop count. The request log, the Activity tab and the health table still record the pair that answered — for you.</p>' +
         '<p class="hint tight">When the first service has been silent this long, the next one is asked in parallel and whichever answers first is served; the other is cancelled. Empty adapts to each pair (3× its usual time to first byte, 1.5–8 s, 4 s when unknown); <code class="inline">0</code> switches hedging off.</p>' +
         '<p class="hint tight"><strong>Key rotation</strong> decides which of a service\'s keys takes the next request. Round robin walks the pool in order. <strong>Least used first</strong> hands each request to the key that has spent the smallest share of its day.</p></div></div>';
@@ -15374,10 +14360,9 @@ var CLIENT = String.raw`
   function render() {
     var d = state.data;
     if (!d) return;
-    // "routes" opens the same page as the nav's "mapping" entry: the Models tab
-    // links here ("in deepseek") and needs a name for it.
-    var tab = state.tab === 'routes' ? 'mapping' : state.tab;
-    var fn = { overview: viewOverview, services: viewServices, models: viewModels, mapping: viewMyModels, playground: viewPlay, connect: viewConnect, users: viewUsers, activity: viewActivity, reports: viewReports, settings: viewSettings }[tab] || viewOverview;
+    // A tab the panel no longer ships ("routes", the old name of the removed
+    // mapping page, or a stale URL) falls through to the Overview.
+    var fn = { overview: viewOverview, services: viewServices, models: viewModels, playground: viewPlay, connect: viewConnect, users: viewUsers, activity: viewActivity, reports: viewReports, settings: viewSettings }[state.tab] || viewOverview;
     // A re-render replaces every node, which quietly resets both scroll
     // positions to the top. On the Models page that meant every toggle
     // action (load() after it) threw the operator back to the header, and in
@@ -15412,7 +14397,7 @@ var CLIENT = String.raw`
   // The tab lives in the URL as well as in memory, so a reload lands where the
   // operator was instead of on the Overview. replaceState, not a hash: no
   // history entry per click, no jump, and the server never sees it.
-  var TABS = ['overview', 'services', 'models', 'mapping', 'playground', 'connect', 'users', 'activity', 'reports', 'settings'];
+  var TABS = ['overview', 'services', 'models', 'playground', 'connect', 'users', 'activity', 'reports', 'settings'];
   function tabFromUrl() {
     var m = /[?&]tab=([a-z]+)/.exec(location.search || '');
     return m && TABS.indexOf(m[1]) !== -1 ? m[1] : '';
@@ -15549,7 +14534,7 @@ var CLIENT = String.raw`
     // name and see it answer, not to let the router hide which one ran.
     on('btnPlayRandom', 'click', function () {
       var list = (state.data.routes || []).map(function (r) { return r.alias; }).filter(function (v) { return v && v !== 'prism'; });
-      if (!list.length) { toast('Add a model under My models first', true); return; }
+      if (!list.length) { toast('This gateway has no model names to test yet', true); return; }
       state.play.model = list[Math.floor(Math.random() * list.length)];
       state.play.pickerOpen = false;
       state.play.pickerQuery = '';
@@ -15886,14 +14871,6 @@ var CLIENT = String.raw`
         });
       });
     });
-    // "3 refs carry it" on a Models card: the picker in My models, with this
-    // exact pair, so a row that exists because of a chain has its chain one
-    // click away -- tick or untick it there.
-    each('[data-model-refs]', function (b) {
-      b.addEventListener('click', function () {
-        modelPickerAt(b.getAttribute('data-model-refs'), b.getAttribute('data-model'));
-      });
-    });
     each('[data-refresh-custom]', function (b) {
       b.addEventListener('click', function () {
         var id = b.getAttribute('data-refresh-custom');
@@ -15921,484 +14898,6 @@ var CLIENT = String.raw`
             .then(function () { toast(id + ' removed'); return load(); }));
         });
       });
-    });
-
-    /* ---- my models ---- */
-
-    each('[data-model-group-toggle]', function (b) {
-      b.addEventListener('click', function () {
-        var key = b.getAttribute('data-model-group-toggle');
-        if (!state.map.groupOpen) state.map.groupOpen = Object.create(null);
-        state.map.groupOpen[key] = b.getAttribute('aria-expanded') !== 'true';
-        render();
-      });
-    });
-    each('[data-chain-toggle]', function (b) {
-      b.addEventListener('click', function () {
-        var alias = b.getAttribute('data-chain-toggle');
-        if (!state.aliasChainOpen) state.aliasChainOpen = {};
-        state.aliasChainOpen[alias] = b.getAttribute('aria-expanded') !== 'true';
-        render();
-      });
-    });
-    var aliasChainSearch = document.getElementById('aliasChainSearch');
-    if (aliasChainSearch) {
-      aliasChainSearch.addEventListener('input', function () {
-        state.aliasChainQuery = aliasChainSearch.value;
-        render();
-        var again = document.getElementById('aliasChainSearch');
-        if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
-      });
-    }
-    var aliasChainSort = document.getElementById('aliasChainSort');
-    if (aliasChainSort) {
-      aliasChainSort.addEventListener('change', function () {
-        state.aliasChainSort = aliasChainSort.value;
-        render();
-      });
-    }
-
-    // Everything typed into the picker is re-rendered on every keystroke, so
-    // each box takes its value back and its caret with it. The rest of the
-    // picker is filters and selects, which render on change only.
-    function mapInput(id, key) {
-      var el = document.getElementById(id);
-      if (!el) return;
-      el.addEventListener('input', function () {
-        state.map[key] = el.value;
-        render();
-        var again = document.getElementById(id);
-        if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
-      });
-    }
-    mapInput('mapName', 'name');
-    mapInput('mapTitle', 'title');
-    mapInput('mapCtx', 'ctx');
-    mapInput('mapPriceIn', 'priceIn');
-    mapInput('mapPriceOut', 'priceOut');
-    mapInput('mapDesc', 'desc');
-    mapInput('mapPickSearch', 'q');
-    var mapPickProv = document.getElementById('mapPickProv');
-    if (mapPickProv) {
-      mapPickProv.addEventListener('change', function () {
-        state.map.pair = mapPickProv.value;
-        render();
-      });
-    }
-    each('[data-mapcap]', function (b) {
-      b.addEventListener('click', function () {
-        var k = b.getAttribute('data-mapcap');
-        if (!state.map.caps) state.map.caps = {};
-        state.map.caps[k] = !state.map.caps[k];
-        render();
-      });
-    });
-    each('[data-map-filt]', function (sel) {
-      sel.addEventListener('change', function () {
-        state.map[sel.getAttribute('data-map-filt')] = sel.value;
-        render();
-      });
-    });
-    // "4 places carry it": the search box becomes the model, and every
-    // service carrying it comes up -- which is the question behind the row.
-    each('[data-map-same]', function (b) {
-      b.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        state.map.q = b.getAttribute('data-map-same');
-        state.map.serve = 'any';
-        state.map.cost = 'all';
-        state.map.minCtx = '';
-        state.map.caps = {};
-        render();
-      });
-    });
-    on('mapPickAny', 'click', function () { state.map.pair = ''; render(); });
-    // Ticking a row from a service's own list is also how that model joins
-    // this install's models: the chain needs the row to exist, and a service's
-    // form does not have to be filled in again to route what it already
-    // lists. Saved before the chain is, so a Save that follows never names a
-    // pair the router cannot find.
-    function pickRow(pair) {
-      var cut = pair.indexOf('/');
-      var provider = cut === -1 ? '' : pair.slice(0, cut);
-      var model = cut === -1 ? pair : pair.slice(cut + 1);
-      var p = (state.data.providers || []).filter(function (x) { return x.provider_id === provider; })[0];
-      var m = p ? (p.models || []).filter(function (x) { return x.model_id === model; })[0] : null;
-      if (!m || m.custom) return Promise.resolve();
-      var said = {};
-      said[model] = { display_name: m.display_name, free: m.free, tools: m.tools, vision: m.vision, reasoning: m.reasoning,
-        context_window: m.context_window, input_price: m.input_price, output_price: m.output_price };
-      return api('/panel/api/models/custom', { method: 'POST', body: { pick: true, provider_id: provider, model_ids: [model], models: said } })
-        .then(function () { return null; })
-        // Rethrow, do not swallow: a Save that chains this must fail loudly if
-        // a pair could not be pinned, or it reports success for a model that
-        // will still revert to a shared row on the next catalog sync.
-        .catch(function (e) { toast('Could not add ' + model + ' to ' + provider + ': ' + e.message, true); throw e; });
-    }
-    each('[data-map-toggle]', function (el) {
-      el.addEventListener('change', function () {
-        var pair = el.getAttribute('data-map-toggle');
-        var at = state.map.selected.indexOf(pair);
-        if (at === -1) {
-          if (state.map.selected.length >= 12) {
-            toast('Twelve providers is already more than one request will ever try', true);
-            el.checked = false;
-            return;
-          }
-          // Added before it is drawn anywhere: a re-render in between would
-          // show the pair as "gone from the catalog".
-          state.data = state.data || {};
-          var cut = pair.indexOf('/');
-          var prov = (state.data.providers || []).filter(function (x) { return x.provider_id === pair.slice(0, cut); })[0];
-          var hit = prov ? (prov.models || []).filter(function (x) { return x.model_id === pair.slice(cut + 1); })[0] : null;
-          // A shared catalog row joins this install's models by being picked:
-          // pinned into custom_models so it survives a catalog sync and reads as
-          // yours. A row already custom (a service form or an earlier pick)
-          // needs no post. The earlier guard tested for an unknown row, but a picker row
-          // is drawn from the very list that guard checked, so it could never be
-          // unknown -- the post never fired on tick, and Save re-posted every
-          // shared pair on each save instead.
-          if (hit && !hit.custom) {
-            // pickRow already toasted the failure; swallow it here so the tick
-            // stays responsive. Save re-attempts every selected pair, so a miss
-            // now is not a permanent one.
-            pickRow(pair).then(function () { return state.map.selected.indexOf(pair) === -1 ? null : load(); }).catch(function () {});
-          }
-          state.map.selected.push(pair);
-          // Ticking it puts it back in the chain, so it is no longer off.
-          state.map.off = state.map.off.filter(function (p) { return p !== pair; });
-        } else {
-          state.map.selected.splice(at, 1);
-          state.map.off = state.map.off.filter(function (p) { return p !== pair; });
-        }
-        render();
-      });
-    });
-    // The per-provider switch inside the chain: off keeps the pair (and its
-    // place) but takes it out of the mapping, so no request is ever tried on it
-    // and no attempt is spent discovering that.
-    each('[data-map-power]', function (b) {
-      b.addEventListener('click', function () {
-        var pair = state.map.selected[Number(b.getAttribute('data-map-power'))];
-        if (!pair) return;
-        var at = state.map.off.indexOf(pair);
-        if (at === -1) state.map.off.push(pair);
-        else state.map.off.splice(at, 1);
-        render();
-      });
-    });
-    each('[data-map-remove]', function (b) {
-      b.addEventListener('click', function () {
-        var gone = state.map.selected.splice(Number(b.getAttribute('data-map-remove')), 1)[0];
-        state.map.off = state.map.off.filter(function (p) { return p !== gone; });
-        render();
-      });
-    });
-    each('[data-map-up]', function (b) {
-      b.addEventListener('click', function () {
-        var i = Number(b.getAttribute('data-map-up'));
-        var sel = state.map.selected;
-        if (i <= 0 || i >= sel.length) return;
-        var swap = sel[i - 1]; sel[i - 1] = sel[i]; sel[i] = swap;
-        render();
-      });
-    });
-    each('[data-map-down]', function (b) {
-      b.addEventListener('click', function () {
-        var i = Number(b.getAttribute('data-map-down'));
-        var sel = state.map.selected;
-        if (i < 0 || i >= sel.length - 1) return;
-        var swap = sel[i + 1]; sel[i + 1] = sel[i]; sel[i] = swap;
-        render();
-      });
-    });
-    on('btnMapAddAll', 'click', function () {
-      var q = String(state.map.q || '').trim().toLowerCase();
-      var added = 0;
-      (state.data.providers || []).forEach(function (p) {
-        (p.models || []).forEach(function (m) {
-          var pair = p.provider_id + '/' + m.model_id;
-          var hit = !q || pair.toLowerCase().indexOf(q) !== -1 ||
-            m.model_id.toLowerCase().indexOf(q) !== -1 ||
-            (p.display_name || '').toLowerCase().indexOf(q) !== -1;
-          if (!hit || state.map.selected.indexOf(pair) !== -1) return;
-          if (state.map.selected.length >= 12) return;
-          state.map.selected.push(pair);
-          added++;
-        });
-      });
-      toast(added ? added + ' provider' + (added === 1 ? '' : 's') + ' added to the chain' : 'Nothing new to add');
-      render();
-    });
-    // The weight box changes on blur, not on every keystroke: a re-render per
-    // character would steal focus from the input being typed into.
-    each('[data-map-weight]', function (b) {
-      b.addEventListener('change', function () {
-        var pair = state.map.selected[Number(b.getAttribute('data-map-weight'))];
-        if (!pair) return;
-        var raw = String(b.value || '').trim();
-        if (!raw) { delete state.map.weights[pair]; return; }
-        var n = Math.round(Number(raw));
-        if (!Number.isFinite(n)) { delete state.map.weights[pair]; b.value = ''; return; }
-        state.map.weights[pair] = Math.max(1, Math.min(20, n));
-        b.value = String(state.map.weights[pair]);
-      });
-    });
-    on('btnMapNew', 'click', function () {
-      state.map = { name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', open: true,
-        title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false, weights: {},
-        caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '', q: '' };
-      render();
-      var el = document.getElementById('mapName');
-      if (el) { el.focus(); el.scrollIntoView({ block: 'center' }); }
-    });
-    each('[data-map-cancel]', function (b) {
-      b.addEventListener('click', function () {
-        state.map = { name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', open: false,
-          title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false, weights: {},
-          caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '', q: '' };
-        render();
-      });
-    });
-    on('btnMapClear', 'click', function () {
-      state.map = { name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', open: true, title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false, weights: {}, caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '', q: '' };
-      render();
-    });
-    on('mapTools', 'change', function (ev) { state.map.tools = !!(ev.target || {}).checked; state.map.capsTouched = true; });
-    on('mapVision', 'change', function (ev) { state.map.vision = !!(ev.target || {}).checked; state.map.capsTouched = true; });
-    on('mapReasoning', 'change', function (ev) { state.map.reasoning = !!(ev.target || {}).checked; state.map.capsTouched = true; });
-    on('btnMapSave', 'click', function () {
-      var name = val('mapName');
-      var selected = state.map.selected.slice();
-      var editing = state.map.editing;
-      // Switched-off pairs are saved beside the chain, not inside it: the
-      // gateway resolves the alias from its match list alone, so an off pair is one the
-      // router cannot reach at all -- not a pair it tries and then abandons.
-      var off = selected.filter(function (p) { return state.map.off.indexOf(p) !== -1; });
-      var on = selected.filter(function (p) { return state.map.off.indexOf(p) === -1; });
-      if (!name) { toast('Give your model a name first', true); return; }
-      if (!on.length) { toast(off.length ? 'Switch at least one provider back on' : 'Tick at least one provider model', true); return; }
-      state.map.title = val('mapTitle');
-      state.map.desc = val('mapDesc');
-      state.map.ctx = val('mapCtx');
-      state.map.priceIn = val('mapPriceIn');
-      state.map.priceOut = val('mapPriceOut');
-      // Only the pairs still in the chain: a weight on a pair that was removed
-      // would come back with it the next time it is ticked, which is a stale
-      // number nobody intended.
-      var weights = {};
-      on.forEach(function (p) {
-        var w = state.map.weights[p];
-        if (w != null && w !== 1) weights[p] = w;
-      });
-      var save = api('/panel/api/routes', {
-        method: 'POST',
-        body: {
-          alias: name, match: on.join(', '), strategy: val('mapStrategy'), off: off,
-          weights: weights,
-          // Answering to the real ids is what makes the mapping usable by a
-          // client that never learns the operator's name.
-          ids: (document.getElementById('mapIds') || {}).checked === false ? '0' : '1',
-          title: state.map.title, desc: state.map.desc,
-          context: state.map.ctx, price_in: state.map.priceIn, price_out: state.map.priceOut,
-          tools: !!(document.getElementById('mapTools') || {}).checked,
-          vision: !!(document.getElementById('mapVision') || {}).checked,
-          reasoning: !!(document.getElementById('mapReasoning') || {}).checked,
-          bands: ['strong', 'mid', 'small'].filter(function (b) { return !!(document.getElementById('mapBand-' + b) || {}).checked; })
-        }
-      });
-      // A rename is a save plus a delete: the old name must not keep serving.
-      if (editing && editing !== name) {
-        save = save.then(function () {
-          return api('/panel/api/routes/' + encodeURIComponent(editing), { method: 'DELETE' }).catch(function () {});
-        });
-      }
-      // Pin every pair BEFORE the success message. pickRow rethrows on a failed
-      // POST, so Promise.all rejects and the save is reported as failed rather
-      // than claiming a chain that a catalog sync will quietly unpick.
-      run(document.getElementById('btnMapSave'), save.then(function () {
-        return Promise.all(on.map(pickRow));
-      }).then(function () {
-        toast('"' + name + '" serves from ' + on.length + ' provider' + (on.length === 1 ? '' : 's') +
-          (off.length ? ', ' + off.length + ' switched off' : ''));
-        state.map = { name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false, weights: {}, caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '', q: '' };
-        return load();
-      }));
-    });
-    each('[data-map-edit]', function (b) {
-      b.addEventListener('click', function () {
-        var alias = b.getAttribute('data-map-edit');
-        var r = (state.data.routes || []).filter(function (x) { return x.alias === alias; })[0];
-        if (!r) return;
-        var on = String(r.match || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
-        var off = ((state.data.mapping_off || {})[alias] || []).filter(function (p) { return on.indexOf(p) === -1; });
-        // Supports the chain models carry, for a route that never declared
-        // its own: every switched-on pair must carry the capability.
-        var provs = state.data.providers || [];
-        var dc = { tools: true, vision: true, reasoning: true };
-        var anyHit = false;
-        on.forEach(function (pair) {
-          var hit = null;
-          provs.forEach(function (p) {
-            if (hit || pair.indexOf(p.provider_id + '/') !== 0) return;
-            var mid = pair.slice(p.provider_id.length + 1);
-            (p.models || []).forEach(function (m) { if (m.model_id === mid) hit = m; });
-          });
-          if (hit) { anyHit = true; dc.tools = dc.tools && !!hit.tools; dc.vision = dc.vision && !!hit.vision; dc.reasoning = dc.reasoning && !!hit.reasoning; }
-        });
-        var declared = (r.tools != null || r.vision != null || r.reasoning != null);
-        state.map = {
-          name: r.alias,
-          strategy: r.strategy === 'first' ? 'ordered' : r.strategy,
-          // The chain is shown whole: the pairs this name serves, then the ones
-          // switched off, so the switch that put them there is one click back.
-          selected: on.concat(off),
-          off: off.slice(),
-          ids: r.ids !== false,
-          editing: r.alias,
-          open: true,
-          // The picker opens on this name's own model, every service that
-          // carries it: "who else has it?" is the question an edit asks.
-          q: idsOf(r.match)[0] || '',
-          pair: '', caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '',
-          title: r.title || '',
-          desc: r.desc || '',
-          ctx: r.ctx ? String(r.ctx) : '',
-          priceIn: r.price_in ? String(r.price_in) : '',
-          priceOut: r.price_out ? String(r.price_out) : '',
-          tools: r.tools != null ? r.tools : (anyHit ? dc.tools : false),
-          vision: r.vision != null ? r.vision : (anyHit ? dc.vision : false),
-          reasoning: r.reasoning != null ? r.reasoning : (anyHit ? dc.reasoning : false),
-          capsTouched: declared,
-          bands: (r.bands || []).slice(),
-          weights: Object.assign({}, r.weights || {})
-        };
-        render();
-        var el = document.getElementById('mapName');
-        if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
-      });
-    });
-    each('[data-band-toggle]', function (b) {
-      b.addEventListener('click', function () {
-        var parts = String(b.getAttribute('data-band-toggle') || '').split('|');
-        var alias = parts[0];
-        var band = parts[1];
-        var r = (state.data.routes || []).filter(function (x) { return x.alias === alias; })[0];
-        if (!r || !band) return;
-        var bands = (r.bands || []).slice();
-        var at = bands.indexOf(band);
-        if (at === -1) bands.push(band); else bands.splice(at, 1);
-        bands = ['strong', 'mid', 'small'].filter(function (x) { return bands.indexOf(x) !== -1; });
-        // The whole mapping rides along — saving bands must not quietly
-        // switch back on pairs the operator switched off, or drop weights
-        // and the operator's own description of the model.
-        run(b, api('/panel/api/routes', {
-          method: 'POST',
-          body: {
-            alias: r.alias, match: r.match, strategy: r.strategy,
-            ids: r.ids === false ? '0' : '1',
-            off: ((state.data.mapping_off || {})[alias] || []).slice(),
-            weights: r.weights || {},
-            bands: bands,
-            title: r.title || '', desc: r.desc || '', context: r.ctx || 0,
-            price_in: r.price_in || 0, price_out: r.price_out || 0,
-            tools: r.tools, vision: r.vision, reasoning: r.reasoning
-          }
-        }).then(function () {
-          toast('"' + alias + '" ' + (at === -1 ? 'attached to' : 'detached from') + ' the ' + band + ' band');
-          return load();
-        }));
-      });
-    });
-    each('[data-map-del]', function (b) {
-      b.addEventListener('click', function () {
-        var alias = b.getAttribute('data-map-del');
-        confirmThen('Delete "' + alias + '"?',
-          'A client asking for that name stops resolving to these providers and falls through to the catalog or the fallback.',
-          function () {
-            run(b, api('/panel/api/routes/' + encodeURIComponent(alias), { method: 'DELETE' })
-              .then(function () {
-                // A deleted mapping must not linger as a draft that a stray
-                // Save would recreate.
-                if (state.map.editing === alias) {
-                  state.map = { name: '', strategy: 'ordered', selected: [], off: [], ids: true, editing: '', title: '', desc: '', ctx: '', priceIn: '', priceOut: '', tools: false, vision: false, reasoning: false, capsTouched: false, weights: {}, caps: {}, serve: 'any', cost: 'all', minCtx: '', sort: '', q: '' };
-                }
-                toast(alias + ' deleted');
-                return load();
-              }));
-          });
-      });
-    });
-
-    each('[data-fetch-model]', function (b) {
-      b.addEventListener('click', function () {
-        var alias = b.getAttribute('data-fetch-model');
-        if (state.fetchFor === alias) { state.fetchFor = ''; state.fetchMatches = null; render(); return; }
-        run(b, api('/panel/api/routes/' + encodeURIComponent(alias) + '/fetch-model', { method: 'POST', body: {} })
-          .then(function (res) {
-            state.fetchFor = alias;
-            state.fetchMatches = res.matches || [];
-            render();
-          }));
-      });
-    });
-    each('[data-info-toggle]', function (b) {
-      b.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        var pop = b.nextElementSibling;
-        if (pop && pop.classList.contains('info-pop')) pop.hidden = !pop.hidden;
-      });
-    });
-    each('[data-col-toggle]', function (b) {
-      b.addEventListener('click', function () {
-        var alias = b.getAttribute('data-col-toggle');
-        state.col[alias] = !(state.col[alias] === true);
-        if (!state.col[alias] && state.fetchFor === alias) { state.fetchFor = ''; state.fetchMatches = null; }
-        render();
-      });
-    });
-    each('[data-chip]', function (b) {
-      b.addEventListener('click', function (ev) {
-        // The chip also carries its own controls (weight, on/off, arrows) in
-        // the editor; only a click on the chip itself opens the details.
-        if (ev.target.closest && ev.target.closest('button, input, select, textarea')) return;
-        openChipPop(b.getAttribute('data-chip'));
-      });
-    });
-    on('btnFetchClose', 'click', function () { state.fetchFor = ''; state.fetchMatches = null; render(); });
-    // The list usually exists to answer "every provider of this model", and
-    // ticking them one by one is a chore. A pair whose service has no key yet
-    // is no reason to leave one out: it is skipped until the key arrives and
-    // rejoins the chain on its own.
-    on('btnFetchAll', 'click', function () { each('.fetch-pair', function (b) { b.checked = true; }); });
-    on('btnFetchNone', 'click', function () { each('.fetch-pair', function (b) { b.checked = false; }); });
-    on('btnFetchApply', 'click', function () {
-      var alias = state.fetchFor;
-      var r = (state.data.routes || []).filter(function (x) { return x.alias === alias; })[0];
-      if (!r) return;
-      var checked = [], untouched = [];
-      each('.fetch-pair', function (b) { (b.checked ? checked : untouched).push(b.getAttribute('data-pair')); });
-      // The pairs already in the chain keep their order; newly ticked ones
-      // append after them, exactly as a fresh save in the editor would.
-      var current = String(r.match || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
-      var matchList = current.filter(function (p) { return checked.indexOf(p) !== -1; })
-        .concat(checked.filter(function (p) { return current.indexOf(p) === -1; }));
-      if (!matchList.length) { toast('Tick at least one pair', true); return; }
-      run(document.getElementById('btnFetchApply'),
-        api('/panel/api/routes', { method: 'POST', body: {
-          alias: alias, match: matchList.join(', '), strategy: r.strategy,
-          ids: r.ids === false ? '0' : '1', off: untouched,
-          title: r.title, desc: r.desc, context: r.ctx,
-          price_in: r.price_in, price_out: r.price_out,
-          tools: r.tools, vision: r.vision, reasoning: r.reasoning,
-          weights: r.weights || {}
-        } }).then(function () {
-          state.fetchFor = ''; state.fetchMatches = null;
-          toast('"' + alias + '" now serves from ' + matchList.length + ' provider' + (matchList.length === 1 ? '' : 's'));
-          return load();
-        }));
     });
 
     /* ---- accounts ---- */
@@ -16804,7 +15303,6 @@ var NAV = [
   ["overview", "Overview", '<rect x="2" y="2" width="6" height="6" rx="1.2"/><rect x="10" y="2" width="6" height="6" rx="1.2"/><rect x="2" y="10" width="6" height="6" rx="1.2"/><rect x="10" y="10" width="6" height="6" rx="1.2"/>'],
   ["services", "Services", '<rect x="2" y="2.5" width="14" height="5.5" rx="1.4"/><rect x="2" y="10" width="14" height="5.5" rx="1.4"/><circle cx="5" cy="5.25" r=".9" fill="currentColor" stroke="none"/><circle cx="5" cy="12.75" r=".9" fill="currentColor" stroke="none"/>'],
   ["models", "Models", '<path d="M9 2 2 5.5v7L9 16l7-3.5v-7L9 2Z"/><path d="M2 5.5 9 9l7-3.5"/><path d="M9 9v7"/>'],
-  ["mapping", "My models", '<path d="M2.5 5h5.2"/><path d="M10.3 13h5.2"/><circle cx="9.4" cy="5" r="2"/><circle cx="8.6" cy="13" r="2"/><path d="M9.4 7v4"/>'],
   ["playground", "Playground", '<path d="M7 2.5 3.5 10h3.6L6 15.5 12.5 7.5H9L10.2 2.5Z"/>'],
   ["connect", "Connect", '<path d="M7.5 10.5 4.8 13.2a2.6 2.6 0 0 1-3.7-3.7l2.7-2.7"/><path d="M10.5 7.5l2.7-2.7a2.6 2.6 0 0 1 3.7 3.7l-2.7 2.7"/><path d="M6.8 11.2l4.4-4.4"/>'],
   ["users", "Users", '<circle cx="6.8" cy="6" r="2.5"/><path d="M2.2 15.2c.5-2.6 2.3-4 4.6-4s4.1 1.4 4.6 4"/><circle cx="13.4" cy="6.6" r="2"/><path d="M13.6 11.2c1.9.2 3.2 1.5 3.6 3.7"/>'],
@@ -16963,298 +15461,483 @@ __name(esc, "esc");
 var CSS = `
 *,*::before,*::after{box-sizing:border-box}
 :root{
-  --bg:#06070b;--bg2:#0a0c13;--card:#0d1019;--card2:#111522;--line:#1b2030;--line2:#28304a;
-  --text:#eef1fa;--muted:#9aa3bd;--faint:#6b7492;
-  --accent:#82a6ff;--accent2:#b48bff;--ok:#3ddc97;--warn:#ffc861;--danger:#ff7a7a;
-  --radius:16px;--radius-s:11px;
-  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  --bg:#fbfaf8;--bg2:#f4f2ed;--card:#ffffff;
+  --ink:#141518;--ink2:#43464e;--ink3:#71757e;--ink4:#9aa0a8;
+  --line:#e6e2db;--line2:#d5d0c6;
+  --accent:#0d6b52;--accent2:#0a5342;--accent-soft:#eaf4ef;--accent-line:#c3ddcf;
+  --ok:#0d6b52;--warn:#96631a;--danger:#b4362f;
+  --code:#15171b;--code2:#1b1e23;--code-line:#2a2e35;--code-ink:#e9e8e4;--code-dim:#8d939d;
+  --band:#15171b;--band-ink:#f6f4ef;--band-mute:#b4b9c2;--band-line:#3a3f48;
   --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif;
-  color-scheme:dark;
+  --serif:ui-serif,"Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Times New Roman",serif;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  --r:14px;--r-s:10px;
+  color-scheme:light;
 }
-@media (prefers-color-scheme:light){
-  :root{--bg:#f7f8fc;--bg2:#eef1f8;--card:#ffffff;--card2:#f5f7fd;--line:#e2e6f2;--line2:#cdd5e8;
-    --text:#101426;--muted:#576180;--faint:#8a92aa;--accent:#2b5bd7;--accent2:#7b46d6;
-    --ok:#108a5a;--warn:#9c6a00;--danger:#c93b3b;color-scheme:light}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#111215;--bg2:#16181c;--card:#1a1c21;
+    --ink:#f1efea;--ink2:#c2c5cb;--ink3:#8f939c;--ink4:#6b707a;
+    --line:#26292f;--line2:#343840;
+    --accent:#5cc9a0;--accent2:#7bd8b4;--accent-soft:#142620;--accent-line:#245040;
+    --ok:#5cc9a0;--warn:#d8a34a;--danger:#e0786f;
+    --band:#0a0b0d;--band-ink:#f1efea;--band-mute:#9aa0aa;--band-line:#343840;
+    color-scheme:dark;
+  }
 }
-html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
-body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:16px;line-height:1.65;
-  background-image:radial-gradient(1000px 460px at 50% -180px,rgba(130,166,255,.14),transparent 70%),
-                   radial-gradient(760px 360px at 88% -40px,rgba(180,139,255,.09),transparent 70%);
-  background-repeat:no-repeat;-webkit-font-smoothing:antialiased}
-::selection{background:color-mix(in srgb,var(--accent) 30%,transparent)}
-a{color:var(--accent);text-decoration:none}
-a:hover{text-decoration:none;color:color-mix(in srgb,var(--accent) 78%,var(--text))}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth;scroll-padding-top:88px}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.65;
+  -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+::selection{background:var(--accent-soft);color:var(--accent2)}
+a{color:var(--ink);text-decoration:none;text-underline-offset:3px}
+a:hover{color:var(--accent)}
+p a,li a,td a,.doc a{color:var(--accent);text-decoration:underline;text-decoration-color:var(--accent-line)}
+p a:hover,li a:hover,td a:hover,.doc a:hover{text-decoration-color:var(--accent)}
 code,kbd,pre{font-family:var(--mono)}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
-::-webkit-scrollbar{width:10px;height:10px}
-::-webkit-scrollbar-thumb{background:var(--line2);border-radius:99px;border:2px solid var(--bg)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:6px}
+::-webkit-scrollbar{width:11px;height:11px}
+::-webkit-scrollbar-thumb{background:var(--line2);border-radius:99px;border:3px solid var(--bg)}
 ::-webkit-scrollbar-track{background:transparent}
-.wrap{max-width:1104px;margin:0 auto;padding:0 24px}
+img,svg{max-width:100%}
+h1,h2,h3,h4{font-family:var(--serif);font-weight:600;letter-spacing:-.02em;color:var(--ink);margin:0;text-wrap:balance}
+.wrap{max-width:1120px;margin:0 auto;padding:0 28px}
+.wrap.narrow{max-width:840px}
+.band{background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+section.block{padding:84px 0}
+@media(max-width:720px){section.block{padding:60px 0}}
+
+/* \u2500\u2500 type \u2500\u2500 */
+.kicker{display:inline-flex;align-items:center;gap:9px;font-family:var(--mono);font-size:11px;font-weight:600;
+  letter-spacing:.16em;text-transform:uppercase;color:var(--accent)}
+.kicker::before{content:"";width:18px;height:1px;background:var(--accent-line);display:block}
+h1.big{font-size:clamp(38px,6vw,60px);line-height:1.05;letter-spacing:-.03em;margin:18px 0 0}
+h1.big em,h2.sec em{font-style:italic;color:var(--accent)}
+h2.sec{font-size:clamp(27px,3.6vw,37px);line-height:1.14;letter-spacing:-.025em;margin:16px 0 0;max-width:22em}
+p.sec{color:var(--ink2);font-size:16.5px;line-height:1.72;margin:16px 0 0;max-width:46em}
+.head-c{text-align:center;display:flex;flex-direction:column;align-items:center}
+.head-c h2.sec,.head-c p.sec{margin-left:auto;margin-right:auto}
+.sub{color:var(--ink3);font-size:15.5px}
+
 /* \u2500\u2500 chrome \u2500\u2500 */
-header.site{position:sticky;top:0;z-index:20;backdrop-filter:blur(16px) saturate(1.2);
-  background:color-mix(in srgb,var(--bg) 78%,transparent);border-bottom:1px solid var(--line)}
-header.site .wrap{display:flex;align-items:center;gap:24px;height:60px}
-.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.02em;color:var(--text);font-size:15px}
-.brand:hover{color:var(--text)}
-.brand .mark{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,var(--accent),var(--accent2));
-  display:grid;place-items:center;color:#06070b;font-weight:800;font-size:13px;box-shadow:0 4px 14px -6px var(--accent)}
-nav.top{display:flex;gap:4px;margin-left:auto;align-items:center;font-size:14px}
-nav.top a{color:var(--muted);padding:7px 11px;border-radius:9px;position:relative}
-nav.top a:hover{color:var(--text);background:color-mix(in srgb,var(--text) 6%,transparent)}
-nav.top a.on{color:var(--text)}
-nav.top a.on::after{content:"";position:absolute;left:11px;right:11px;bottom:2px;height:2px;border-radius:2px;
-  background:linear-gradient(90deg,var(--accent),var(--accent2))}
-nav.top .btn{margin-left:8px}
-@media(max-width:720px){nav.top a.hide-sm{display:none}}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid transparent;
-  border-radius:11px;padding:11px 19px;font-size:14.5px;font-weight:600;font-family:inherit;cursor:pointer;
-  text-decoration:none;transition:transform .15s,box-shadow .15s,border-color .15s,background .15s}
+header.site{position:sticky;top:0;z-index:30;background:color-mix(in srgb,var(--bg) 88%,transparent);
+  backdrop-filter:blur(14px) saturate(1.08);border-bottom:1px solid var(--line)}
+header.site .wrap{display:flex;align-items:center;gap:26px;height:64px}
+.brand{display:flex;align-items:center;gap:10px;font-family:var(--sans);font-weight:640;letter-spacing:-.02em;
+  color:var(--ink);font-size:15.5px}
+.brand:hover{color:var(--ink)}
+.brand .mark{width:27px;height:27px;border-radius:8px;background:var(--ink);color:var(--bg);
+  display:grid;place-items:center;font-family:var(--serif);font-weight:600;font-size:15px;line-height:1;padding-bottom:1px}
+nav.top{display:flex;gap:2px;margin-left:auto;align-items:center;font-size:14.5px}
+nav.top a{color:var(--ink3);padding:8px 11px;border-radius:8px;font-weight:450}
+nav.top a:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 5%,transparent)}
+nav.top a.on{color:var(--ink);font-weight:560}
+nav.top .btn{margin-left:14px}
+nav.top .btn.ghost:hover{background:color-mix(in srgb,var(--ink) 5%,transparent)}
+@media(max-width:860px){nav.top a.hide-sm{display:none}}
+@media(max-width:560px){header.site .wrap{gap:12px}nav.top .btn{margin-left:8px;padding:8px 12px;font-size:13.5px}}
+
+/* \u2500\u2500 buttons \u2500\u2500 */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;border:1px solid transparent;
+  border-radius:9px;padding:11px 18px;font-family:var(--sans);font-size:14.5px;font-weight:560;line-height:1.2;
+  letter-spacing:-.005em;cursor:pointer;text-decoration:none;white-space:nowrap;
+  transition:background .16s,border-color .16s,color .16s,box-shadow .16s,transform .16s}
 .btn:hover{text-decoration:none;transform:translateY(-1px)}
-.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#07090f;
-  box-shadow:0 8px 24px -12px color-mix(in srgb,var(--accent) 70%,transparent)}
-.btn.primary:hover{box-shadow:0 12px 30px -12px color-mix(in srgb,var(--accent) 85%,transparent)}
-.btn.secondary{background:color-mix(in srgb,var(--text) 4%,transparent);border-color:var(--line2);color:var(--text)}
-.btn.secondary:hover{border-color:color-mix(in srgb,var(--accent) 55%,var(--line2))}
-.btn.small{padding:7px 13px;font-size:13px;border-radius:9px}
-.btn.danger{background:transparent;border-color:color-mix(in srgb,var(--danger) 45%,var(--line2));color:var(--danger)}
+.btn.primary{background:var(--ink);color:var(--bg)}
+.btn.primary:hover{background:var(--accent2);color:#fff}
+.btn.secondary{background:var(--card);border-color:var(--line2);color:var(--ink)}
+.btn.secondary:hover{border-color:var(--ink4);color:var(--ink)}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--ink2)}
+.btn.ghost:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.btn.small{padding:7px 13px;font-size:13px;border-radius:8px}
+.btn.wide{width:100%}
+.btn.danger{background:transparent;border-color:color-mix(in srgb,var(--danger) 40%,var(--line2));color:var(--danger)}
+.btn .ar{display:inline-block;transition:transform .16s}
+.btn:hover .ar{transform:translateX(2px)}
+
 /* \u2500\u2500 hero \u2500\u2500 */
-.hero{padding:72px 0 24px;text-align:center}
-.hero-grid{display:grid;grid-template-columns:1.04fr .96fr;gap:52px;align-items:center;text-align:left;padding:78px 0 26px}
-@media(max-width:940px){.hero-grid{grid-template-columns:1fr;gap:36px;text-align:center}}
-.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:11.5px;letter-spacing:.15em;text-transform:uppercase;
-  color:var(--faint);font-weight:700}
-.eyebrow::before{content:"";width:6px;height:6px;border-radius:50%;background:linear-gradient(135deg,var(--accent),var(--accent2))}
-.hero-grid .eyebrow::before{background:var(--ok);box-shadow:0 0 10px color-mix(in srgb,var(--ok) 70%,transparent)}
-.hero h1,.hero-grid h1{font-size:clamp(38px,6.2vw,64px);line-height:1.03;letter-spacing:-.038em;margin:16px 0 0;font-weight:750}
-.hero h1 .grad,.hero-grid h1 .grad{background:linear-gradient(100deg,var(--accent) 10%,var(--accent2) 90%);
-  -webkit-background-clip:text;background-clip:text;color:transparent}
-.hero p.lede,.hero-grid p.lede{max-width:600px;margin:20px auto 0;color:var(--muted);font-size:17px}
-.hero-grid p.lede{margin-left:0}
-@media(max-width:940px){.hero-grid p.lede{margin-left:auto}}
-.cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;margin-top:30px}
-.hero-grid .cta{justify-content:flex-start}
-@media(max-width:940px){.hero-grid .cta{justify-content:center}}
-.hero .note,.hero-grid .note{margin-top:16px;color:var(--faint);font-size:13px}
-.term{max-width:760px;margin:44px auto 0;background:color-mix(in srgb,var(--card) 88%,transparent);
-  border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;text-align:left;
-  box-shadow:0 30px 70px -34px rgba(0,0,0,.75)}
-.hero-grid .term{margin:0;max-width:none}
-.hero-grid .term pre{font-size:11.8px}
-.term .bar{display:flex;align-items:center;gap:7px;padding:12px 15px;border-bottom:1px solid var(--line);background:var(--card2)}
-.term .bar i{width:10px;height:10px;border-radius:50%;display:block}
-.term .bar i:nth-child(1){background:#ff5f57}.term .bar i:nth-child(2){background:#febc2e}.term .bar i:nth-child(3){background:#28c840}
-.term .bar span{margin-left:8px;color:var(--faint);font-family:var(--mono);font-size:12px}
-.term pre{margin:0;padding:19px;overflow:auto;font-size:12.8px;line-height:1.75;color:var(--text)}
-.term pre .k{color:var(--accent2)}.term pre .s{color:var(--ok)}.term pre .c{color:var(--faint)}
-/* \u2500\u2500 stats \u2500\u2500 */
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:0;background:var(--line);border:1px solid var(--line);
-  border-radius:var(--radius);overflow:hidden;margin:56px 0}
-.stats div{background:var(--card);padding:24px 18px;text-align:center}
-.stats b{display:block;font-size:30px;letter-spacing:-.03em;line-height:1.1;font-variant-numeric:tabular-nums;
-  background:linear-gradient(120deg,var(--text),color-mix(in srgb,var(--accent) 80%,var(--text)));
-  -webkit-background-clip:text;background-clip:text;color:transparent}
-.stats span{display:block;color:var(--faint);font-size:11.5px;margin-top:7px;letter-spacing:.12em;text-transform:uppercase;font-weight:650}
+.hero{padding:70px 0 16px}
+.hero-grid{display:grid;grid-template-columns:1.02fr .98fr;gap:56px;align-items:center;padding:16px 0 24px}
+@media(max-width:980px){.hero-grid{grid-template-columns:1fr;gap:40px}}
+.badge{display:inline-flex;align-items:center;gap:8px;padding:5px 13px 5px 10px;border-radius:999px;
+  background:var(--accent-soft);border:1px solid var(--accent-line);color:var(--accent2);
+  font-size:12.5px;font-weight:500;letter-spacing:-.005em}
+.badge i{width:6px;height:6px;border-radius:50%;background:var(--accent);display:block;flex:0 0 6px}
+.hero p.lede{max-width:34em;margin:22px 0 0;color:var(--ink2);font-size:17.5px;line-height:1.66}
+.cta{display:flex;gap:11px;flex-wrap:wrap;margin-top:30px;align-items:center}
+.hint{margin-top:15px;color:var(--ink4);font-size:13.5px}
+.meta{display:flex;gap:40px;flex-wrap:wrap;margin-top:32px;padding-top:26px;border-top:1px solid var(--line)}
+.meta div b{display:block;font-family:var(--serif);font-size:24px;font-weight:600;letter-spacing:-.02em;line-height:1.15}
+.meta div span{display:block;margin-top:4px;font-family:var(--mono);font-size:10.5px;font-weight:600;
+  letter-spacing:.13em;text-transform:uppercase;color:var(--ink4)}
+@media(max-width:520px){.meta{gap:24px}}
+
+/* \u2500\u2500 terminal / code \u2500\u2500 */
+.term{background:var(--code);border:1px solid var(--code-line);border-radius:var(--r);overflow:hidden;
+  box-shadow:0 26px 60px -36px rgba(15,20,25,.55)}
+.term .bar{display:flex;align-items:center;gap:7px;padding:11px 14px;border-bottom:1px solid var(--code-line);background:var(--code2)}
+.term .bar i{width:9px;height:9px;border-radius:50%;display:block;background:#4c525c}
+.term .bar i:nth-child(1){background:#d9655f}.term .bar i:nth-child(2){background:#d3a041}.term .bar i:nth-child(3){background:#4fae74}
+.term .bar span{margin-left:8px;color:var(--code-dim);font-family:var(--mono);font-size:11.5px;letter-spacing:.02em;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.term pre{margin:0;padding:18px 19px;overflow:auto;font-size:12.6px;line-height:1.78;color:var(--code-ink);
+  font-family:var(--mono);white-space:pre;tab-size:2}
+.term pre .k{color:#8fd3b6}.term pre .s{color:#d9c58e}.term pre .c{color:var(--code-dim)}
+@media (prefers-color-scheme:dark){.term pre .k{color:#79dcb5}.term pre .s{color:#e2cd95}}
+.term.flat{box-shadow:none}
+
+/* \u2500\u2500 cards \u2500\u2500 */
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:38px}
+.cards.two{grid-template-columns:repeat(2,1fr)}
+.cards.four{grid-template-columns:repeat(4,1fr)}
+@media(max-width:920px){.cards,.cards.four{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:640px){.cards,.cards.two,.cards.four{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:26px 25px 24px;
+  transition:border-color .18s,box-shadow .18s,transform .18s}
+.card:hover{border-color:var(--line2);box-shadow:0 14px 34px -26px rgba(20,22,26,.4);transform:translateY(-2px)}
+.card h3{font-size:17.5px;line-height:1.35;margin:0 0 8px;letter-spacing:-.015em}
+.card p{margin:0;color:var(--ink2);font-size:14.8px;line-height:1.68}
+.card p code{font-size:12.6px;background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:1px 5px;color:var(--ink)}
+.card .ico{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;margin-bottom:16px;
+  background:var(--accent-soft);color:var(--accent);border:1px solid var(--accent-line)}
+a.card{display:block;color:inherit}
+a.card:hover{color:inherit}
+a.card h3{display:flex;align-items:center;justify-content:space-between;gap:10px}
+a.card h3::after{content:"\u2192";font-family:var(--sans);color:var(--ink4);font-size:15px;transition:transform .18s,color .18s}
+a.card:hover h3::after{transform:translateX(3px);color:var(--accent)}
+
+/* \u2500\u2500 steps \u2500\u2500 */
+.steps{display:flex;flex-direction:column;gap:16px}
+.step{display:flex;gap:17px;align-items:flex-start;background:var(--card);border:1px solid var(--line);
+  border-radius:12px;padding:20px 22px;transition:border-color .18s,box-shadow .18s}
+.step:hover{border-color:var(--line2);box-shadow:0 10px 26px -22px rgba(20,22,26,.4)}
+.step .n{font-family:var(--mono);font-size:11.5px;font-weight:600;letter-spacing:.06em;color:var(--accent);
+  background:var(--accent-soft);border-radius:7px;padding:5px 9px;flex:0 0 auto;margin-top:2px}
+.step h3{font-family:var(--sans);font-size:16px;font-weight:600;letter-spacing:-.012em;margin:0 0 4px}
+.step p{margin:0;color:var(--ink2);font-size:14.5px;line-height:1.6}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:48px;align-items:start;margin-top:44px}
+@media(max-width:920px){.split{grid-template-columns:1fr;gap:30px}}
+
+/* \u2500\u2500 routing diagram \u2500\u2500 */
+.diagram{margin-top:44px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:32px 30px 30px}
+.dlabel{font-family:var(--mono);font-size:10px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;
+  color:var(--ink4);text-align:center;margin:0 0 13px}
+.drow{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+.dpill{display:inline-flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--line2);
+  border-radius:10px;padding:9px 14px;font-size:13.5px;font-weight:520;color:var(--ink2);letter-spacing:-.005em}
+.dpill small{font-family:var(--mono);font-size:10.4px;color:var(--ink4);letter-spacing:.03em}
+.dlink{position:relative;height:56px;display:grid;place-items:center}
+.dlink::before{content:"";position:absolute;top:0;bottom:0;width:1px;
+  background-image:linear-gradient(var(--line2) 55%,transparent 0);background-size:1px 8px;background-repeat:repeat-y}
+.dlink span{position:relative;background:var(--card);border:1px solid var(--line);border-radius:999px;
+  padding:3px 11px;font-family:var(--mono);font-size:10.4px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink3)}
+.dhub{position:relative;background:linear-gradient(180deg,var(--accent-soft),var(--card) 64%);
+  border:1px solid var(--accent-line);border-radius:14px;padding:18px 22px;
+  display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.dhub h3{font-size:17px;letter-spacing:-.02em}
+.dhub p{margin:3px 0 0;color:var(--ink3);font-size:12.8px;font-family:var(--mono)}
+.dhub .tag{font-family:var(--mono);font-size:10.4px;letter-spacing:.09em;text-transform:uppercase;
+  color:var(--accent);border:1px solid var(--accent-line);background:var(--card);border-radius:999px;padding:4px 11px}
+@media(max-width:560px){.diagram{padding:24px 18px}.dpill{font-size:12.5px;padding:8px 11px}}
+
+/* \u2500\u2500 chips \u2500\u2500 */
+.chips{display:flex;gap:7px;flex-wrap:wrap;margin-top:16px}
+.chip{font-family:var(--mono);font-size:11.8px;color:var(--ink2);border:1px solid var(--line2);background:var(--bg2);
+  border-radius:7px;padding:5px 10px;letter-spacing:-.01em}
+
+/* \u2500\u2500 stats band \u2500\u2500 */
+.stats{display:grid;grid-template-columns:repeat(4,1fr);background:var(--line);border:1px solid var(--line);
+  border-radius:16px;overflow:hidden;gap:1px;margin-top:44px}
+.stats div{background:var(--card);padding:26px 20px;text-align:center}
+.stats b{display:block;font-family:var(--serif);font-size:29px;font-weight:600;letter-spacing:-.025em;line-height:1.1;
+  font-variant-numeric:tabular-nums}
+.stats span{display:block;color:var(--ink4);font-family:var(--mono);font-size:10.5px;font-weight:600;margin-top:7px;
+  letter-spacing:.13em;text-transform:uppercase}
 @media(max-width:700px){.stats{grid-template-columns:repeat(2,1fr)}}
-/* \u2500\u2500 sections \u2500\u2500 */
-section.block{padding:38px 0 10px}
-h2.sec{font-size:clamp(24px,3.4vw,33px);letter-spacing:-.032em;margin:0 0 8px;font-weight:720}
-p.sec{color:var(--muted);margin:0 0 24px;max-width:680px;font-size:15.5px}
-.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
-@media(max-width:860px){.cards{grid-template-columns:1fr}}
-.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:24px;
-  transition:border-color .2s,transform .2s,box-shadow .2s}
-.card:hover{border-color:color-mix(in srgb,var(--accent) 40%,var(--line));transform:translateY(-2px);
-  box-shadow:0 18px 44px -26px rgba(0,0,0,.6)}
-.card h3{margin:0 0 8px;font-size:16.5px;letter-spacing:-.012em}
-.card p{margin:0;color:var(--muted);font-size:14.5px;line-height:1.66}
-.card .ico{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;margin-bottom:14px;
-  background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 22%,transparent),color-mix(in srgb,var(--accent2) 16%,transparent));
-  color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 30%,transparent)}
-.note-box{border:1px solid var(--line);background:var(--card2);border-radius:13px;padding:15px 17px;color:var(--muted);font-size:14.5px}
-.note-box a{color:var(--accent)}
+
+/* \u2500\u2500 faq \u2500\u2500 */
+.faq{margin-top:36px;border-top:1px solid var(--line)}
+.faq details{border-bottom:1px solid var(--line)}
+.faq summary{list-style:none;cursor:pointer;padding:22px 40px 22px 2px;position:relative;
+  font-family:var(--sans);font-size:16.5px;font-weight:560;letter-spacing:-.012em;color:var(--ink)}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary:hover{color:var(--accent)}
+.faq summary::after{content:"";position:absolute;right:6px;top:50%;width:9px;height:9px;margin-top:-6px;
+  border-right:1.6px solid var(--ink4);border-bottom:1.6px solid var(--ink4);transform:rotate(45deg);
+  transition:transform .2s,border-color .2s}
+.faq details[open] summary::after{transform:rotate(-135deg);margin-top:-2px;border-color:var(--accent)}
+.faq .a{padding:0 40px 24px 2px;color:var(--ink2);font-size:15.2px;line-height:1.72;max-width:44em}
+.faq .a p{margin:0 0 10px}
+.faq .a p:last-child{margin:0}
+
+/* \u2500\u2500 closing band \u2500\u2500 */
+.cta-band{background:var(--band);color:var(--band-ink);padding:88px 0}
+.cta-band .wrap{max-width:720px;text-align:center}
+.cta-band h2{color:var(--band-ink);font-size:clamp(26px,3.4vw,37px);letter-spacing:-.025em;margin:0;text-wrap:balance}
+.cta-band p{color:var(--band-mute);margin:14px 0 0;font-size:16.5px;line-height:1.7}
+.cta-band .cta{justify-content:center;margin-top:28px}
+.cta-band .btn.primary{background:var(--band-ink);color:var(--band)}
+.cta-band .btn.primary:hover{background:var(--accent);color:#fff}
+.cta-band .btn.secondary{background:transparent;border-color:var(--band-line);color:var(--band-ink)}
+.cta-band .btn.secondary:hover{border-color:var(--band-ink);color:var(--band-ink)}
+
 /* \u2500\u2500 footer \u2500\u2500 */
-footer.site{border-top:1px solid var(--line);margin-top:72px;padding:32px 0 48px;color:var(--faint);font-size:13.5px}
-footer.site .wrap{display:flex;gap:8px 22px;flex-wrap:wrap;align-items:center}
-footer.site a{color:var(--muted)}
-footer.site a:hover{color:var(--text)}
-footer.site .fin{margin-left:auto;font-family:var(--mono);font-size:12.5px}
+footer.site{border-top:1px solid var(--line);padding:52px 0 40px;color:var(--ink3);font-size:13.5px;background:var(--bg)}
+footer.site .cols{display:grid;grid-template-columns:1.7fr 1fr 1fr;gap:44px}
+@media(max-width:760px){footer.site .cols{grid-template-columns:1fr 1fr;gap:30px}}
+footer.site .brand{margin-bottom:14px}
+footer.site .about{max-width:30em;line-height:1.7;color:var(--ink3);font-size:13.5px;margin:0}
+footer.site h4{font-family:var(--mono);font-size:10.5px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--ink4);margin:2px 0 12px}
+footer.site ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+footer.site a{text-decoration:none}
+footer.site ul a,footer.site ul code{color:var(--ink2);font-size:13.5px}
+footer.site ul code{font-size:12.6px}
+footer.site ul a:hover,footer.site ul a:hover code{color:var(--accent)}
+footer.site .base{margin-top:40px;padding-top:20px;border-top:1px solid var(--line);display:flex;gap:10px 24px;
+  flex-wrap:wrap;align-items:center;color:var(--ink4);font-size:12.5px}
+footer.site .base code{font-family:var(--mono);color:var(--ink3)}
+footer.site .base .end{margin-left:auto;font-family:var(--mono);font-size:12px}
+
+/* \u2500\u2500 tables \u2500\u2500 */
+.table-wrap{overflow-x:auto;margin-top:24px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+table.doc,table.mtable,table.t{width:100%;border-collapse:collapse;font-size:13.8px}
+table th{text-align:left;padding:11px 14px;font-family:var(--mono);font-size:10.5px;font-weight:600;
+  letter-spacing:.13em;text-transform:uppercase;color:var(--ink4);border-bottom:1px solid var(--line);
+  background:var(--bg2);white-space:nowrap}
+table td{padding:12px 14px;border-bottom:1px solid var(--line);color:var(--ink2);vertical-align:top}
+table tr:last-child td{border-bottom:none}
+table td code{font-size:12.4px;background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:2px 6px;color:var(--ink)}
+table td:first-child code{background:transparent;border:none;padding:0;color:var(--ink)}
+
+/* \u2500\u2500 notes \u2500\u2500 */
+.note-box{border:1px solid var(--line);border-left:2px solid var(--accent-line);background:var(--bg2);
+  border-radius:10px;padding:16px 18px;color:var(--ink2);font-size:14.5px;line-height:1.7}
+.note-box code{font-size:12.6px;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1px 6px;color:var(--ink)}
+.muted{color:var(--ink3)}
+.small{font-size:13.4px;line-height:1.65}
+.mt{margin-top:16px}
+
 /* \u2500\u2500 auth \u2500\u2500 */
-.auth{max-width:440px;margin:64px auto;padding:0 24px}
-.auth .pane{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:30px;
-  box-shadow:0 24px 60px -34px rgba(0,0,0,.6)}
-.auth h1{margin:0 0 6px;font-size:26px;letter-spacing:-.03em}
-.auth p.sub{color:var(--muted);margin:0 0 22px;font-size:14.5px}
-label.field{display:block;margin-bottom:15px;font-size:13px;color:var(--muted);font-weight:560}
-label.field input,label.field select{display:block;width:100%;margin-top:7px;background:var(--bg2);border:1px solid var(--line2);
-  border-radius:var(--radius-s);padding:12px 13px;color:var(--text);font-family:inherit;font-size:14.5px;transition:border-color .15s,box-shadow .15s}
-label.field input:focus,label.field select:focus{outline:none;border-color:var(--accent);
-  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
-label.field input::placeholder{color:var(--faint)}
+.auth{max-width:448px;margin:72px auto;padding:0 28px}
+.auth .pane{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:32px;
+  box-shadow:0 24px 56px -40px rgba(20,22,26,.45)}
+.auth h1{font-size:26px;letter-spacing:-.025em;margin:0 0 6px}
+.auth p.sub{color:var(--ink2);margin:0 0 24px;font-size:14.6px;line-height:1.65}
+label.field{display:block;margin-bottom:16px;font-size:12.6px;color:var(--ink3);font-weight:560;letter-spacing:.005em}
+label.field input,label.field select{display:block;width:100%;margin-top:7px;background:var(--bg2);
+  border:1px solid var(--line2);border-radius:var(--r-s);padding:11px 12px;color:var(--ink);font-family:var(--sans);
+  font-size:14.6px;transition:border-color .15s,box-shadow .15s,background .15s}
+label.field input:focus,label.field select:focus{outline:none;border-color:var(--accent);background:var(--card);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent)}
+label.field input::placeholder{color:var(--ink4)}
 .auth .btn.primary{width:100%;margin-top:8px}
-.alert{border-radius:11px;padding:12px 14px;font-size:14px;margin-bottom:16px}
-.alert.err{background:color-mix(in srgb,var(--danger) 14%,transparent);border:1px solid color-mix(in srgb,var(--danger) 40%,transparent);color:var(--danger)}
-.alert.ok{background:color-mix(in srgb,var(--ok) 13%,transparent);border:1px solid color-mix(in srgb,var(--ok) 38%,transparent);color:var(--ok)}
-.auth .swap{margin-top:20px;text-align:center;color:var(--muted);font-size:14px}
+.auth .swap{margin-top:20px;text-align:center;color:var(--ink3);font-size:14px;line-height:1.6}
+.alert{border-radius:10px;padding:12px 14px;font-size:13.8px;margin-bottom:18px;line-height:1.5}
+.alert.err{background:color-mix(in srgb,var(--danger) 9%,var(--card));border:1px solid color-mix(in srgb,var(--danger) 34%,var(--line));color:var(--danger)}
+.alert.ok{background:var(--accent-soft);border:1px solid var(--accent-line);color:var(--accent2)}
+
 /* \u2500\u2500 pricing \u2500\u2500 */
-.plans{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:30px 0 10px;align-items:stretch}
+.plans{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:40px 0 8px;align-items:stretch}
 @media(max-width:860px){.plans{grid-template-columns:1fr}}
-.plan{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:28px;position:relative;
+.plan{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:30px 28px;position:relative;
   display:flex;flex-direction:column}
-.plan.pro{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));
-  background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 9%,var(--card)),var(--card));
-  box-shadow:0 24px 60px -34px color-mix(in srgb,var(--accent) 45%,transparent)}
-.plan .flag{position:absolute;top:-11px;right:22px;background:linear-gradient(135deg,var(--accent),var(--accent2));
-  color:#07090f;font-size:10.5px;font-weight:750;letter-spacing:.1em;text-transform:uppercase;
-  padding:4px 11px;border-radius:999px}
-.plan .price{font-size:42px;letter-spacing:-.045em;font-weight:750;margin:12px 0 2px;font-variant-numeric:tabular-nums}
-.plan .price small{font-size:14px;font-weight:500;color:var(--muted);letter-spacing:0}
-.plan ul{list-style:none;padding:0;margin:20px 0 24px;font-size:14.5px;flex:1}
-.plan li{padding:8px 0;border-bottom:1px solid var(--line);color:var(--muted);display:flex;justify-content:space-between;gap:14px}
+.plan.pro{border-color:var(--accent-line);background:linear-gradient(180deg,var(--accent-soft),var(--card) 46%)}
+.plan .flag{position:absolute;top:-10px;right:22px;background:var(--accent);color:#fff;font-family:var(--mono);
+  font-size:9.8px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;padding:4px 11px;border-radius:999px}
+.plan h3{font-family:var(--sans);font-size:12.5px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--ink3)}
+.plan .price{font-family:var(--serif);font-size:44px;letter-spacing:-.035em;font-weight:600;margin:10px 0 4px;
+  line-height:1;font-variant-numeric:tabular-nums}
+.plan .price small{font-family:var(--sans);font-size:13.5px;font-weight:450;color:var(--ink3);letter-spacing:0;margin-left:4px}
+.plan ul{list-style:none;padding:0;margin:22px 0 26px;font-size:14.4px;flex:1}
+.plan li{padding:9px 0;border-bottom:1px solid var(--line);color:var(--ink2);display:flex;
+  justify-content:space-between;gap:14px;align-items:baseline}
 .plan li:last-child{border-bottom:none}
-.plan li b{color:var(--text);font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
-.pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;font-weight:700}
-.pill.free{background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)}
-.pill.pro{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)}
-.pill.off{background:color-mix(in srgb,var(--danger) 15%,transparent);color:var(--danger)}
+.plan li b{color:var(--ink);font-weight:580;white-space:nowrap;font-variant-numeric:tabular-nums}
+.pill{display:inline-flex;align-items:center;font-family:var(--mono);padding:3px 9px;border-radius:999px;
+  font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;font-weight:600;border:1px solid transparent}
+.pill.free{background:var(--accent-soft);color:var(--accent);border-color:var(--accent-line)}
+.pill.pro{background:var(--ink);color:var(--bg)}
+.pill.off{background:color-mix(in srgb,var(--danger) 10%,transparent);color:var(--danger);
+  border-color:color-mix(in srgb,var(--danger) 30%,transparent)}
+
 /* \u2500\u2500 docs \u2500\u2500 */
-.hero.docs{padding:56px 0 6px}
-.hero.docs h1{font-size:clamp(32px,4.8vw,50px)}
-.hero.docs p.lede{font-size:16px}
-.hero.docs p.lede code{background:var(--card2);border:1px solid var(--line);border-radius:7px;padding:2px 9px;font-size:.85em;color:var(--text)}
-.cards.four{grid-template-columns:repeat(4,1fr);margin-top:34px}
-@media(max-width:960px){.cards.four{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:560px){.cards.four{grid-template-columns:1fr}}
-a.card{color:inherit;display:block}
-a.card:hover{color:var(--text)}
-a.card p code{font-size:12px;background:var(--card2);padding:2px 6px;border-radius:6px;color:var(--text)}
-.doc h3{margin:32px 0 8px;font-size:18.5px;letter-spacing:-.02em}
-.doc p{color:var(--muted)}
-.doc .term{margin:16px 0 10px;max-width:none;box-shadow:none}
-.doc table{width:100%;border-collapse:collapse;font-size:14px;margin:8px 0 18px}
-.doc th,.doc td{text-align:left;padding:10px 11px;border-bottom:1px solid var(--line)}
-.doc th{color:var(--faint);font-size:11.5px;letter-spacing:.1em;text-transform:uppercase;font-weight:650}
-.doc td code{font-size:12.5px;background:var(--card2);padding:2px 7px;border-radius:6px}
-/* \u2500\u2500 flow diagram \u2500\u2500 */
-.flow{position:relative;display:grid;grid-template-columns:205px 1fr 205px;gap:30px;align-items:center;margin:38px 0 4px}
+.doc-layout{display:grid;grid-template-columns:206px minmax(0,1fr);gap:56px;align-items:start;padding:48px 0 40px}
+@media(max-width:900px){.doc-layout{grid-template-columns:1fr;gap:24px}}
+.doc-nav{position:sticky;top:92px;display:flex;flex-direction:column;gap:1px;font-size:13.6px;
+  border-left:1px solid var(--line);padding-left:14px}
+@media(max-width:900px){.doc-nav{position:static;flex-direction:row;flex-wrap:wrap;border-left:none;padding:0;gap:6px}}
+.doc-nav a{color:var(--ink3);padding:5px 8px;border-radius:7px;margin-left:-8px;font-weight:450}
+@media(max-width:900px){.doc-nav a{border:1px solid var(--line);border-radius:999px;margin-left:0;padding:5px 12px}}
+.doc-nav a:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.doc h2{font-size:27px;letter-spacing:-.022em;margin:0 0 10px}
+.doc h3{font-family:var(--sans);font-size:16px;font-weight:600;letter-spacing:-.012em;margin:28px 0 8px}
+.doc p{color:var(--ink2);font-size:15.2px;line-height:1.72;margin:0 0 14px}
+.doc p code,.doc li code{font-size:12.9px;background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:1px 6px;color:var(--ink)}
+.doc section{padding:36px 0;border-top:1px solid var(--line);scroll-margin-top:88px}
+.doc section:first-of-type{border-top:none;padding-top:0}
+.doc .term{margin:18px 0}
+.doc .table-wrap{margin:18px 0}
+.doc .head{padding:56px 0 36px;border-bottom:1px solid var(--line)}
+.doc .head h1{font-size:clamp(32px,4.6vw,46px);line-height:1.07}
+
+/* \u2500\u2500 docs flow diagram \u2500\u2500 */
+.flow{position:relative;display:grid;grid-template-columns:196px 1fr 196px;gap:28px;align-items:center;margin:36px 0 8px}
 .flow-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
-.flow-svg .gs1{stop-color:var(--accent)}
-.flow-svg .gs2{stop-color:var(--accent2)}
-.fline{fill:none;stroke:var(--line2);stroke-width:1.5;opacity:.5;transition:opacity .2s,stroke-width .2s}
-.flow.hot .fline{opacity:.18}
-.fline.lit{stroke:url(#flow-grad);opacity:1;stroke-width:2.2;
-  filter:drop-shadow(0 0 6px color-mix(in srgb,var(--accent) 55%,transparent))}
-.flow-side{display:flex;flex-direction:column;gap:14px;position:relative;z-index:1}
-.fpill{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:12px 15px;
+.fline{fill:none;stroke:var(--line2);stroke-width:1.4;opacity:.75;transition:opacity .2s,stroke-width .2s,stroke .2s}
+.flow.hot .fline{opacity:.2}
+.fline.lit{stroke:var(--accent);opacity:1;stroke-width:2}
+.flow-side{display:flex;flex-direction:column;gap:12px;position:relative;z-index:1}
+.fpill{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:11px 14px;cursor:default;
   transition:border-color .2s,box-shadow .2s,transform .2s}
-.fpill:hover{border-color:color-mix(in srgb,var(--accent) 35%,var(--line))}
-.fpill b{display:block;font-size:14px;letter-spacing:-.01em}
-.fpill small{display:block;margin-top:2px;font-family:var(--mono);font-size:10.5px;color:var(--faint);letter-spacing:.04em}
-.fpill.lit{border-color:color-mix(in srgb,var(--accent) 60%,var(--line));transform:translateY(-1px);
-  box-shadow:0 14px 34px -20px color-mix(in srgb,var(--accent) 50%,transparent)}
-.flow-hub{position:relative;z-index:1;background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 8%,var(--card)),var(--card));
-  border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));border-radius:18px;padding:22px 24px;
-  box-shadow:0 30px 80px -42px color-mix(in srgb,var(--accent) 40%,transparent)}
-.flow-hub h3{margin:0;font-size:17px;letter-spacing:-.02em}
-.hub-badge{font-family:var(--mono);font-size:11px;color:var(--accent);white-space:nowrap;
-  border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line2));border-radius:999px;padding:4px 11px}
-.hub-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
-.hub-label{font-family:var(--mono);font-size:10px;letter-spacing:.16em;color:var(--faint);text-transform:uppercase;margin:18px 0 9px}
-.hub-chips{display:flex;gap:8px;flex-wrap:wrap}
-.chip{font-family:var(--mono);font-size:11.5px;color:var(--muted);border:1px solid var(--line2);border-radius:999px;
-  padding:4px 12px;transition:color .2s,border-color .2s,background .2s}
-.chip.lit{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 55%,var(--line2));
-  background:color-mix(in srgb,var(--accent) 12%,transparent)}
-.hub-feats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:16px}
-.feat{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:10px;padding:9px 12px;
-  font-size:12.5px;color:var(--muted)}
-.feat::before{content:"";flex:0 0 6px;width:6px;height:6px;border-radius:50%;
-  background:linear-gradient(135deg,var(--accent),var(--accent2))}
-@media(max-width:860px){
-  .flow{grid-template-columns:150px 1fr 150px;gap:18px}
-  .hub-feats{grid-template-columns:repeat(2,1fr)}
-}
-@media(max-width:720px){
-  .flow{grid-template-columns:1fr;gap:16px}
-  .flow-svg{display:none}
-  .flow-side{flex-direction:row;flex-wrap:wrap;justify-content:center}
-}
-/* \u2500\u2500 account \u2500\u2500 */
-.acct{display:grid;grid-template-columns:1fr 330px;gap:18px;align-items:start;padding:34px 0}
-@media(max-width:940px){.acct{grid-template-columns:1fr}}
-.who{display:flex;align-items:center;gap:14px;margin:0 0 24px}
-.who .av{width:46px;height:46px;border-radius:13px;background:linear-gradient(135deg,var(--accent),var(--accent2));
-  display:grid;place-items:center;color:#06070b;font-weight:750;box-shadow:0 8px 20px -10px var(--accent)}
-.who h1{margin:0;font-size:21px;letter-spacing:-.02em}
-.who p{margin:2px 0 0;color:var(--muted);font-size:13.5px}
-.panel{background:var(--card);border:1px solid var(--line);border-radius:15px;margin-bottom:16px;overflow:hidden}
-.panel .ph{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 19px;border-bottom:1px solid var(--line)}
-.panel .ph h3{margin:0;font-size:15px}
-.panel .pb{padding:19px}
-.meter{margin-bottom:16px}
-.meter:last-child{margin-bottom:0}
-.meter .top{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin-bottom:6px}
-.meter .bar{height:8px;border-radius:99px;background:var(--bg2);overflow:hidden;border:1px solid var(--line)}
-.meter .fill{height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2))}
-.meter .fill.hot{background:linear-gradient(90deg,var(--warn),var(--danger))}
-table.t{width:100%;border-collapse:collapse;font-size:13.5px}
-table.t th{text-align:left;padding:8px 10px;color:var(--faint);font-size:11px;letter-spacing:.09em;text-transform:uppercase;font-weight:650;border-bottom:1px solid var(--line)}
-table.t td{padding:10px;border-bottom:1px solid var(--line);color:var(--muted)}
-table.t td:first-child{color:var(--text);font-family:var(--mono);font-size:12.5px}
-table.t tr:last-child td{border-bottom:none}
-.keybox{display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap}
-.keybox code{flex:1;min-width:220px;background:var(--bg2);border:1px dashed color-mix(in srgb,var(--ok) 45%,var(--line));
-  color:var(--ok);padding:12px;border-radius:10px;font-size:12.5px;word-break:break-all}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
-.row .grow{flex:1;min-width:180px}
-.muted{color:var(--muted)}
-.small{font-size:13px}
-.mt{margin-top:14px}
+.fpill b{display:block;font-size:13.8px;font-weight:580;letter-spacing:-.008em;color:var(--ink)}
+.fpill small{display:block;margin-top:2px;font-family:var(--mono);font-size:10.4px;color:var(--ink4);letter-spacing:.03em}
+.fpill.lit{border-color:var(--accent-line);transform:translateY(-1px);box-shadow:0 12px 28px -22px rgba(13,107,82,.45)}
+.flow-hub{position:relative;z-index:1;background:linear-gradient(180deg,var(--accent-soft),var(--card) 58%);
+  border:1px solid var(--accent-line);border-radius:16px;padding:20px 22px}
+.flow-hub h3{font-size:16.5px;letter-spacing:-.02em;margin:0}
+.hub-badge{font-family:var(--mono);font-size:10.5px;color:var(--accent);white-space:nowrap;background:var(--card);
+  border:1px solid var(--accent-line);border-radius:999px;padding:4px 10px}
+.hub-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.hub-label{font-family:var(--mono);font-size:9.8px;letter-spacing:.16em;color:var(--ink4);text-transform:uppercase;margin:16px 0 8px}
+.hub-chips{display:flex;gap:7px;flex-wrap:wrap}
+.hub-chips .chip{background:var(--card)}
+.hub-feats{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:16px}
+.feat{display:flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:8px;padding:8px 11px;
+  font-size:12.2px;color:var(--ink2);background:var(--card)}
+.feat::before{content:"";flex:0 0 5px;width:5px;height:5px;border-radius:50%;background:var(--accent)}
+@media(max-width:900px){.flow{grid-template-columns:1fr;gap:14px}.flow-svg{display:none}
+  .flow-side{flex-direction:row;flex-wrap:wrap;justify-content:center}.hub-feats{grid-template-columns:repeat(2,1fr)}}
+
 /* \u2500\u2500 models \u2500\u2500 */
-.msearch{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:20px 0 16px}
-.msearch input{flex:1 1 240px;background:var(--bg2);border:1px solid var(--line2);border-radius:var(--radius-s);
-  padding:11px 13px;color:var(--text);font:inherit;font-size:14px;transition:border-color .15s,box-shadow .15s}
-.msearch input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
-.chipbtn{border:1px solid var(--line2);background:transparent;color:var(--muted);border-radius:999px;
-  padding:6px 14px;font:inherit;font-size:13px;cursor:pointer;transition:border-color .15s,color .15s,background .15s}
-.chipbtn:hover{color:var(--text);border-color:color-mix(in srgb,var(--accent) 45%,var(--line2))}
-.chipbtn[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 16%,transparent);
-  border-color:color-mix(in srgb,var(--accent) 50%,var(--line2));color:var(--text)}
-.mtable{width:100%;border-collapse:collapse;font-size:13.5px}
-.mtable th{text-align:left;padding:9px 12px;color:var(--faint);font-size:11px;letter-spacing:.1em;
-  text-transform:uppercase;font-weight:650;border-bottom:1px solid var(--line2)}
-.mtable td{padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top;color:var(--muted)}
-.mtable tr:hover td{background:color-mix(in srgb,var(--text) 3%,transparent)}
-.mtable tr[hidden]{display:none}
-.mtable td.id{color:var(--text);font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere}
-.mtable td.id .alt{font-family:var(--mono);font-size:11.5px;color:var(--faint);margin-top:3px}
-.mtable td.num{text-align:right;font-family:var(--mono);white-space:nowrap;font-variant-numeric:tabular-nums}
-.mtable .free{color:var(--ok)}
-.mtable .no{color:var(--faint)}
-.aliases{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:8px 0 4px}
+.msearch{display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin:24px 0 18px}
+.msearch input{flex:1 1 250px;background:var(--card);border:1px solid var(--line2);border-radius:var(--r-s);
+  padding:10px 13px;color:var(--ink);font:inherit;font-size:14px;transition:border-color .15s,box-shadow .15s}
+.msearch input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent)}
+.chipbtn{border:1px solid var(--line2);background:var(--card);color:var(--ink3);border-radius:999px;
+  padding:6px 14px;font:inherit;font-size:13px;font-weight:480;cursor:pointer;
+  transition:border-color .15s,color .15s,background .15s}
+.chipbtn:hover{color:var(--ink);border-color:var(--ink4)}
+.chipbtn[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent2);font-weight:560}
+table.mtable td.id{color:var(--ink);font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere}
+table.mtable td.id code{font-family:var(--mono);font-size:12.6px;cursor:pointer;border-bottom:1px dashed var(--line2);
+  padding:0;background:none;border-radius:0}
+table.mtable td.id code:hover{border-bottom-color:var(--accent);color:var(--accent)}
+table.mtable td.id .alt{font-family:var(--mono);font-size:11.2px;color:var(--ink4);margin-top:4px;line-height:1.5}
+table.mtable td.num{text-align:right;font-family:var(--mono);white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12.6px}
+table.mtable .free{color:var(--accent)}
+table.mtable .no{color:var(--ink4)}
+table.mtable tr:hover td{background:var(--bg2)}
+table.mtable tr[hidden]{display:none}
+.aliases{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:20px 0 0}
 @media(max-width:860px){.aliases{grid-template-columns:1fr}}
-.alias{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:15px 17px}
-.alias b{font-family:var(--mono);font-size:13.5px;color:var(--accent)}
-.alias .small{color:var(--muted);margin-top:4px}
+.alias{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:15px 17px}
+.alias b{font-family:var(--mono);font-size:13.5px;color:var(--accent);font-weight:600}
+.alias .small{color:var(--ink2);margin-top:5px}
+
+/* \u2500\u2500 account \u2500\u2500 */
+.acct{display:grid;grid-template-columns:minmax(0,1fr) 328px;gap:20px;align-items:start;padding:44px 0}
+@media(max-width:980px){.acct{grid-template-columns:1fr}}
+.who{display:flex;align-items:center;gap:15px;margin:0 0 28px}
+.who .av{width:46px;height:46px;border-radius:12px;background:var(--accent-soft);border:1px solid var(--accent-line);
+  display:grid;place-items:center;color:var(--accent2);font-family:var(--serif);font-weight:600;font-size:19px}
+.who h1{font-size:22px;letter-spacing:-.02em;margin:0}
+.who p{margin:3px 0 0;color:var(--ink3);font-size:13.4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:18px;overflow:hidden}
+.panel .ph{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 20px;
+  border-bottom:1px solid var(--line);background:var(--bg2)}
+.panel .ph h3{font-family:var(--sans);font-size:14.5px;font-weight:600;letter-spacing:-.008em;margin:0}
+.panel .pb{padding:20px}
+.meter{margin-bottom:18px}
+.meter:last-child{margin-bottom:0}
+.meter .top{display:flex;justify-content:space-between;font-size:13px;color:var(--ink3);margin-bottom:7px;gap:12px}
+.meter .bar{height:7px;border-radius:99px;background:var(--bg2);overflow:hidden;border:1px solid var(--line)}
+.meter .fill{height:100%;background:var(--accent);min-width:2px;border-radius:99px}
+.meter .fill.hot{background:var(--warn)}
+table.t td:first-child{color:var(--ink);font-family:var(--mono);font-size:12.4px}
+.keybox{display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap}
+.keybox code{flex:1;min-width:200px;background:var(--bg2);border:1px dashed var(--accent-line);color:var(--accent2);
+  padding:11px 12px;border-radius:9px;font-size:12.4px;word-break:break-all}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+.row .grow{flex:1;min-width:170px}
+
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition:none !important;animation:none !important;scroll-behavior:auto !important}
+  .btn:hover,.card:hover,.step:hover,.fpill.lit{transform:none !important}
 }
 `;
 var ICON = {
-  shield: '<path d="M12 3 4.5 6v6c0 4.4 3.1 8.2 7.5 9 4.4-.8 7.5-4.6 7.5-9V6L12 3Z"/><path d="m9 12 2.2 2.2L15.5 10"/>',
   route: '<circle cx="6" cy="6" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M8.4 6H14a4 4 0 0 1 0 8h-4a4 4 0 0 0 0 8h5.6"/>',
-  key: '<circle cx="8" cy="12" r="3.6"/><path d="M11.6 12H21l-2 0"/><path d="M17 12v3"/>',
-  chart: '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/>'
+  plug: '<path d="M4 12h4"/><path d="M16 12h4"/><path d="M12 4v4"/><path d="M12 16v4"/><circle cx="12" cy="12" r="3.2"/>',
+  shield: '<path d="M12 3 4.8 6v6c0 4.3 3 8 7.2 8.7 4.2-.7 7.2-4.4 7.2-8.7V6L12 3Z"/><path d="m9.2 12 2 2 3.6-4"/>',
+  key: '<circle cx="8.4" cy="12" r="3.4"/><path d="M11.8 12H21"/><path d="M17.4 12v3"/><path d="M14.6 12v2.2"/>',
+  gauge: '<path d="M4 19V11"/><path d="M10 19V5"/><path d="M16 19v-6"/><path d="M22 19H2"/>',
+  bolt: '<path d="M13 2.5 4.8 13.2h5.4L10 21.5l8.2-10.7h-5.4L13 2.5Z"/>',
+  book: '<path d="M4 5.2A2.2 2.2 0 0 1 6.2 3H19v15.5H6.2A2.2 2.2 0 0 0 4 20.7V5.2Z"/><path d="M4 20.7A2.2 2.2 0 0 1 6.2 18.5H19"/>',
+  lock: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.4"/><path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>'
 };
-function icon(name) {
-  return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + ICON[name] + "</svg>";
+function icon(name, size) {
+  const s = size || 20;
+  return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[name] + "</svg>";
 }
 __name(icon, "icon");
 function nav(site, active, user, selling) {
-  const link = /* @__PURE__ */ __name((href, label, key, extra) => '<a href="' + href + '"' + (active === key ? ' class="on"' : extra || "") + ">" + label + "</a>", "link");
-  return '<header class="site"><div class="wrap"><a class="brand" href="/"><span class="mark">' + esc((site.name || "T").slice(0, 1).toUpperCase()) + "</span>" + esc(site.name) + '</a><nav class="top">' + link("/models", "Models", "models", ' class="hide-sm"') + link("/docs", "Docs", "docs", ' class="hide-sm"') + (selling ? link("/pricing", "Pricing", "pricing", ' class="hide-sm"') : "") + (user ? '<a class="btn small secondary" href="/account">Account</a>' : selling ? '<a class="btn small secondary" href="/login">Sign in</a><a class="btn small primary" href="/signup">Get a free key</a>' : '<a class="btn small secondary" href="/login">Sign in</a>') + "</nav></div></header>";
+  const anchor = /* @__PURE__ */ __name((hash) => active === "home" ? hash : "/" + hash, "anchor");
+  const link = /* @__PURE__ */ __name((href, label, key, hide) => '<a href="' + href + '"' + (active === key ? ' class="on' : "") + (hide && active !== key ? ' class="hide-sm"' : "") + ">" + label + "</a>", "link");
+  return '<header class="site"><div class="wrap"><a class="brand" href="/"><span class="mark">' + esc((site.name || "T").slice(0, 1).toUpperCase()) + "</span>" + esc(site.name) + '</a><nav class="top">' + link(anchor("#how"), "How it works", "home-hide", true) + link("/models", "Models", "models", true) + link("/docs", "Docs", "docs", true) + (selling ? link("/pricing", "Pricing", "pricing", true) : "") + (user ? '<a class="btn small secondary" href="/account">Account</a>' : selling ? '<a class="btn small ghost" href="/login">Sign in</a><a class="btn small primary" href="/signup">Start free <span class="ar">\u2192</span></a>' : '<a class="btn small secondary" href="/login">Sign in</a>') + "</nav></div></header>";
 }
 __name(nav, "nav");
-function shell2({ site, user, active, title: title2, description, body, selling }) {
+function footer(site, user, selling) {
+  return `<footer class="site"><div class="wrap">
+  <div class="cols">
+    <div>
+      <a class="brand" href="/"><span class="mark">${esc((site.name || "T").slice(0, 1).toUpperCase())}</span>${esc(site.name)}</a>
+      <p class="about">A self-hosted LLM gateway: one base URL in front of the providers you already hold keys for,
+        speaking OpenAI, Anthropic, Responses and Gemini. ${selling ? "Free to start." : "Keys are issued by the operator."}</p>
+    </div>
+    <div>
+      <h4>Product</h4>
+      <ul>
+        <li><a href="/models">Models</a></li>
+        <li><a href="/docs">API reference</a></li>
+        <li><a href="${selling ? "/pricing" : "/docs#limits"}">${selling ? "Pricing" : "Limits"}</a></li>
+        <li><a href="${user ? "/account" : "/login"}">${user ? "Your account" : "Sign in"}</a></li>
+      </ul>
+    </div>
+    <div>
+      <h4>Endpoints</h4>
+      <ul>
+        <li><a href="/docs#openai"><code>/v1/chat/completions</code></a></li>
+        <li><a href="/docs#anthropic"><code>/v1/messages</code></a></li>
+        <li><a href="/docs#responses"><code>/v1/responses</code></a></li>
+        <li><a href="/docs#gemini"><code>:generateContent</code></a></li>
+      </ul>
+    </div>
+  </div>
+  <div class="base">
+    <span>${esc(site.name)}</span>
+    <span>\xB7</span>
+    <span>Base URL <code>${esc(site.origin)}/v1</code></span>
+    <span class="end">${esc(site.origin.replace(/^https?:\/\//, ""))}</span>
+  </div>
+</div></footer>`;
+}
+__name(footer, "footer");
+var COPY_JS = `
+(function(){
+  document.addEventListener('click', function(e){
+    var b = e.target.closest('[data-copy]');
+    if (!b || !navigator.clipboard) return;
+    navigator.clipboard.writeText(b.getAttribute('data-copy')).then(function(){
+      if (b.hasAttribute('data-quiet')) return;
+      var old = b.textContent;
+      b.textContent = 'Copied';
+      setTimeout(function(){ b.textContent = old; }, 1400);
+    });
+  });
+})();
+`;
+function shell2({ site, user, active, title: title2, description, body, selling, scripts }) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -17263,61 +15946,60 @@ function shell2({ site, user, active, title: title2, description, body, selling 
 <meta name="color-scheme" content="light dark">
 <title>${esc(title2)} \xB7 ${esc(site.name)}</title>
 <meta name="description" content="${esc(description || "")}">
+<meta property="og:title" content="${esc(title2)} \xB7 ${esc(site.name)}">
+<meta property="og:description" content="${esc(description || "")}">
+<meta property="og:type" content="website">
 <style>${CSS}</style>
 </head>
 <body>
 ${nav(site, active, user, selling)}
 ${body}
-<footer class="site"><div class="wrap">
-  <span>${esc(site.name)}</span>
-  <a href="/models">Models</a>
-  <a href="/docs">API docs</a>
-  ${selling ? '<a href="/pricing">Pricing</a>' : ""}
-  ${user ? '<a href="/account">Account</a>' : selling ? '<a href="/login">Sign in</a>' : '<a href="/login">Sign in</a>'}
-  <span class="fin">${esc(site.origin)}</span>
-</div></footer>
-<script>
-(function(){
-  document.addEventListener('click', function(e){
-    var b = e.target.closest('[data-copy]');
-    if (!b) return;
-    navigator.clipboard.writeText(b.getAttribute('data-copy')).then(function(){
-      var old = b.textContent; b.textContent = 'Copied'; setTimeout(function(){ b.textContent = old; }, 1400);
-    });
-  });
-})();
-<\/script>
+${footer(site, user, selling)}
+<script>${COPY_JS}${scripts || ""}<\/script>
 </body>
 </html>`;
 }
 __name(shell2, "shell");
+function term(label, code, flat2) {
+  return '<div class="term' + (flat2 ? " flat" : "") + '"><div class="bar"><i></i><i></i><i></i><span>' + esc(label) + "</span></div><pre>" + code + "</pre></div>";
+}
+__name(term, "term");
 function landingPage({ site, user, stats, access }) {
   const models = compact(stats.models);
   const empty = !stats.providers;
   const selling = access.public_signup === "1";
-  const body = `
-<div class="wrap">
-  <section class="hero-grid">
-    <div>
-      <div class="eyebrow">${selling ? empty ? "OpenAI-compatible gateway" : "OpenAI-compatible \xB7 " + esc(stats.providers) + " providers \xB7 " + esc(models) + " models" : "Private gateway \xB7 OpenAI-compatible"}</div>
-      <h1>Every model.<br><span class="grad">One endpoint.</span></h1>
-      <p class="lede">${empty ? "One OpenAI-compatible URL for every model this gateway serves. When a provider is busy or its free tier runs out, the router moves to the next one and the request still answers." : "Sign up, take a key, and call " + esc(models) + " models through " + esc(stats.providers) + " upstream providers on one OpenAI-compatible URL. When a provider is busy or its free tier runs out, the router moves to the next one and the request still answers."}</p>
-      <div class="cta">
-        ${selling && !user ? '<a class="btn primary" href="/signup">Get your free key</a>' : ""}
-        ${user ? '<a class="btn primary" href="/account">Your account</a>' : ""}
-        <a class="btn secondary" href="/models">Browse ${empty ? "the models" : esc(models) + " models"}</a>
-        <a class="btn secondary" href="/docs">Read the docs</a>
-      </div>
-      <p class="note">${selling ? "No card. No trial." + (stats.free ? " " + esc(compact(stats.free)) + " models at $0." : "") : "This gateway is private \u2014 keys are issued by the operator."}</p>
-    </div>
-    <div class="term">
-      <div class="bar"><i></i><i></i><i></i><span>POST /v1/chat/completions</span></div>
-<pre><span class="c">$</span> curl -X POST ${esc(site.origin)}/v1/chat/completions \\
-    -H <span class="s">"Authorization: Bearer YOUR_KEY"</span> \\
-    -d <span class="s">'{"model":"auto",
+  const origin = esc(site.origin);
+  const routed = empty ? "the services behind it" : esc(stats.providers) + " providers and " + esc(models) + " models";
+  const curlExample = "$ curl " + origin + `/v1/chat/completions \\
+    -H <span class="s">"Authorization: Bearer $KEY"</span> \\
+    -H <span class="s">"Content-Type: application/json"</span> \\
+    -d <span class="s">'{"model":"prism",
          "messages":[{"role":"user","content":"Hi"}]}'</span>
 
-<span class="c">\u2192</span> served by <span class="k">${esc(stats.example || "auto")}</span> \xB7 failover across ${empty ? "the upstream providers" : esc(stats.providers) + " providers"}</pre>
+<span class="c">\u2192</span> <span class="k">"model"</span>: <span class="s">"the one that fit the task"</span>
+<span class="c">\u2192</span> <span class="k">x-tiermux-model</span>: <span class="s">who actually answered</span>`;
+  const body = `
+<div class="wrap">
+  <section class="hero">
+    <div class="hero-grid">
+      <div>
+        <span class="badge"><i></i>${selling ? empty ? "Free tier \xB7 one OpenAI-compatible endpoint" : "Free tier \xB7 " + routed : "Private gateway \xB7 keys issued by the operator"}</span>
+        <h1 class="big">One endpoint,<br><em>every model</em><br>you already pay for.</h1>
+        <p class="lede">${empty ? "A single OpenAI-compatible URL in front of the providers this gateway holds keys for. When one is busy, rate-limited or out of credit, the router moves on and the request still answers." : "Point any OpenAI, Anthropic, Responses or Gemini client at one base URL and let the router choose from " + routed + ". When a provider is busy, rate-limited or out of credit, the next one picks the request up."}</p>
+        <div class="cta">
+          ${selling && !user ? '<a class="btn primary" href="/signup">Get your free key <span class="ar">\u2192</span></a>' : ""}
+          ${user ? '<a class="btn primary" href="/account">Open your account <span class="ar">\u2192</span></a>' : ""}
+          <a class="btn secondary" href="/models">${empty ? "What it serves" : "Browse " + esc(models) + " models"}</a>
+          <a class="btn ghost" href="/docs">API docs</a>
+        </div>
+        <p class="hint">${selling ? "No card, no trial clock." + (stats.free ? " " + esc(compact(stats.free)) + " models cost nothing to serve." : "") : "Accounts and plans are switched off on this install \u2014 ask the operator for a key."}</p>
+        <div class="meta">
+          <div><b>1 URL</b><span>every provider</span></div>
+          <div><b>4</b><span>API protocols</span></div>
+          <div><b>Auto</b><span>routing &amp; failover</span></div>
+        </div>
+      </div>
+      <div>${term("POST /v1/chat/completions", curlExample)}</div>
     </div>
   </section>
 
@@ -17325,65 +16007,201 @@ function landingPage({ site, user, stats, access }) {
   <div class="stats">
     <div><b>${esc(stats.providers)}</b><span>providers</span></div>
     <div><b>${esc(models)}</b><span>models</span></div>
-    <div><b>${esc(compact(stats.free))}</b><span>free models</span></div>
-    <div><b>4</b><span>API protocols</span></div>
+    <div><b>${esc(compact(stats.free))}</b><span>free to serve</span></div>
+    <div><b>4</b><span>protocols</span></div>
   </div>`}
+</div>
 
-  <section class="block">
-    <h2 class="sec">One key, many providers</h2>
-    <p class="sec">The gateway owns no models and rents no GPUs. Every request is forwarded to an upstream provider's own
-      API, and a failure on one is not a failure for you.</p>
-    <div class="cards">
-      <div class="card"><div class="ico">${icon("route")}</div><h3>Automatic failover</h3>
-        <p>A rate limit, a dead key or a 5xx moves the request to the next provider mid-flight. A stream that has already
-          started answering is never silently restarted, because a second answer from a different model is worse than an
-          honest error.</p></div>
-      <div class="card"><div class="ico">${icon("key")}</div><h3>Four protocols, one URL</h3>
-        <p>OpenAI chat completions, Anthropic messages, the OpenAI Responses protocol Codex speaks, and Gemini's
-          generateContent. Point Claude Code, Cursor, Codex, Gemini CLI, the OpenAI SDK or anything else that speaks one
-          of those at the same base URL.</p></div>
-      <div class="card"><div class="ico">${icon("chart")}</div><h3>Yours, and measured</h3>
-        <p>Your usage is metered per account, summed across every key, and readable at any time without opening a
-          dashboard. ${selling ? "The free plan needs no card." : ""}</p></div>
+<section class="block" id="what">
+  <div class="wrap narrow head-c">
+    <span class="kicker">What this is</span>
+    <h2 class="sec">A router in front of the accounts you already have.</h2>
+    <p class="sec">It owns no models and rents no GPUs. Every request is forwarded to an upstream provider's own API
+      with that provider's own key, and a refusal on one is not a refusal for you \u2014 the next provider carrying the
+      model picks the request up.</p>
+  </div>
+  <div class="wrap">
+    <div class="diagram">
+      <div class="drow">
+        <span class="dpill">Claude Code <small>messages</small></span>
+        <span class="dpill">Codex CLI <small>responses</small></span>
+        <span class="dpill">OpenAI SDK <small>chat</small></span>
+        <span class="dpill">Gemini SDK <small>generate</small></span>
+        <span class="dpill">curl <small>anything</small></span>
+      </div>
+      <div class="dlink"><span>one base URL</span></div>
+      <div class="dhub">
+        <div><h3>${esc(site.name)}</h3><p>${origin}/v1</p></div>
+        <div class="drow" style="gap:6px">
+          <span class="tag">routing</span><span class="tag">failover</span><span class="tag">quota</span>
+        </div>
+      </div>
+      <div class="dlink"><span>${empty ? "no services yet" : "first healthy provider"}</span></div>
+      <div class="drow">
+        <span class="dpill">Anthropic <small>claude</small></span>
+        <span class="dpill">OpenAI <small>gpt</small></span>
+        <span class="dpill">Google <small>gemini</small></span>
+        <span class="dpill">Your services <small>own keys</small></span>
+      </div>
     </div>
-  </section>
+  </div>
+</section>
 
-  <section class="block">
-    <h2 class="sec">Start in under a minute</h2>
-    <p class="sec">${selling ? "Create an account, copy the key it gives you, and set one base URL. Nothing to install." : "Get a key from the operator, set one base URL, and you are done. Nothing to install."}</p>
-    <div class="cards">
-      <div class="card"><h3>1 \xB7 ${selling ? "Sign up" : "Get a key"}</h3><p>${selling ? "Email and a password. The first key is issued immediately \u2014 there is no approval step and no card." : "The operator issues keys (no self-serve signup here). Ask for one, paste it into your client."}</p></div>
-      <div class="card"><h3>2 \xB7 Point your client</h3><p>Base URL <code>${esc(site.origin)}/v1</code>. Any OpenAI-compatible SDK,
-        agent or tool works unchanged.</p></div>
-      <div class="card"><h3>3 \xB7 Ask for <code>prism</code></h3><p>Let the router choose and fail over, or pin an exact
-        model by name. <code>/v1/models</code> lists what this gateway serves right now.</p></div>
+<div class="band"><section class="block" id="features">
+  <div class="wrap head-c">
+    <span class="kicker">What it does for you</span>
+    <h2 class="sec">The parts that stop being your problem.</h2>
+    <p class="sec">Four things a gateway should do so that an application does not have to.</p>
+  </div>
+  <div class="wrap">
+    <div class="cards four">
+      <div class="card">
+        <div class="ico">${icon("route")}</div>
+        <h3>Failover mid-request</h3>
+        <p>A rate limit, a dead key or a 5xx moves the request to the next provider carrying that model. A stream that
+          has already started answering is never silently restarted \u2014 a second answer from a different model is worse
+          than an honest error.</p>
+      </div>
+      <div class="card">
+        <div class="ico">${icon("plug")}</div>
+        <h3>Four protocols, one URL</h3>
+        <p>OpenAI chat completions, Anthropic messages, the Responses protocol Codex speaks, and Gemini's
+          generateContent. Claude Code, Cursor, Codex, the Gemini CLI and the OpenAI SDKs all point at one address.</p>
+      </div>
+      <div class="card">
+        <div class="ico">${icon("gauge")}</div>
+        <h3>Metered, and checkable</h3>
+        <p>Usage is counted per account across every key, and readable from <code>/v1/quota</code> without opening a
+          dashboard \u2014 a client can ask what is left before it spends it.</p>
+      </div>
+      <div class="card">
+        <div class="ico">${icon(selling ? "key" : "lock")}</div>
+        <h3>${selling ? "Operated, not resold" : "Private by default"}</h3>
+        <p>${selling ? "The free tier is rationed rather than sold by the token. The operator holds the upstream accounts; you hold a key that spends an allowance, not a card." : "Signups are closed on this install and every key in circulation came from the operator. The services behind it, and the traffic they serve, stay on the operator's own accounts."}</p>
+      </div>
     </div>
-  </section>
+  </div>
+</section></div>
 
-  ${selling ? `
-  <section class="block">
-    <h2 class="sec">Free, and honest about it</h2>
-    <p class="sec">The free plan is rationed, not a paywall with a number on it: enough for real work, bounded so one
-      caller cannot spend the allowance everyone shares.</p>
-    <div class="note-box">
-      ${esc(compact(access.free_requests_per_day))} requests and ${esc(compact(access.free_tokens_per_day))} tokens per rolling 24 hours,
-      ${esc(compact(access.max_input_tokens))} input tokens per request.
-      <a href="/pricing">See all limits</a>.
+<section class="block" id="how">
+  <div class="wrap head-c">
+    <span class="kicker">How it works</span>
+    <h2 class="sec">Live in three steps.</h2>
+    <p class="sec">Change one line in the client you already use. Nothing to install, nothing to rebuild.</p>
+  </div>
+  <div class="wrap">
+    <div class="split">
+      <div class="steps">
+        <div class="step">
+          <span class="n">01</span>
+          <div>
+            <h3>${selling ? "Create an account" : "Get a key"}</h3>
+            <p>${selling ? "Email and a password. The first key is issued immediately \u2014 no approval step, no card." : "The operator issues every key on this install. Ask for one, and keep it out of your source tree."}</p>
+          </div>
+        </div>
+        <div class="step">
+          <span class="n">02</span>
+          <div>
+            <h3>Point your client</h3>
+            <p>Set the base URL to <code>${origin}/v1</code>. OpenAI SDKs want the <code>/v1</code>; Claude Code
+              wants the bare origin and adds <code>/v1/messages</code> itself.</p>
+          </div>
+        </div>
+        <div class="step">
+          <span class="n">03</span>
+          <div>
+            <h3>Ask for <code>prism</code></h3>
+            <p>Let the router choose and fail over, or pin an exact model by name. <code>/v1/models</code> lists what
+              this gateway can serve right now.</p>
+          </div>
+        </div>
+      </div>
+      <div>${term("python \xB7 your existing SDK", '<span class="k">from</span> openai <span class="k">import</span> OpenAI\n\nclient = OpenAI(\n    base_url=<span class="s">"' + origin + '/v1"</span>,\n    api_key=<span class="s">"$KEY"</span>,\n)\n\nresp = client.chat.completions.create(\n    model=<span class="s">"prism"</span>,   <span class="c"># let the router decide</span>\n    messages=[{<span class="s">"role"</span>: <span class="s">"user"</span>,\n               <span class="s">"content"</span>: <span class="s">"Ship it."</span>}],\n)\n\n<span class="c"># the model that actually answered is in the response</span>\nprint(resp.model)')}</div>
     </div>
-  </section>` : `
-  <section class="block">
-    <h2 class="sec">Private, on purpose</h2>
-    <p class="sec">This gateway is not a storefront: accounts and plans are switched off, and every key in circulation was
-      issued by the operator. The services behind it, and the traffic they serve, stay on the operator's own accounts.</p>
-  </section>`}
-</div>`;
+  </div>
+</section>
+
+<div class="band"><section class="block" id="surfaces">
+  <div class="wrap head-c">
+    <span class="kicker">Compatibility</span>
+    <h2 class="sec">Speaks the format you already use.</h2>
+    <p class="sec">Four wire protocols, one key, one address. Nothing to rewrite and no adapter to write.</p>
+  </div>
+  <div class="wrap">
+    <div class="cards four">
+      <a class="card" href="/docs#openai"><h3>OpenAI</h3>
+        <p><code>/v1/chat/completions</code> and <code>/v1/embeddings</code> \u2014 every OpenAI SDK, unchanged.</p></a>
+      <a class="card" href="/docs#anthropic"><h3>Anthropic</h3>
+        <p><code>/v1/messages</code>, the messages API Claude Code and the Anthropic SDKs speak.</p></a>
+      <a class="card" href="/docs#responses"><h3>Responses</h3>
+        <p><code>/v1/responses</code> \u2014 the protocol Codex CLI sends, tool shapes included.</p></a>
+      <a class="card" href="/docs#gemini"><h3>Gemini</h3>
+        <p><code>:generateContent</code> and its streaming twin, for the Gemini SDKs and CLI.</p></a>
+    </div>
+  </div>
+</section></div>
+
+<section class="block" id="faq">
+  <div class="wrap narrow">
+    <div class="head-c">
+      <span class="kicker">FAQ</span>
+      <h2 class="sec">Questions, answered.</h2>
+    </div>
+    <div class="faq">
+      <details open>
+        <summary>Which clients work without changes?</summary>
+        <div class="a"><p>Anything that speaks OpenAI chat completions works with a base URL and a key: the OpenAI SDKs,
+          Cursor, Kilo Code, n8n, LangChain and most agent frameworks. Claude Code uses the Anthropic messages surface,
+          Codex CLI uses Responses, and the Gemini SDKs use generateContent. All four land on the same models.</p></div>
+      </details>
+      <details>
+        <summary>Which models does it route across?</summary>
+        <div class="a"><p>${empty ? "This install has no services configured yet, so it serves nothing. Once the operator adds provider keys under Services, the catalogue fills in and the models page lists what is actually reachable." : "Right now, " + routed + ". The list is generated from what the router can actually reach, so a service that is switched off or has no key never appears on it."}</p></div>
+      </details>
+      <details>
+        <summary>What happens when a provider is rate-limited or down?</summary>
+        <div class="a"><p>The router moves to the next provider carrying that model, inside the same request. If every
+          provider for it is unavailable you get an error naming what each attempt did, rather than a hang. Retries are
+          bounded, and a stream that has already begun is never restarted on a different model.</p></div>
+      </details>
+      <details>
+        <summary>${selling ? "Do I need a card to start?" : "Can I get a key?"}</summary>
+        <div class="a"><p>${selling ? "No. The free plan is granted on signup with no payment method attached. Pro exists for people who outgrow the daily ration, and it is a fixed period rather than a subscription that renews itself." : 'Keys on this install are issued by the operator rather than self-serve \u2014 signups are closed. Ask whoever runs it. Existing accounts can still <a href="/login">sign in</a>.'}</p></div>
+      </details>
+      <details>
+        <summary>Where does my data go?</summary>
+        <div class="a"><p>Prompts and responses pass through this gateway to the upstream provider serving the request
+          and are not stored here. What is stored is what a quota needs: request counts, token totals, and which model
+          answered. The gateway makes no other outbound request except an optional catalogue refresh.</p></div>
+      </details>
+      <details>
+        <summary>Can I pin one model instead of letting it choose?</summary>
+        <div class="a"><p>Yes. Send any model id from the <a href="/models">catalogue</a> in place of <code>prism</code>
+          and that model is used, with the same failover across the providers carrying it. Operators can also define
+          named aliases with their own chain and price, which appear on the catalogue page.</p></div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section class="cta-band">
+  <div class="wrap">
+    <h2>${selling ? "Start with the free tier." : "Ask the operator for a key."}</h2>
+    <p>${selling ? "One base URL, one key, every model this gateway serves. " + esc(compact(access.free_requests_per_day)) + " requests and " + esc(compact(access.free_tokens_per_day)) + " tokens per rolling 24 hours, no card." : "This gateway does not take signups, so the person who runs it issues the keys. The docs are public either way \u2014 read exactly what you are getting before you ask."}</p>
+    <div class="cta">
+      ${selling && !user ? '<a class="btn primary" href="/signup">Get a free key <span class="ar">\u2192</span></a>' : ""}
+      ${user ? '<a class="btn primary" href="/account">Open your account <span class="ar">\u2192</span></a>' : ""}
+      <a class="btn secondary" href="/docs">Read the docs</a>
+    </div>
+  </div>
+</section>`;
   return shell2({
     site,
     user,
     active: "home",
     selling,
-    title: selling ? "Free LLM API \u2014 every model, one endpoint" : "One endpoint for every model this gateway serves",
-    description: "An OpenAI-compatible LLM API with automatic failover across many providers." + (selling ? " Free key, no card." : ""),
+    title: selling ? "Every model, one endpoint" : "One endpoint for every model this gateway serves",
+    description: "An OpenAI-compatible LLM gateway with automatic failover across many providers." + (selling ? " Free key, no card." : ""),
     body
   });
 }
@@ -17391,17 +16209,19 @@ __name(landingPage, "landingPage");
 function pricingPage({ site, user, access, paystackOn }) {
   const price = priceLabel(access.pro_price_minor, access.pro_currency);
   const body = `
-<div class="wrap" style="padding-top:44px">
-  <div class="eyebrow">Pricing</div>
-  <h1 style="font-size:clamp(30px,4.6vw,44px);letter-spacing:-.035em;margin:10px 0 8px">Free to start. ${esc(price)} for headroom.</h1>
-  <p class="sec">Every number below is rendered from the constant that enforces it, so this page cannot drift out of
-    date with what the gateway actually does.</p>
+<div class="wrap">
+  <section class="hero" style="padding:64px 0 0;text-align:center">
+    <h1 class="big" style="font-size:clamp(32px,4.8vw,50px)">Free to start.<br><em>${esc(price)}</em>${" "}for headroom.</h1>
+    <p class="lede" style="margin-left:auto;margin-right:auto;max-width:38em">Two plans, both rationed rather than
+      metered by the token. The limits below are the ones the gateway enforces right now \u2014 this page reads them from
+      the same place the quota engine does.</p>
+  </section>
 
   <div class="plans">
     <div class="plan">
-      <span class="pill free">Free</span>
-      <div class="price">$0<small> / forever</small></div>
-      <p class="muted small" style="margin:0">One key, every model the gateway serves today.</p>
+      <h3>Free</h3>
+      <div class="price">$0<small>forever</small></div>
+      <p class="small muted" style="margin:0">One key, every model this gateway serves today.</p>
       <ul>
         <li><span>Requests</span><b>${esc(compact(access.free_requests_per_day))} / 24h</b></li>
         <li><span>Tokens (in + out)</span><b>${esc(compact(access.free_tokens_per_day))} / 24h</b></li>
@@ -17411,104 +16231,132 @@ function pricingPage({ site, user, access, paystackOn }) {
         <li><span>Keys per account</span><b>${esc(access.keys_per_account)}</b></li>
         <li><span>Card required</span><b>No</b></li>
       </ul>
-      <a class="btn secondary" href="${user ? "/account" : "/signup"}" style="width:100%">${user ? "Go to your account" : "Get a free key"}</a>
+      <a class="btn secondary wide" href="${user ? "/account" : "/signup"}">${user ? "Go to your account" : "Get a free key"}</a>
     </div>
 
     <div class="plan pro">
       <span class="flag">Most headroom</span>
-      <span class="pill pro">Pro</span>
-      <div class="price">${esc(price)}<small> / ${esc(access.pro_days)} days</small></div>
-      <p class="muted small" style="margin:0">The same models, without the daily ration.</p>
+      <h3>Pro</h3>
+      <div class="price">${esc(price)}<small>${esc(access.pro_days)} days</small></div>
+      <p class="small muted" style="margin:0">The same models, without the daily ration.</p>
       <ul>
         <li><span>Daily request quota</span><b>None</b></li>
-        <li><span>Fair use ceiling</span><b>${esc(compact(access.pro_tokens))} / ${esc(access.pro_days)}d</b></li>
+        <li><span>Fair-use ceiling</span><b>${esc(compact(access.pro_tokens))} / ${esc(access.pro_days)}d</b></li>
         <li><span>Burst per address</span><b>${esc(compact(access.burst_rpm))} / min</b></li>
         <li><span>Max input per request</span><b>${esc(compact(access.max_input_tokens))}</b></li>
         <li><span>Max output per request</span><b>${esc(compact(access.max_output_tokens))}</b></li>
         <li><span>Renews by itself</span><b>No</b></li>
       </ul>
-      ${paystackOn ? '<form method="POST" action="/billing/checkout"><button class="btn primary" type="submit" style="width:100%">' + (user ? "Get Pro" : "Sign in to get Pro") + "</button></form>" : '<div class="note-box" style="margin-top:auto">Payments are not configured on this deployment yet. Ask the operator for access.</div>'}
+      ${paystackOn ? '<form method="POST" action="/billing/checkout" style="margin:0"><button class="btn primary wide" type="submit">' + (user ? "Get Pro \u2014 " + esc(price) : "Sign in to get Pro") + "</button></form>" : '<div class="note-box small" style="margin-top:auto">Payments are not configured on this deployment yet. Ask the operator to raise your plan.</div>'}
     </div>
   </div>
+</div>
 
-  <section class="block">
-    <h2 class="sec">Why free, and why the limits exist</h2>
-    <p class="sec">This gateway owns no models. Every request goes to an upstream provider's own tier, and when that
-      provider is busy the router fails over to the next. That is the entire model, and it is also the entire limitation:
-      you are sharing an allowance, not buying one.</p>
-    <div class="cards">
-      <div class="card"><h3>The quota is per account</h3><p>Usage is summed across every key on the account. Counting per
-        key would make the budget resettable in ten seconds by minting another one, so keys are credentials, not
-        allowances.</p></div>
-      <div class="card"><h3>Rolling, not midnight</h3><p>The window is the last 24 hours, not a calendar day. Capacity comes
-        back gradually through the day, and a caller who spends everything at 23:50 is not handed a fresh budget ten
-        minutes later.</p></div>
-      <div class="card"><h3>Check it yourself</h3><p><code>GET /v1/quota</code> with your key returns the plan, both
-        budgets, what is used, and when it starts coming back. No dashboard required.</p></div>
+<div class="band"><section class="block">
+  <div class="wrap">
+    <div class="head-c">
+      <span class="kicker">Why free, and why the limits exist</span>
+      <h2 class="sec">You are sharing an allowance, not buying one.</h2>
+      <p class="sec">The gateway owns no models. Every request goes to an upstream provider's own tier, and when that
+        provider is busy the router fails over to the next. That is the entire model, and it is also the entire
+        limitation.</p>
     </div>
-  </section>
+    <div class="cards">
+      <div class="card"><div class="ico">${icon("gauge")}</div><h3>The quota is per account</h3>
+        <p>Usage is summed across every key on the account. Counting per key would make the budget resettable in ten
+          seconds by minting another one, so keys are credentials, not allowances.</p></div>
+      <div class="card"><div class="ico">${icon("route")}</div><h3>Rolling, not midnight</h3>
+        <p>The window is the last 24 hours, not a calendar day. Capacity comes back gradually through the day, and a
+          caller who spends everything at 23:50 is not handed a fresh budget ten minutes later.</p></div>
+      <div class="card"><div class="ico">${icon("key")}</div><h3>Check it yourself</h3>
+        <p><code>GET /v1/quota</code> with your key returns the plan, both budgets, what is used, and when it starts
+          coming back. No dashboard required.</p></div>
+    </div>
+  </div>
+</section></div>
 
-  <section class="block">
-    <h2 class="sec">What Pro is not</h2>
-    <p class="sec">It does not make a provider answer when it is down, and it is not an uptime guarantee. It removes this
-      gateway's own daily ration and raises the ceiling; failover across providers is what covers the rest.</p>
-  </section>
-</div>`;
+<section class="block">
+  <div class="wrap narrow head-c">
+    <span class="kicker">What Pro is not</span>
+    <h2 class="sec">It does not make a provider answer when it is down.</h2>
+    <p class="sec">Pro removes this gateway's own daily ration and raises the ceiling. It is not an uptime guarantee
+      and it is not priority access to any upstream \u2014 failover across providers is what covers the rest.</p>
+  </div>
+</section>
+
+<section class="block" style="padding-top:0">
+  <div class="wrap narrow">
+    <div class="head-c">
+      <span class="kicker">FAQ</span>
+      <h2 class="sec">Billing questions.</h2>
+    </div>
+    <div class="faq">
+      <details open>
+        <summary>What happens when I hit the free limit?</summary>
+        <div class="a"><p>The request is refused with a <code>429</code> that names which budget ran out and carries a
+          <code>Retry-After</code> header saying when capacity starts coming back. Usage already made is never rolled
+          back or throttled retroactively \u2014 the call that would cross the line is the one refused.</p></div>
+      </details>
+      <details>
+        <summary>Is Pro a subscription?</summary>
+        <div class="a"><p>No. It is a fixed period of ${esc(access.pro_days)} days from the moment payment completes, and
+          it does not renew itself. When it lapses the account returns to the free plan automatically and nothing is
+          charged in the meantime.</p></div>
+      </details>
+      <details>
+        <summary>Is my usage counted per key or per account?</summary>
+        <div class="a"><p>Per account, summed over every key. Up to ${esc(access.keys_per_account)} keys can be live at
+          once, which is enough for separate machines without sharing one secret between them.</p></div>
+      </details>
+      <details>
+        <summary>What does a failed upstream call cost me?</summary>
+        <div class="a"><p>Nothing. Token usage is recorded from what the provider reports for an answer that was
+          actually produced. A request that fails over and then succeeds is charged once, for the answer you got.</p></div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section class="cta-band">
+  <div class="wrap">
+    <h2>${user ? "Ready when you are." : "Start on the free plan."}</h2>
+    <p>${user ? "Your keys and your usage are on your account page. Nothing here needs setting up twice." : "No card and no trial clock: create an account, take the key it issues, and point one base URL at it."}</p>
+    <div class="cta">
+      ${user ? '<a class="btn primary" href="/account">Open your account <span class="ar">\u2192</span></a>' : '<a class="btn primary" href="/signup">Get a free key <span class="ar">\u2192</span></a>'}
+      <a class="btn secondary" href="/docs">Read the docs</a>
+    </div>
+  </div>
+</section>`;
   return shell2({ site, user, active: "pricing", selling: true, title: "Pricing", description: "Free plan limits and the Pro plan.", body });
 }
 __name(pricingPage, "pricingPage");
-function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly }) {
+function modelsPage({ site, user, selling, groups, stats, ownOnly }) {
   const total = groups.length;
-  const autoRow = stats.providers ? `<tr>
+  const prismRow = stats.providers ? `<tr>
       <td class="id"><code data-copy="prism" title="Click to copy">prism</code>
         <div class="alt">the gateway picks \u2014 the best model for the task, big or small, and moves on when one is busy</div></td>
       <td class="num">\u2014</td>
       <td class="num">see pricing</td>
       <td>every model it serves</td>
     </tr>` : "";
-  const aliasRow = /* @__PURE__ */ __name((a) => {
-    const pairs = String(a.match || "").split(",").map((s) => s.trim()).filter(Boolean);
-    const money = a.price_in || a.price_out ? "$" + a.price_in + " / $" + a.price_out : "see pricing";
-    return `<tr>
-      <td class="id"><code data-copy="${esc(a.alias)}" title="Click to copy">${esc(a.title || a.alias)}</code>
-        ${a.title && a.title !== a.alias ? `<div class="alt">${esc(a.alias)}</div>` : ""}
-        ${a.desc ? `<div class="alt">${esc(a.desc)}</div>` : ""}</td>
-      <td class="num">${a.ctx ? Math.round(a.ctx / 1024) + "k" : "\u2014"}</td>
-      <td class="num">${esc(money)}</td>
-      <td>${pairs.length} provider${pairs.length === 1 ? "" : "s"}${pairs.length > 1 ? " \xB7 moves on when one is busy" : ""}</td>
-    </tr>`;
-  }, "aliasRow");
-  const aliasTable = /* @__PURE__ */ __name((title2, rowsHtml, intro) => `
-  <section class="block">
-    <h2 class="sec">${esc(title2)}</h2>
-    ${intro ? `<p class="sec" style="margin-bottom:12px">${intro}</p>` : ""}
-    <table class="mtable">
-      <thead><tr><th>Model</th><th style="text-align:right">Context</th><th style="text-align:right">Price / 1M</th><th>Behind it</th></tr></thead>
-      <tbody>${rowsHtml}</tbody>
-    </table>
-  </section>`, "aliasTable");
-  const banded = (aliases || []).filter((a) => Array.isArray(a.bands) && a.bands.length);
-  let mineSection = "";
-  if (autoRow || (aliases || []).length) {
-    const intro = `Ask for any of these with your key \u2014 <code>prism</code> needs no model name at all. If the service behind one is rate-limited
-      or down, the same request moves to the next one carrying it \u2014 no retry, no model name to change.`;
-    if (banded.length) {
-      mineSection += aliasTable(esc(site.name) + " models", autoRow, intro);
-      for (const band of ["strong", "mid", "small"]) {
-        const rowsHtml = (aliases || []).filter((a) => Array.isArray(a.bands) && a.bands.includes(band)).map(aliasRow).join("");
-        if (rowsHtml) mineSection += aliasTable(band[0].toUpperCase() + band.slice(1) + " models", rowsHtml, "");
-      }
-      const untagged = (aliases || []).filter((a) => !Array.isArray(a.bands) || !a.bands.length);
-      if (untagged.length) mineSection += aliasTable("More " + esc(site.name) + " models", untagged.map(aliasRow).join(""), "");
-    } else {
-      mineSection = aliasTable(esc(site.name) + " models", autoRow + (aliases || []).map(aliasRow).join(""), intro);
-    }
-  }
+  const prismSection = prismRow ? `
+  <section class="block" style="padding:40px 0 0;border-top:1px solid var(--line);margin-top:40px">
+    <h2 class="sec" style="font-size:23px;margin-top:0">${esc(site.name)} models</h2>
+    <p class="sec" style="font-size:15.5px;margin-top:8px">One name with your key: <code>prism</code> needs no model name
+      at all. If the service behind it is rate-limited or down, the same request moves to the next one carrying that
+      model: no retry, no model name to change.</p>
+    <div class="table-wrap">
+      <table class="mtable">
+        <thead><tr><th>Model</th><th style="text-align:right">Context</th><th style="text-align:right">Price / 1M</th><th>Behind it</th></tr></thead>
+        <tbody>${prismRow}</tbody>
+      </table>
+    </div>
+  </section>` : "";
   const rows = groups.map((g) => {
     const flags = [g.free ? "free" : "", g.tools ? "tools" : "", g.vision ? "vision" : "", g.reasoning ? "thinking" : ""].filter(Boolean).join(" ");
     const caps = [g.tools ? "tools" : "", g.vision ? "vision" : "", g.reasoning ? "thinking" : ""].filter(Boolean);
     const rest = g.ids.slice(1);
-    const price = g.free ? "$0" : g.price_in || g.price_out ? "$" + g.price_in + " / $" + g.price_out : "\u2014";
+    const price = g.free ? "$0" : g.price_in || g.price_out ? "$" + g.price_in + " / " + g.price_out : "\u2014";
     return `<tr class="mrow" data-name="${esc((g.name + " " + g.ids.join(" ")).toLowerCase())}" data-flags="${flags}">
       <td class="id"><code data-copy="${esc(g.ids[0])}" title="Click to copy">${esc(g.ids[0])}</code>${rest.length ? `<div class="alt">also ${esc(rest.slice(0, 3).join(", "))}${rest.length > 3 ? " +" + (rest.length - 3) : ""}</div>` : ""}</td>
       <td class="num">${g.context ? Math.round(g.context / 1024) + "k" : "\u2014"}</td>
@@ -17519,23 +16367,24 @@ function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly }) {
   }).join("");
   const body = `
 <div class="wrap">
-  <section class="hero" style="padding:52px 0 6px;text-align:left">
-    <div class="eyebrow">${total ? esc(stats.providers) + " providers \xB7 " + esc(total) + " models \xB7 " + esc(stats.free) + " free" : "the catalogue is empty until the operator adds services"}</div>
-    <h1 style="font-size:clamp(30px,4.6vw,46px);margin-top:12px">Models</h1>
-    <p class="lede" style="margin:14px 0 0;max-width:740px">Every model this gateway serves, one row however many providers carry it.
-      Use any id below with your key: if that provider is rate-limited or down, the same request moves to the next one carrying it.</p>
+  <section class="hero" style="padding:56px 0 8px">
+    <span class="kicker">${total ? esc(stats.providers) + " providers \xB7 " + esc(total) + " models \xB7 " + esc(stats.free) + " free to serve" : "the catalogue is empty until the operator adds services"}</span>
+    <h1 class="big" style="font-size:clamp(32px,4.6vw,46px)">Models</h1>
+    <p class="lede" style="max-width:44em">Every model this gateway serves, one row however many providers carry it.
+      Use any id below with your key: if that provider is rate-limited or down, the same request moves to the next one
+      carrying it.</p>
   </section>
 
-  ${mineSection}
+  ${prismSection}
   ${!total ? `<section class="block"><div class="note-box">Nothing here yet.
     This gateway has no services configured, so it is not serving any model \u2014 check back, or ask the operator.</div></section>` : ""}
-  ${!mineSection && ownOnly && total ? `<section class="block"><div class="note-box">Nothing is on sale yet.
+  ${!prismSection && ownOnly && total ? `<section class="block"><div class="note-box">Nothing is on sale yet.
     This gateway has not published a model of its own \u2014 check back, or ask the operator for the name to use.</div></section>` : ""}
 
-  ${ownOnly || !total ? "" : `<section class="block">
-    <h2 class="sec" style="font-size:20px">Everything behind them</h2>
-    <p class="sec" style="margin-bottom:12px">The catalog this install is built from: every model on every service it holds.
-      A model switched off here is not offered, and neither is a service with no key.</p>
+  ${ownOnly || !total ? "" : `<section class="block" style="padding:44px 0 0;border-top:1px solid var(--line);margin-top:44px">
+    <h2 class="sec" style="font-size:23px">Everything behind them</h2>
+    <p class="sec" style="font-size:15.5px;margin-top:8px">The catalogue this install is built from: every model on every
+      service it holds. A model switched off here is not offered, and neither is a service with no key.</p>
     <div class="msearch">
       <input id="mq" placeholder="Search a model, an id or a capability" autocomplete="off" aria-label="Search models">
       <button class="chipbtn" type="button" data-f="free" aria-pressed="false">Free</button>
@@ -17543,10 +16392,12 @@ function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly }) {
       <button class="chipbtn" type="button" data-f="vision" aria-pressed="false">Vision</button>
       <span class="small muted" id="mcount">${total} models</span>
     </div>
-    <table class="mtable">
-      <thead><tr><th>Model id</th><th style="text-align:right">Context</th><th style="text-align:right">Price / 1M</th><th>Capabilities</th><th style="text-align:right">Providers</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
+    <div class="table-wrap">
+      <table class="mtable">
+        <thead><tr><th>Model id</th><th style="text-align:right">Context</th><th style="text-align:right">Price / 1M</th><th>Capabilities</th><th style="text-align:right">Providers</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
     <div class="note-box mt">${esc(stats.free)} of ${esc(total)} models are $0 on a free tier.
       Point a client at <code>${esc(site.origin)}/v1</code> and use any id above as the model.</div>
   </section>`}
@@ -17595,185 +16446,159 @@ __name(modelsPage, "modelsPage");
 function docsPage({ site, user, access }) {
   const selling = access.public_signup === "1";
   const origin = esc(site.origin);
-  const term = /* @__PURE__ */ __name((label, code) => '<div class="term"><div class="bar"><i></i><i></i><i></i><span>' + label + "</span></div><pre>" + code + "</pre></div>", "term");
   const body = `
-<div class="wrap doc">
-  <section class="hero docs">
-    <div class="eyebrow">API reference</div>
-    <h1>One key, <span class="grad">four protocols.</span></h1>
-    <p class="lede">Everything on this page talks to the same base URL \u2014 <code>${origin}/v1</code> \u2014 with the same key.
-      Pick the shape your client already speaks.</p>
+<div class="wrap">
+  <div class="head">
+    <span class="kicker">API reference</span>
+    <h1>One key.<br><em style="font-style:italic;color:var(--accent)">Four protocols.</em></h1>
+    <p class="lede" style="max-width:42em;color:var(--ink2);font-size:17px">Everything on this page talks to the same
+      origin \u2014 <code>${origin}</code> \u2014 with the same key. Pick the shape your client already speaks and change one
+      line.</p>
     <div class="cta">
       <a class="btn secondary" href="/models">Browse the models</a>
-      ${selling && !user ? '<a class="btn primary" href="/signup">Get a free key</a>' : ""}
-      ${user ? '<a class="btn primary" href="/account">Your keys</a>' : ""}
+      ${selling && !user ? '<a class="btn primary" href="/signup">Get a free key <span class="ar">\u2192</span></a>' : ""}
+      ${user ? '<a class="btn primary" href="/account">Your keys <span class="ar">\u2192</span></a>' : ""}
     </div>
-  </section>
-
-  <div class="flow" id="flow">
-    <svg class="flow-svg" id="flow-svg" aria-hidden="true"><defs>
-      <linearGradient id="flow-grad" x1="0" y1="0" x2="1" y2="0">
-        <stop offset="0" class="gs1"/><stop offset="1" class="gs2"/>
-      </linearGradient>
-    </defs></svg>
-    <div class="flow-side left">
-      <div class="fpill" data-flow="messages"><b>Claude Code</b><small>messages</small></div>
-      <div class="fpill" data-flow="responses"><b>Codex CLI</b><small>responses</small></div>
-      <div class="fpill" data-flow="chat"><b>OpenAI SDK</b><small>chat completions</small></div>
-      <div class="fpill" data-flow="gemini"><b>Gemini CLI</b><small>generateContent</small></div>
-    </div>
-    <div class="flow-hub">
-      <div class="hub-head"><h3>${esc(site.name)}</h3><span class="hub-badge">one base URL</span></div>
-      <div class="hub-label">Speaks</div>
-      <div class="hub-chips">
-        <span class="chip" data-flow="chat">chat/completions</span>
-        <span class="chip" data-flow="messages">messages</span>
-        <span class="chip" data-flow="responses">responses</span>
-        <span class="chip" data-flow="gemini">generateContent</span>
-      </div>
-      <div class="hub-feats">
-        <span class="feat">Key pools</span>
-        <span class="feat">Auto failover</span>
-        <span class="feat">Quotas</span>
-        <span class="feat">Streaming</span>
-        <span class="feat">Aliases</span>
-        <span class="feat">Health probes</span>
-      </div>
-    </div>
-    <div class="flow-side right">
-      <div class="fpill" data-flow="messages"><b>Anthropic</b><small>claude</small></div>
-      <div class="fpill" data-flow="chat responses"><b>OpenAI</b><small>gpt</small></div>
-      <div class="fpill" data-flow="gemini"><b>Google</b><small>gemini</small></div>
-      <div class="fpill" data-flow="chat responses messages gemini"><b>Your services</b><small>own keys</small></div>
-    </div>
-    <script>
-    (function(){
-      var box = document.getElementById('flow');
-      if (!box) return;
-      var svg = document.getElementById('flow-svg');
-      var NS = 'http://www.w3.org/2000/svg';
-      function draw(){
-        var rb = box.getBoundingClientRect();
-        if (!rb.width) return;
-        svg.setAttribute('viewBox', '0 0 ' + rb.width + ' ' + rb.height);
-        while (svg.lastChild && svg.lastChild.tagName !== 'defs') svg.removeChild(svg.lastChild);
-        var gw = box.querySelector('.flow-hub').getBoundingClientRect();
-        var gy = gw.top - rb.top + gw.height / 2;
-        box.querySelectorAll('.fpill').forEach(function(p){
-          var b = p.getBoundingClientRect();
-          var cy = b.top - rb.top + b.height / 2;
-          var left = p.parentElement.classList.contains('left');
-          var x1 = left ? b.right - rb.left : gw.right - rb.left;
-          var x2 = left ? gw.left - rb.left : b.left - rb.left;
-          var dx = Math.max(46, Math.abs(x2 - x1) * 0.5);
-          var el = document.createElementNS(NS, 'path');
-          el.setAttribute('d', 'M' + x1 + ' ' + cy + ' C ' + (x1 + dx) + ' ' + cy + ', ' + (x2 - dx) + ' ' + gy + ', ' + x2 + ' ' + gy);
-          el.setAttribute('class', 'fline');
-          el.setAttribute('data-flow', p.getAttribute('data-flow'));
-          svg.appendChild(el);
-        });
-      }
-      draw();
-      window.addEventListener('resize', draw);
-      // The page can be laid out at width 0 while a side pane is collapsed;
-      // redraw when the box actually gains space, not just on window resize.
-      if (window.ResizeObserver) new ResizeObserver(draw).observe(box);
-      if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
-      function setLit(t){
-        var f = t ? t.getAttribute('data-flow').split(' ') : null;
-        box.classList.toggle('hot', !!t);
-        box.querySelectorAll('[data-flow]').forEach(function(el){
-          var on = !!f && (el === t || el.getAttribute('data-flow').split(' ').some(function(x){ return f.indexOf(x) !== -1; }));
-          el.classList.toggle('lit', on);
-        });
-      }
-      box.addEventListener('pointerover', function(e){ setLit(e.target.closest('[data-flow]')); });
-      box.addEventListener('pointerleave', function(){ setLit(null); });
-    })();
-    <\/script>
   </div>
 
-  <div class="cards four">
-    <a class="card" href="#openai"><h3>OpenAI</h3><p><code>/v1/chat/completions</code><br>Chat, streaming and embeddings \u2014 every OpenAI SDK, unchanged.</p></a>
-    <a class="card" href="#anthropic"><h3>Anthropic</h3><p><code>/v1/messages</code><br>The messages API Claude Code and the Anthropic SDKs speak.</p></a>
-    <a class="card" href="#responses"><h3>Responses</h3><p><code>/v1/responses</code><br>The OpenAI Responses protocol \u2014 what Codex CLI sends.</p></a>
-    <a class="card" href="#gemini"><h3>Gemini</h3><p><code>:generateContent</code><br>Gemini's own shape, for the Gemini SDKs and CLI.</p></a>
-  </div>
+  <div class="doc-layout">
+    <nav class="doc-nav">
+      <a href="#auth">Authentication</a>
+      <a href="#endpoints">Endpoints</a>
+      <a href="#openai">OpenAI</a>
+      <a href="#anthropic">Anthropic</a>
+      <a href="#responses">Codex CLI</a>
+      <a href="#gemini">Gemini</a>
+      <a href="#limits">Quota and limits</a>
+      <a href="#errors">Errors</a>
+    </nav>
 
-  <section class="block" id="auth">
-    <h2 class="sec">Authentication</h2>
-    <p class="sec">Send the key as a bearer token. <code>x-api-key</code> is accepted too, because half the Anthropic
-      tooling sends it there. A missing or revoked key is a <code>401</code>.</p>
-    ${term("Authorization header", "Authorization: Bearer tmx_...")}
-  </section>
+    <div class="doc">
+      <section id="architecture">
+        <h2 class="sec" style="margin-top:0">How a request travels</h2>
+        <p>Four wire formats land on one router, which picks a provider carrying the requested model and forwards the
+          call with that provider's own key. Hover a client to see the path it takes.</p>
+        <div class="flow" id="flow">
+          <svg class="flow-svg" id="flow-svg" aria-hidden="true"></svg>
+          <div class="flow-side left">
+            <div class="fpill" data-flow="messages"><b>Claude Code</b><small>messages</small></div>
+            <div class="fpill" data-flow="responses"><b>Codex CLI</b><small>responses</small></div>
+            <div class="fpill" data-flow="chat"><b>OpenAI SDK</b><small>chat completions</small></div>
+            <div class="fpill" data-flow="gemini"><b>Gemini CLI</b><small>generateContent</small></div>
+          </div>
+          <div class="flow-hub">
+            <div class="hub-head"><h3>${esc(site.name)}</h3><span class="hub-badge">one base URL</span></div>
+            <div class="hub-label">Speaks</div>
+            <div class="hub-chips">
+              <span class="chip" data-flow="chat">chat/completions</span>
+              <span class="chip" data-flow="messages">messages</span>
+              <span class="chip" data-flow="responses">responses</span>
+              <span class="chip" data-flow="gemini">generateContent</span>
+            </div>
+            <div class="hub-feats">
+              <span class="feat">Key pools</span>
+              <span class="feat">Auto failover</span>
+              <span class="feat">Quotas</span>
+              <span class="feat">Streaming</span>
+              <span class="feat">Aliases</span>
+              <span class="feat">Health probes</span>
+            </div>
+          </div>
+          <div class="flow-side right">
+            <div class="fpill" data-flow="messages"><b>Anthropic</b><small>claude</small></div>
+            <div class="fpill" data-flow="chat responses"><b>OpenAI</b><small>gpt</small></div>
+            <div class="fpill" data-flow="gemini"><b>Google</b><small>gemini</small></div>
+            <div class="fpill" data-flow="chat responses messages gemini"><b>Your services</b><small>own keys</small></div>
+          </div>
+        </div>
+      </section>
 
-  <section class="block" id="endpoints">
-    <h2 class="sec">Endpoints</h2>
-    <table>
-      <tr><th>Method</th><th>Path</th><th>What it is</th></tr>
-      <tr><td><code>POST</code></td><td><code>/v1/chat/completions</code></td><td>OpenAI chat completions, streaming included</td></tr>
-      <tr><td><code>POST</code></td><td><code>/v1/messages</code></td><td>Anthropic messages (Claude Code speaks this)</td></tr>
-      <tr><td><code>POST</code></td><td><code>/v1/messages/count_tokens</code></td><td>Token estimate, no inference</td></tr>
-      <tr><td><code>POST</code></td><td><code>/v1/responses</code></td><td>OpenAI Responses protocol (Codex CLI)</td></tr>
-      <tr><td><code>POST</code></td><td><code>/v1beta/models/&lt;model&gt;:generateContent</code></td><td>Gemini \u2014 also <code>:streamGenerateContent</code> and <code>:countTokens</code></td></tr>
-      <tr><td><code>POST</code></td><td><code>/v1/embeddings</code></td><td>Embeddings \u2014 a named model, not <code>prism</code></td></tr>
-      <tr><td><code>GET</code></td><td><code>/v1/models</code></td><td>What this gateway serves right now</td></tr>
-      <tr><td><code>GET</code></td><td><code>/v1/quota</code></td><td>Your plan, both budgets, and what is used</td></tr>
-    </table>
-    <p class="small muted">The base URL differs by client: OpenAI SDKs want it to end in <code>/v1</code>; Claude Code adds
-      <code>/v1/messages</code> itself and must be given the bare origin.</p>
-  </section>
+      <section id="auth">
+        <h2 class="sec">Authentication</h2>
+        <p>Send the key as a bearer token. <code>x-api-key</code> is accepted too, because half the Anthropic tooling
+          sends it there, and Gemini clients present theirs as <code>x-goog-api-key</code>. All three resolve to the same
+          credential. A missing, revoked or suspended key is a <code>401</code> and nothing is spent.</p>
+        ${term("Authorization header", 'Authorization: Bearer tmx_\u2026\n<span class="c"># or</span> x-api-key: tmx_\u2026\n<span class="c"># or (Gemini SDKs)</span> x-goog-api-key: tmx_\u2026', true)}
+      </section>
 
-  <section class="block" id="openai">
-    <h2 class="sec">OpenAI \u2014 chat completions</h2>
-    ${term("POST /v1/chat/completions", `curl ${origin}/v1/chat/completions \\
+      <section id="endpoints">
+        <h2 class="sec">Endpoints</h2>
+        <div class="table-wrap">
+          <table class="doc">
+            <thead><tr><th>Method</th><th>Path</th><th>What it is</th></tr></thead>
+            <tbody>
+              <tr><td><code>POST</code></td><td><code>/v1/chat/completions</code></td><td>OpenAI chat completions, streaming included</td></tr>
+              <tr><td><code>POST</code></td><td><code>/v1/messages</code></td><td>Anthropic messages (Claude Code speaks this)</td></tr>
+              <tr><td><code>POST</code></td><td><code>/v1/messages/count_tokens</code></td><td>Token estimate, no inference</td></tr>
+              <tr><td><code>POST</code></td><td><code>/v1/responses</code></td><td>OpenAI Responses protocol (Codex CLI)</td></tr>
+              <tr><td><code>POST</code></td><td><code>/v1beta/models/&lt;model&gt;:generateContent</code></td><td>Gemini \u2014 also <code>:streamGenerateContent</code> and <code>:countTokens</code></td></tr>
+              <tr><td><code>POST</code></td><td><code>/v1/embeddings</code></td><td>Embeddings \u2014 a named model, not <code>prism</code></td></tr>
+              <tr><td><code>GET</code></td><td><code>/v1/models</code></td><td>What this gateway serves right now</td></tr>
+              <tr><td><code>GET</code></td><td><code>/v1/quota</code></td><td>Your plan, both budgets, and what is used</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="small muted">The base URL differs by client: OpenAI SDKs want it to end in <code>/v1</code>; Claude
+          Code adds <code>/v1/messages</code> itself and must be given the bare origin.</p>
+      </section>
+
+      <section id="openai">
+        <h2 class="sec">OpenAI \u2014 chat completions</h2>
+        <p>Every OpenAI SDK works unchanged once the base URL points here. <code>/chat/completions</code> without the
+          <code>/v1</code> is served too, because the ecosystem never agreed on whether that prefix belongs in the base
+          URL and a wrong guess should not look like an authentication failure.</p>
+        ${term("POST /v1/chat/completions", `curl ${origin}/v1/chat/completions \\
   -H <span class="s">"Authorization: Bearer $KEY"</span> \\
   -H <span class="s">"Content-Type: application/json"</span> \\
-  -d <span class="s">'{"model":"auto","messages":[{"role":"user","content":"Hello!"}]}'</span>`)}
-    <p>Ask for <code>"model": "auto"</code> and the router picks, fails over, and tells you which model actually answered
-      in the <code>model</code> field and the <code>x-tiermux-model</code> header. Name an exact model (or one of this
-      gateway's aliases) to pin it.</p>
-    <h3>Streaming</h3>
-    ${term("POST /v1/chat/completions \xB7 stream", `curl -N ${origin}/v1/chat/completions \\
+  -d <span class="s">'{"model":"prism","messages":[{"role":"user","content":"Hello!"}]}'</span>`)}
+        <p>Ask for <code>"model": "prism"</code> and the router picks, fails over, and tells you which model actually
+          answered in the <code>model</code> field and the <code>x-tiermux-model</code> header. Name an exact model, or
+          one of this gateway's aliases, to pin it.</p>
+        <h3>Streaming</h3>
+        ${term("POST /v1/chat/completions \xB7 stream", `curl -N ${origin}/v1/chat/completions \\
   -H <span class="s">"Authorization: Bearer $KEY"</span> \\
   -H <span class="s">"Content-Type: application/json"</span> \\
-  -d <span class="s">'{"model":"auto","stream":true,"messages":[{"role":"user","content":"Count to five"}]}'</span>`)}
-  </section>
+  -d <span class="s">'{"model":"prism","stream":true,"messages":[{"role":"user","content":"Count to five"}]}'</span>`)}
+      </section>
 
-  <section class="block" id="anthropic">
-    <h2 class="sec">Anthropic \u2014 Claude Code</h2>
-    <p class="sec">Two environment variables and Claude Code runs on this gateway, <code>/v1/messages</code> included.</p>
-    ${term("shell", `export <span class="k">ANTHROPIC_BASE_URL</span>=${origin}
+      <section id="anthropic">
+        <h2 class="sec">Anthropic \u2014 Claude Code</h2>
+        <p>Two environment variables and Claude Code runs on this gateway, <code>/v1/messages</code> included. The base
+          URL is the bare origin here: Claude Code appends the path itself.</p>
+        ${term("shell", `export <span class="k">ANTHROPIC_BASE_URL</span>=${origin}
 export <span class="k">ANTHROPIC_AUTH_TOKEN</span>=$KEY
 <span class="c">$</span> claude`)}
-  </section>
+      </section>
 
-  <section class="block" id="responses">
-    <h2 class="sec">Codex CLI \u2014 Responses</h2>
-    ${term("~/.codex/config.toml", `[model_providers.gateway]
+      <section id="responses">
+        <h2 class="sec">Codex CLI \u2014 Responses</h2>
+        <p>Add the gateway as a provider in Codex's own config, and give it the <code>responses</code> wire API so
+          Codex sends the protocol it was built for rather than a translated one.</p>
+        ${term("~/.codex/config.toml", `[model_providers.gateway]
 name = <span class="s">"gateway"</span>
 base_url = <span class="s">"${origin}/v1"</span>
 env_key = <span class="s">"GATEWAY_API_KEY"</span>
 wire_api = <span class="s">"responses"</span>`)}
-  </section>
+      </section>
 
-  <section class="block" id="gemini">
-    <h2 class="sec">Gemini SDK</h2>
-    <p class="sec">The same key, the same models, in Gemini's own shape. Point the SDK's base URL at
-      <code>${origin}</code>; the key goes in <code>x-goog-api-key</code> (or <code>?key=</code>), which is
-      what the Gemini libraries send.</p>
-    ${term("POST /v1beta/models/auto:generateContent", `curl <span class="s">"${origin}/v1beta/models/auto:generateContent"</span> \\
+      <section id="gemini">
+        <h2 class="sec">Gemini SDK</h2>
+        <p>The same key and the same models in Gemini's own shape. Point the SDK's base URL at ${origin}; the key goes
+          in <code>x-goog-api-key</code> (or <code>?key=</code>), which is what the Gemini libraries send.</p>
+        ${term("POST /v1beta/models/prism:generateContent", `curl <span class="s">"${origin}/v1beta/models/prism:generateContent"</span> \\
   -H <span class="s">"x-goog-api-key: $KEY"</span> \\
   -H <span class="s">"Content-Type: application/json"</span> \\
   -d <span class="s">'{"contents":[{"role":"user","parts":[{"text":"Hello!"}]}]}'</span>`)}
-    <p class="small muted">Streaming is the <code>:streamGenerateContent</code> action; system instructions, images,
-      function calls and their responses are translated to the same OpenAI-shaped request the other surfaces use.
-      <code>safetySettings</code> and <code>responseSchema</code> have no portable equivalent and are dropped.</p>
-  </section>
+        <p class="small muted">Streaming is the <code>:streamGenerateContent</code> action. System instructions, images,
+          function calls and their responses are translated to the same OpenAI-shaped request the other surfaces use;
+          <code>safetySettings</code> and <code>responseSchema</code> have no portable equivalent and are dropped.</p>
+      </section>
 
-  <section class="block" id="limits">
-    <h2 class="sec">Quota and limits</h2>
-    ${term("GET /v1/quota", `curl ${origin}/v1/quota -H <span class="s">"Authorization: Bearer $KEY"</span>
+      <section id="limits">
+        <h2 class="sec">Quota and limits</h2>
+        <p>The budgets a client can be refused on are readable before anything is spent. A <code>429</code> names which
+          one ran out; this endpoint says the same thing in advance.</p>
+        ${term("GET /v1/quota", `curl ${origin}/v1/quota -H <span class="s">"Authorization: Bearer $KEY"</span>
 
 {
   <span class="k">"plan"</span>: <span class="s">"free"</span>,
@@ -17783,29 +16608,105 @@ wire_api = <span class="s">"responses"</span>`)}
   <span class="k">"max_input_tokens"</span>: ${access.max_input_tokens},
   <span class="k">"max_output_tokens"</span>: ${access.max_output_tokens}
 }`)}
-    <table>
-      <tr><th>Free</th><th>Value</th></tr>
-      <tr><td>Requests</td><td><code>${esc(compact(access.free_requests_per_day))} / 24h</code></td></tr>
-      <tr><td>Tokens</td><td><code>${esc(compact(access.free_tokens_per_day))} / 24h</code></td></tr>
-      <tr><td>Burst per address</td><td><code>${esc(compact(access.burst_rpm))} / min</code></td></tr>
-    </table>
-  </section>
+        <div class="table-wrap">
+          <table class="doc">
+            <thead><tr><th>Free plan</th><th>Value</th></tr></thead>
+            <tbody>
+              <tr><td>Requests</td><td><code>${esc(compact(access.free_requests_per_day))} / 24h</code></td></tr>
+              <tr><td>Tokens (in + out)</td><td><code>${esc(compact(access.free_tokens_per_day))} / 24h</code></td></tr>
+              <tr><td>Burst per address</td><td><code>${esc(compact(access.burst_rpm))} / min</code></td></tr>
+              <tr><td>Max input per request</td><td><code>${esc(compact(access.max_input_tokens))}</code></td></tr>
+              <tr><td>Max output per request</td><td><code>${esc(compact(access.max_output_tokens))}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-  <section class="block" id="errors">
-    <h2 class="sec">Errors</h2>
-    <table>
-      <tr><th>Status</th><th>Meaning</th></tr>
-      <tr><td><code>400</code></td><td>Malformed request, or the prompt is larger than the plan's input ceiling</td></tr>
-      <tr><td><code>401</code></td><td>Missing, wrong or revoked key</td></tr>
-      <tr><td><code>402</code></td><td>Payment not completed (billing callback only)</td></tr>
-      <tr><td><code>403</code></td><td>The account is suspended, or signups are closed</td></tr>
-      <tr><td><code>404</code></td><td>No route for that model name \u2014 call <code>/v1/models</code></td></tr>
-      <tr><td><code>429</code></td><td>A budget ran out. The message names which one; <code>Retry-After</code> says when it starts coming back</td></tr>
-      <tr><td><code>5xx</code></td><td>The gateway could not reach any upstream. The body says what each attempt did</td></tr>
-    </table>
-  </section>
-</div>`;
-  return shell2({ site, user, active: "docs", selling, title: "API docs", description: "Endpoints, examples and limits.", body });
+      <section id="errors">
+        <h2 class="sec">Errors</h2>
+        <p>Every error returns the shape the calling protocol expects, and a message that says what to do next rather
+          than which internal component refused.</p>
+        <div class="table-wrap">
+          <table class="doc">
+            <thead><tr><th>Status</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>400</code></td><td>Malformed request, or the prompt is larger than the plan's input ceiling</td></tr>
+              <tr><td><code>401</code></td><td>Missing, wrong or revoked key</td></tr>
+              <tr><td><code>402</code></td><td>Payment not completed (billing callback only)</td></tr>
+              <tr><td><code>403</code></td><td>The account is suspended, or signups are closed</td></tr>
+              <tr><td><code>404</code></td><td>No route for that model name \u2014 call <code>/v1/models</code></td></tr>
+              <tr><td><code>429</code></td><td>A budget ran out. The message names which one; <code>Retry-After</code> says when it comes back</td></tr>
+              <tr><td><code>5xx</code></td><td>The gateway could not reach any upstream. The body says what each attempt did</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="more">
+        <h2 class="sec">Where to go next</h2>
+        <div class="cards two" style="margin-top:22px">
+          <a class="card" href="/models"><h3>Model catalogue</h3>
+            <p>Every model this install serves, with context, price and what it can do.</p></a>
+          ${selling ? '<a class="card" href="/pricing"><h3>Limits and plans</h3><p>What the free tier allows and what Pro changes.</p></a>' : '<a class="card" href="/"><h3>What this is</h3><p>How routing and failover work, and what the gateway stores.</p></a>'}
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  var box = document.getElementById('flow');
+  if (!box) return;
+  var svg = document.getElementById('flow-svg');
+  var NS = 'http://www.w3.org/2000/svg';
+  function draw(){
+    var rb = box.getBoundingClientRect();
+    if (!rb.width) return;
+    svg.setAttribute('viewBox', '0 0 ' + rb.width + ' ' + rb.height);
+    while (svg.lastChild) svg.removeChild(svg.lastChild);
+    var gw = box.querySelector('.flow-hub').getBoundingClientRect();
+    var gy = gw.top - rb.top + gw.height / 2;
+    box.querySelectorAll('.fpill').forEach(function(p){
+      var b = p.getBoundingClientRect();
+      var cy = b.top - rb.top + b.height / 2;
+      var left = p.parentElement.classList.contains('left');
+      var x1 = left ? b.right - rb.left : gw.right - rb.left;
+      var x2 = left ? gw.left - rb.left : b.left - rb.left;
+      var dx = Math.max(46, Math.abs(x2 - x1) * 0.5);
+      var el = document.createElementNS(NS, 'path');
+      el.setAttribute('d', 'M' + x1 + ' ' + cy + ' C ' + (x1 + dx) + ' ' + cy + ', ' + (x2 - dx) + ' ' + gy + ', ' + x2 + ' ' + gy);
+      el.setAttribute('class', 'fline');
+      el.setAttribute('data-flow', p.getAttribute('data-flow'));
+      svg.appendChild(el);
+    });
+  }
+  draw();
+  window.addEventListener('resize', draw);
+  // The page can be laid out at width 0 while a side pane is collapsed;
+  // redraw when the box actually gains space, not just on window resize.
+  if (window.ResizeObserver) new ResizeObserver(draw).observe(box);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
+  function setLit(t){
+    var f = t ? t.getAttribute('data-flow').split(' ') : null;
+    box.classList.toggle('hot', !!t);
+    box.querySelectorAll('[data-flow]').forEach(function(el){
+      var on = !!f && (el === t || el.getAttribute('data-flow').split(' ').some(function(x){ return f.indexOf(x) !== -1; }));
+      el.classList.toggle('lit', on);
+    });
+  }
+  box.addEventListener('pointerover', function(e){ setLit(e.target.closest('[data-flow]')); });
+  box.addEventListener('pointerleave', function(){ setLit(null); });
+})();
+<\/script>`;
+  return shell2({
+    site,
+    user,
+    active: "docs",
+    selling,
+    title: "API docs",
+    description: "Endpoints, examples and limits for the OpenAI, Anthropic, Responses and Gemini surfaces.",
+    body
+  });
 }
 __name(docsPage, "docsPage");
 function signupPage({ site, user, access, error: error3 }) {
@@ -17817,7 +16718,7 @@ function signupPage({ site, user, access, error: error3 }) {
       title: "Signups closed",
       body: `<div class="auth"><div class="pane"><h1>Signups are closed</h1>
         <p class="sub">This gateway is not taking new accounts right now. Ask the operator for a key.</p>
-        <a class="btn secondary" href="/login" style="width:100%">I already have an account</a></div></div>`
+        <a class="btn secondary wide" href="/login">I already have an account</a></div></div>`
     });
   }
   const body = `
@@ -17829,7 +16730,7 @@ function signupPage({ site, user, access, error: error3 }) {
     <label class="field">Name <span class="muted">(optional)</span><input name="name" autocomplete="name" maxlength="60" value="${esc("")}"></label>
     <label class="field">Email<input name="email" type="email" required autocomplete="email" autofocus></label>
     <label class="field">Password<input name="password" type="password" required minlength="8" autocomplete="new-password" placeholder="at least 8 characters"></label>
-    <button class="btn primary" type="submit">Create account</button>
+    <button class="btn primary" type="submit">Create account <span class="ar">\u2192</span></button>
   </form>
   <div class="swap">Already have one? <a href="/login">Sign in</a></div>
 </div></div>`;
@@ -17837,6 +16738,7 @@ function signupPage({ site, user, access, error: error3 }) {
 }
 __name(signupPage, "signupPage");
 function loginPage2({ site, user, access, error: error3 }) {
+  const selling = access && access.public_signup === "1";
   const body = `
 <div class="auth"><div class="pane">
   <h1>Sign in</h1>
@@ -17845,11 +16747,11 @@ function loginPage2({ site, user, access, error: error3 }) {
   <form method="POST" action="/login">
     <label class="field">Email<input name="email" type="email" required autocomplete="email" autofocus></label>
     <label class="field">Password<input name="password" type="password" required autocomplete="current-password"></label>
-    <button class="btn primary" type="submit">Sign in</button>
+    <button class="btn primary" type="submit">Sign in <span class="ar">\u2192</span></button>
   </form>
-  <div class="swap">No account yet? <a href="/signup">Get a free key</a></div>
+  <div class="swap">${selling ? 'No account yet? <a href="/signup">Get a free key</a>' : 'Keys on this install are issued by the operator. <a href="/docs">Read the docs</a> while you wait.'}</div>
 </div></div>`;
-  return shell2({ site, user, active: "login", selling: access && access.public_signup === "1", title: "Sign in", body });
+  return shell2({ site, user, active: "login", selling, title: "Sign in", body });
 }
 __name(loginPage2, "loginPage");
 function meter(label, used, limit, unit) {
@@ -17867,22 +16769,22 @@ function accountPage({ site, user, quota, keys, orders, flashKey, access, paysta
   <div class="acct">
     <div>
       ${error3 ? '<div class="alert err" role="alert">' + esc(error3) + "</div>" : ""}
-      ${flashKey ? '<div class="panel"><div class="ph"><h3>Your new key</h3><span class="pill free">shown once</span></div><div class="pb"><p class="small muted" style="margin:0 0 10px">Copy it now. Only a hash is stored, so this is the last time it can be shown.</p><div class="keybox"><code id="freshKey">' + esc(flashKey) + '</code><button class="btn small secondary" type="button" data-copy="' + esc(flashKey) + '">Copy</button></div></div></div>' : ""}
+      ${flashKey ? '<div class="panel"><div class="ph"><h3>Your new key</h3><span class="pill free">shown once</span></div><div class="pb"><p class="small muted" style="margin:0 0 12px">Copy it now. Only a hash is stored, so this is the last time it can be shown.</p><div class="keybox"><code id="freshKey">' + esc(flashKey) + '</code><button class="btn small secondary" type="button" data-copy="' + esc(flashKey) + '">Copy</button></div></div></div>' : ""}
 
       <div class="who">
         <div class="av">${esc((user.name || user.email || "?").slice(0, 1).toUpperCase())}</div>
         <div><h1>${esc(user.name || user.email)}</h1>
-          <p>${esc(user.email)} \xB7 <span class="pill ${pro ? "pro" : "free"}">${pro ? "Pro" : "Free"}</span>
-          ${pro && quota.expires_at ? " until " + esc(new Date(quota.expires_at).toLocaleDateString()) : ""}</p></div>
+          <p>${esc(user.email)} <span class="pill ${pro ? "pro" : "free"}">${pro ? "Pro" : "Free"}</span>
+          ${pro && quota.expires_at ? "<span>until " + esc(new Date(quota.expires_at).toLocaleDateString()) + "</span>" : ""}</p></div>
       </div>
 
       <div class="panel"><div class="ph"><h3>Usage</h3><span class="small muted">rolling ${esc(quota.window_hours)}h</span></div>
         <div class="pb">
           ${meter("Requests", quota.requests.used, quota.requests.limit, "requests")}
           ${meter("Tokens (in + out)", quota.tokens.used, quota.tokens.limit, "tokens")}
-          <p class="small muted" style="margin:14px 0 0">Per request: up to ${esc(compact(quota.max_input_tokens))} input
+          <p class="small muted" style="margin:16px 0 0">Per request: up to ${esc(compact(quota.max_input_tokens))} input
             and ${esc(compact(quota.max_output_tokens))} output tokens. The budget is per account, summed over every key,
-            and refills an hour at a time.</p>
+            and refills an hour at a time rather than all at midnight.</p>
         </div></div>
 
       <div class="panel"><div class="ph"><h3>API keys</h3><span class="small muted">${live.length} / ${esc(access.keys_per_account)}</span></div>
@@ -17895,14 +16797,15 @@ function accountPage({ site, user, quota, keys, orders, flashKey, access, paysta
         </div></div>
 
       <div class="panel"><div class="ph"><h3>Connect</h3></div><div class="pb">
-        <p class="small muted" style="margin:0 0 8px">Base URL for OpenAI-compatible clients:</p>
+        <p class="small muted" style="margin:0 0 9px">Base URL for OpenAI-compatible clients:</p>
         <div class="keybox"><code>${esc(site.origin)}/v1</code>
           <button class="btn small secondary" type="button" data-copy="${esc(site.origin)}/v1">Copy</button></div>
-        <pre style="background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;font-size:12.5px;margin:12px 0 0">curl ${esc(site.origin)}/v1/chat/completions \\
+        ${term("curl", "curl " + esc(site.origin) + `/v1/chat/completions \\
   -H "Authorization: Bearer YOUR_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{"model":"auto","messages":[{"role":"user","content":"Hello!"}]}'</pre>
-        <p class="small muted" style="margin:12px 0 0">Full examples: <a href="/docs">API docs</a>.</p>
+  -d '{"model":"prism","messages":[{"role":"user","content":"Hello!"}]}'`, true)}
+        <p class="small muted" style="margin:14px 0 0">Full examples for every SDK and CLI:
+          <a href="/docs">API docs</a>.</p>
       </div></div>
 
       ${orders.length ? '<div class="panel"><div class="ph"><h3>Orders</h3></div><div class="pb"><table class="t"><tr><th>Reference</th><th>Amount</th><th>Status</th><th>Date</th></tr>' + orderRows + "</table></div></div>" : ""}
@@ -17911,14 +16814,20 @@ function accountPage({ site, user, quota, keys, orders, flashKey, access, paysta
     <div>
       <div class="panel"><div class="ph"><h3>Plan</h3><span class="pill ${pro ? "pro" : "free"}">${pro ? "Pro" : "Free"}</span></div>
         <div class="pb">
-          <p class="small muted" style="margin:0 0 12px">${pro ? "No daily request quota. The token ceiling is " + esc(compact(quota.tokens.limit)) + " over " + esc(quota.window_hours) + " hours." : esc(compact(access.free_requests_per_day)) + " requests and " + esc(compact(access.free_tokens_per_day)) + " tokens per rolling 24 hours."}</p>
-          ${paystackOn ? '<form method="POST" action="/billing/checkout"><button class="btn primary" type="submit" style="width:100%">' + (pro ? "Extend by " : "Get Pro \u2014 ") + esc(priceLabel(access.pro_price_minor, access.pro_currency)) + "</button></form>" : '<div class="note-box small">Payments are not set up on this deployment. Ask the operator to raise your plan.</div>'}
-          <p class="small muted" style="margin:12px 0 0"><a href="/pricing">What each plan includes</a></p>
+          <p class="small muted" style="margin:0 0 14px">${pro ? "No daily request quota. The token ceiling is " + esc(compact(quota.tokens.limit)) + " over " + esc(quota.window_hours) + " hours." : esc(compact(access.free_requests_per_day)) + " requests and " + esc(compact(access.free_tokens_per_day)) + " tokens per rolling 24 hours."}</p>
+          ${paystackOn ? '<form method="POST" action="/billing/checkout" style="margin:0"><button class="btn primary wide" type="submit">' + (pro ? "Extend by " : "Get Pro \u2014 ") + esc(priceLabel(access.pro_price_minor, access.pro_currency)) + "</button></form>" : '<div class="note-box small">Payments are not set up on this deployment. Ask the operator to raise your plan.</div>'}
+          <p class="small muted" style="margin:14px 0 0"><a href="/pricing">What each plan includes</a></p>
         </div></div>
 
       <div class="panel"><div class="ph"><h3>Account</h3></div><div class="pb">
-        <p class="small muted" style="margin:0 0 12px">${esc(user.email)}</p>
-        <form method="POST" action="/logout"><button class="btn secondary" type="submit" style="width:100%">Sign out</button></form>
+        <p class="small muted" style="margin:0 0 14px">${esc(user.email)}</p>
+        <form method="POST" action="/logout"><button class="btn secondary wide" type="submit">Sign out</button></form>
+      </div></div>
+
+      <div class="panel"><div class="ph"><h3>Need something?</h3></div><div class="pb">
+        <p class="small muted" style="margin:0 0 12px">Limits, endpoints and the exact shape of every error are in the
+          docs. The operator is the one who can raise a limit.</p>
+        <a class="btn secondary wide" href="/docs">Open the API docs</a>
       </div></div>
     </div>
   </div>
@@ -18845,21 +17754,24 @@ function createApp({ createStore }) {
     }
     const store = c.get("store");
     if (!await isInstalled(store)) return c.redirect("/panel/install");
-    const [settings, cfg, user] = await Promise.all([
+    const [settings, cfg, user, providerKeys] = await Promise.all([
       getSettings(store),
       loadConfig(store).catch(() => null),
-      currentUser(store, c.req.raw)
+      currentUser(store, c.req.raw),
+      loadKeyPools(store)
     ]);
     const routable = cfg ? routableConfig(cfg, settings) : { providers: [], aliases: [] };
-    const groups = publicModelGroups(routable.providers);
+    const servable = routable.providers.filter((p) => p.keyless || usableKeyCount(p.provider_id, (providerKeys.get(p.provider_id) || []).length) > 0);
+    const groups = publicModelGroups(servable);
     c.header("cache-control", "no-store");
     return c.html(modelsPage({
       site: siteInfo(settings, c.req.raw),
       user,
       selling: accessSettings(settings).public_signup === "1",
-      aliases: cfg ? mergedAliases(cfg, settings).filter((a) => a.source === "local") : [],
       groups,
-      stats: { providers: routable.providers.length, free: groups.filter((g) => g.free).length },
+      // Counted the same way the landing counts, so the two pages cannot
+      // disagree about how much this gateway serves.
+      stats: { providers: servable.length, free: groups.filter((g) => g.free).length },
       ownOnly: settings.own_models_only === "1" || settings.hide_upstream === "1"
     }));
   });
@@ -18872,16 +17784,17 @@ function createApp({ createStore }) {
   app2.get("/", async (c) => {
     const store = c.get("store");
     if (!await isInstalled(store)) return c.redirect("/panel/install");
-    const [settings, cfg, user] = await Promise.all([
+    const [settings, cfg, user, providerKeys] = await Promise.all([
       getSettings(store),
       loadConfig(store).catch(() => null),
-      currentUser(store, c.req.raw)
+      currentUser(store, c.req.raw),
+      loadKeyPools(store)
     ]);
     return c.html(landingPage({
       site: siteInfo(settings, c.req.raw),
       user,
       access: accessSettings(settings),
-      stats: catalogStats(cfg, settings)
+      stats: catalogStats(cfg, settings, providerKeys)
     }));
   });
   app2.get("/pricing", async (c) => {
@@ -19299,7 +18212,7 @@ function createApp({ createStore }) {
       // with switched-off services and keyless-only rows excluded. The
       // Overview shows it so the operator sees the site the way a visitor
       // does, live.
-      storefront: catalogStats(cfg, settings),
+      storefront: catalogStats(cfg, settings, providerKeys),
       // Surfaced so Settings can state the actual behaviour instead of the
       // panel and the code drifting into disagreeing about it.
       behavior: {
@@ -21257,28 +20170,28 @@ function siteInfo(settings, request) {
   };
 }
 __name(siteInfo, "siteInfo");
-function catalogStats(cfg, settings) {
+function catalogStats(cfg, settings, providerKeys) {
   const effective = withCustomProviders(cfg || { providers: [], aliases: [] }, settings);
   const off2 = disabledSet(settings);
   const offModels = disabledModelMap(settings);
-  let providers2 = 0;
-  let models = 0;
-  let free = 0;
-  let example = "";
-  for (const p of effective.providers) {
-    if (off2.has(p.provider_id)) continue;
+  const poolOf = /* @__PURE__ */ __name((id8) => {
+    if (!providerKeys) return [];
+    if (typeof providerKeys.get === "function") return providerKeys.get(id8) || [];
+    const row = providerKeys.find((r) => r.provider_id === id8);
+    return row && row.keys || [];
+  }, "poolOf");
+  const servable = effective.providers.filter((p) => !off2.has(p.provider_id) && (p.keyless || usableKeyCount(p.provider_id, poolOf(p.provider_id).length) > 0)).map((p) => {
     const dead = offModels.get(p.provider_id);
-    let counted = 0;
-    for (const m of p.models) {
-      if (dead && dead.has(m.model_id)) continue;
-      models++;
-      counted++;
-      if (m.free) free++;
-      if (!example) example = p.provider_id + "/" + m.model_id;
-    }
-    if (counted) providers2++;
-  }
-  return { providers: providers2, models, free, example };
+    return dead && dead.size ? { ...p, models: p.models.filter((m) => !dead.has(m.model_id)) } : p;
+  }).filter((p) => p.models.length > 0);
+  const groups = publicModelGroups(servable);
+  const first = servable[0] && servable[0].models[0];
+  return {
+    providers: servable.length,
+    models: groups.length,
+    free: groups.filter((g) => g.free).length,
+    example: first ? servable[0].provider_id + "/" + first.model_id : ""
+  };
 }
 __name(catalogStats, "catalogStats");
 function accessPayload(a) {

@@ -3791,7 +3791,7 @@ test('with the upstream hidden, a caller is answered under the name it asked for
   }
 });
 
-test('a model of yours is described by you on the public page, behind prism in the picker', async () => {
+test('a model of yours sits behind prism in the picker and is not a row of its own on the page', async () => {
   reset('ok');
   const cookie = await adminCookie();
   const post = (body) => app.request('http://t/panel/api/routes', {
@@ -3808,11 +3808,12 @@ test('a model of yours is described by you on the public page, behind prism in t
     assert.ok(!mine, 'my models are not advertised one by one: prism is the entry point');
     assert.ok(list.data.some((m) => m.id === 'prism'), 'prism leads the picker');
 
-    // The public page sells the same model, under the same name and price.
+    // The public page names the one entry point, not the operator's own names
+    // one by one: they are what prism routes over per band, not a second list.
     const page = await (await app.request('http://t/models', { headers: { accept: 'text/html' } })).text();
-    assert.ok(page.includes('Brand Flash'), 'the public page shows your name');
-    assert.ok(page.includes('$0.03 / $0.15'), 'and the price you charge');
-    assert.ok(page.includes('the fast one'), 'and what it is good for');
+    assert.ok(page.includes('data-copy="prism"'), 'prism is the name the page offers');
+    assert.ok(!page.includes('Brand Flash'), 'the operator\'s own name is not a row of its own');
+    assert.ok(!page.includes('$0.03 / $0.15'), 'nor priced separately on the page');
   } finally {
     await app.request('http://t/panel/api/routes/brand-flash', { method: 'DELETE', headers: { cookie } });
   }

@@ -40,9 +40,6 @@ to you.
 - **Models** lists every provider and every model in one table, with a chip per
   provider for the count: search, filter by capability, or click a provider to
   see exactly what it carries. Each row has its own on/off switch.
-- **My models** maps one name of yours onto any number of `provider/model`
-  pairs, ordered for failover.
-
 This gateway ships **empty**. There is no bundled provider directory: every
 service in it was added here, from the Panel, and lives in this deployment's
 database, so switching one off is a local change that survives restarts. A
@@ -51,7 +48,7 @@ product with its own release cycle — a gateway's job is to route the pairs it 
 given. Nothing is ever fetched from anywhere to build the list.
 
 **A model of yours is a product, not a pair of ids.** Alongside the name you
-sell, My models takes a display name, a description, the context window it really
+sell, an alias takes a display name, a description, the context window it really
 carries and its price per million tokens. Those are yours: the catalog describes
 what a provider lists, only you know what you charge. `/v1/models` returns them
 on your name (`display_name`, `context_window`, `pricing`, `description`), and the
@@ -267,16 +264,13 @@ Before any of that, a service or a single (service, model) pair switched off in
 the admin panel is removed from the routing index — so it is unreachable by an
 alias, a wildcard or the fallback too, and it disappears from `/v1/models`.
 
-**Your own model names** live on the panel's **My models** tab. Type the name
-you want to sell — `deepseek`, say — and the tab searches the whole catalog for
-it: every provider that carries that model is listed with a checkbox, whether it
-is free, its context window, and whether this install actually has a key for it.
-Tick the ones you want and they become an ordered fallback chain behind that one
-name. It writes the same alias described below; the picker exists because
-finding out which of 45 services spell a model how, and which of them can
-actually answer, is the part nobody should do by hand — and a mapping onto a
-provider with no key is flagged in red rather than quietly spending an attempt
-on it.
+**Your own model names** are aliases: one name of yours resolved to an ordered
+chain of `provider/model` pairs. `POST /panel/api/routes` writes one — the alias,
+the comma-separated match list, the strategy, and what the name claims about
+itself (display name, description, context window, price, capabilities). A name
+serves from exactly the pairs it lists, and only pairs this install can actually
+answer (the service is on and a usable key exists) take part; the rest are
+skipped rather than quietly spending an attempt on them.
 
 A client asks for your name exactly as it would ask for a catalog model, and the
 gateway serves whatever the chain matches. Strategies: **ordered** — the first
@@ -427,7 +421,7 @@ working credential, and a client carrying a stale one still recovers its list
 instead of retrying a 401 forever. Inference is unchanged — every call that
 spends a provider still demands a valid key. The picker advertises one entry
 point — `prism` — and, unless **Own models only** is off, that is all it
-lists: My models are not listed one by one any more. They sit behind prism,
+lists: your own model names are not listed one by one. They sit behind prism,
 tagged by band (see below), and prism reaches them tag-wise; their names
 still resolve when a client asks for one directly.
 
@@ -439,11 +433,11 @@ not change; what changes underneath is the provider (and its model id), which
 Activity shows as requested → served. Only when the whole chain has refused
 does the request fail, under the name that was asked for.
 
-**Bands.** In the My models editor each model can be tagged for the prism
+**Bands.** Each model name (each alias) can be tagged for the prism
 bands — **Strong**, **Mid**, **Small** — attached and detached freely, and a
 model may carry several tags at once (the same GLM can perform in small and
 in strong). Prism's pipeline is then: pick a band for the task → serve from
-the My models tagged for that band, through their chains → fall back to the
+the names tagged for that band, through their chains → fall back to the
 catalog's own ranking inside the band. Each tagged model is ordered the way
 a request for it by name would be — its own strategy, so a `round_robin`
 model spreads its turns under prism too — fails over inside its own chain,
@@ -628,9 +622,6 @@ there it is yours to edit, all of it in the panel:
   tools/vision/reasoning flags. The id of any row opens the same editor, so a
   catalog model can be priced or re-capped without freezing the rest of that
   service's list.
-- **My models** — your own name over several providers, in the order they should
-  fail over. See below.
-
 Everything is stored per install: `custom_providers` and `custom_models` in
 settings, carried by the panel's Export/Import like every other operator choice.
 

@@ -25,7 +25,7 @@ import {
   snapshot as stateSnapshot, resetState, hydrate as hydrateState, serialize as serializeState, isDirty as stateDirty,
   recordThroughput, drainPendingDisables,
   FAIL_THRESHOLD, OPEN_MS, OPEN_MAX_MS, KEY_COOLDOWN_MS, BAD_KEY_COOLDOWN_MS, BAD_KEY_DISABLE_AFTER,
-  MODEL_OPEN_MS, MODEL_OPEN_MAX_MS, PROBE_MS, TOOL_DEMOTION_MS
+  MODEL_OPEN_MS, MODEL_OPEN_MAX_MS, PROBE_MS, TOOL_DEMOTION_MS, usableKeyCount
 } from './state.js';
 import { checkRateLimit } from './lib/ratelimit.js';
 import { probeOpenCircuits, recheckSwitchedOffKeys, recheckSidelinedPairs, nextRecheckAt, RECHECK_BACKOFF_MS, SIDELINED_RECHECKS_PER_RUN } from './probe.js';
@@ -210,9 +210,10 @@ export function createApp({ createStore }) {
     // which steers the same band choice server-side (see inferBand). The
     // `prism:low`/`prism:high` spellings still resolve for anyone who
     // hand-writes them; they are simply not advertised.
-    // My models are not listed one by one any more: they sit behind prism,
-    // grouped by the band tags the operator attached to them (Strong / Mid /
-    // Small), and prism reaches them tag-wise. Their names still resolve —
+    // The gateway's own model names are not listed one by one any more: they
+    // sit behind prism, grouped by the band tags the operator attached to them
+    // (Strong / Mid / Small), and prism reaches them tag-wise. Their names
+    // still resolve —
     // a client asking for one by name gets exactly its chain — but the
     // picker offers the one dynamic name, not the wraps behind it.
     // Own models only (Settings → Routing): the picker lists just `prism`
@@ -797,8 +798,9 @@ export function createApp({ createStore }) {
     const hide = settings.hide_upstream === '1';
 
     const models = [gemini.toGeminiModel({ model_id: 'prism', display_name: 'Prism — dynamic, gateway picks' }, 'Prism — dynamic, gateway picks')];
-    // My models sit behind prism by band tag, as in /v1/models: not listed
-    // one by one here either. Their names still resolve when asked for.
+    // The gateway's own model names sit behind prism by band tag, as in
+    // /v1/models: not listed one by one here either. Their names still resolve
+    // when asked for.
     // With the upstream hidden, the catalog ids are the providers' own
     // spellings -- the same rule /v1/models follows.
     if (!hide) {
@@ -826,13 +828,19 @@ export function createApp({ createStore }) {
     }
     const store = c.get('store');
     if (!(await isInstalled(store))) return c.redirect('/panel/install');
-    const [settings, cfg, user] = await Promise.all([
+    const [settings, cfg, user, providerKeys] = await Promise.all([
       repo.getSettings(store),
       loadConfig(store).catch(() => null),
-      accounts.currentUser(store, c.req.raw)
+      accounts.currentUser(store, c.req.raw),
+      loadKeyPools(store)
     ]);
     const routable = cfg ? routableConfig(cfg, settings) : { providers: [], aliases: [] };
-    const groups = publicModelGroups(routable.providers);
+    // A service with no usable key cannot answer, so it is not a row here: the
+    // page is read by people deciding whether to trust the gateway, and a model
+    // it cannot serve is not part of that promise.
+    const servable = routable.providers.filter((p) =>
+      p.keyless || usableKeyCount(p.provider_id, (providerKeys.get(p.provider_id) || []).length) > 0);
+    const groups = publicModelGroups(servable);
     // Never cached: this page changes with one switch in the panel, and a
     // browser's copy would keep selling what the gateway stopped offering.
     c.header('cache-control', 'no-store');
@@ -840,9 +848,10 @@ export function createApp({ createStore }) {
       site: siteInfo(settings, c.req.raw),
       user,
       selling: accessSettings(settings).public_signup === '1',
-      aliases: cfg ? mergedAliases(cfg, settings).filter((a) => a.source === 'local') : [],
       groups,
-      stats: { providers: routable.providers.length, free: groups.filter((g) => g.free).length },
+      // Counted the same way the landing counts, so the two pages cannot
+      // disagree about how much this gateway serves.
+      stats: { providers: servable.length, free: groups.filter((g) => g.free).length },
       ownOnly: settings.own_models_only === '1' || settings.hide_upstream === '1'
     }));
   });
@@ -864,16 +873,17 @@ export function createApp({ createStore }) {
   app.get('/', async (c) => {
     const store = c.get('store');
     if (!(await isInstalled(store))) return c.redirect('/panel/install');
-    const [settings, cfg, user] = await Promise.all([
+    const [settings, cfg, user, providerKeys] = await Promise.all([
       repo.getSettings(store),
       loadConfig(store).catch(() => null),
-      accounts.currentUser(store, c.req.raw)
+      accounts.currentUser(store, c.req.raw),
+      loadKeyPools(store)
     ]);
     return c.html(site.landingPage({
       site: siteInfo(settings, c.req.raw),
       user,
       access: accessSettings(settings),
-      stats: catalogStats(cfg, settings)
+      stats: catalogStats(cfg, settings, providerKeys)
     }));
   });
 
@@ -1324,7 +1334,7 @@ export function createApp({ createStore }) {
       // with switched-off services and keyless-only rows excluded. The
       // Overview shows it so the operator sees the site the way a visitor
       // does, live.
-      storefront: catalogStats(cfg, settings),
+      storefront: catalogStats(cfg, settings, providerKeys),
       // Surfaced so Settings can state the actual behaviour instead of the
       // panel and the code drifting into disagreeing about it.
       behavior: {
@@ -1586,8 +1596,9 @@ export function createApp({ createStore }) {
         (body.own_models_only === '1' || body.own_models_only === true) ? '1' : '0');
     }
     // Prism scope: '1' removes the catalog safety net from prism — every
-    // prism request resolves through the My models band tags only, and a
-    // band whose tagged models cannot answer 404s instead of falling back.
+    // prism request resolves through the band tags on the gateway's own model
+    // names only, and a band whose tagged models cannot answer 404s instead of
+    // falling back.
     if (body.prism_own_only !== undefined) {
       await repo.setSetting(store, 'prism_own_only',
         (body.prism_own_only === '1' || body.prism_own_only === true) ? '1' : '0');
@@ -3586,28 +3597,45 @@ function siteInfo(settings, request) {
 // The landing page's numbers, counted from the catalog the ROUTER uses: a
 // service or model switched off in the panel is not advertised on the front
 // page either.
-function catalogStats(cfg, settings) {
+//
+// A service with no usable key is skipped here for the same reason /v1/models
+// skips it: it cannot answer a request, so counting it would put a number on the
+// page that the gateway cannot back up. A keyless service is reachable by
+// definition and still counts -- there is no key it could be missing.
+function catalogStats(cfg, settings, providerKeys) {
   const effective = withCustomProviders(cfg || { providers: [], aliases: [] }, settings);
   const off = disabledSet(settings);
   const offModels = disabledModelMap(settings);
-  let providers = 0;
-  let models = 0;
-  let free = 0;
-  let example = '';
-  for (const p of effective.providers) {
-    if (off.has(p.provider_id)) continue;
-    const dead = offModels.get(p.provider_id);
-    let counted = 0;
-    for (const m of p.models) {
-      if (dead && dead.has(m.model_id)) continue;
-      models++;
-      counted++;
-      if (m.free) free++;
-      if (!example) example = p.provider_id + '/' + m.model_id;
-    }
-    if (counted) providers++;
-  }
-  return { providers, models, free, example };
+  // Callers hand this their pools in either shape: the router's Map of
+  // provider_id -> keys, or the panel's raw rows from listProviderKeys. One
+  // counter, so the storefront and the Overview cannot drift apart.
+  const poolOf = (id) => {
+    if (!providerKeys) return [];
+    if (typeof providerKeys.get === 'function') return providerKeys.get(id) || [];
+    const row = providerKeys.find((r) => r.provider_id === id);
+    return (row && row.keys) || [];
+  };
+  // Same rule as /v1/models and the models page: a service with no usable key
+  // cannot answer a request, so it is not counted on the front page either.
+  // A keyless service is reachable by definition and still counts.
+  const servable = effective.providers.filter((p) =>
+    !off.has(p.provider_id)
+    && (p.keyless || usableKeyCount(p.provider_id, poolOf(p.provider_id).length) > 0))
+    .map((p) => {
+      const dead = offModels.get(p.provider_id);
+      return dead && dead.size ? { ...p, models: p.models.filter((m) => !dead.has(m.model_id)) } : p;
+    })
+    .filter((p) => p.models.length > 0);
+  // One row per model, however many services carry it -- the same grouping the
+  // models page renders, so the two pages cannot report different counts.
+  const groups = publicModelGroups(servable);
+  const first = servable[0] && servable[0].models[0];
+  return {
+    providers: servable.length,
+    models: groups.length,
+    free: groups.filter((g) => g.free).length,
+    example: first ? servable[0].provider_id + '/' + first.model_id : ''
+  };
 }
 
 // What the panel receives about access settings: everything except the payment

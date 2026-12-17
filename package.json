@@ -23,7 +23,8 @@
     "subdomain": "node scripts/rename-subdomain.mjs",
     "package": "node scripts/package.mjs",
     "known:update": "node scripts/fetch-known.mjs",
-    "setup": "node setup.mjs"
+    "setup": "node setup.mjs",
+    "layout": "node scripts/layout-check.mjs"
   },
   "dependencies": {
     "hono": "^4.6.14",
