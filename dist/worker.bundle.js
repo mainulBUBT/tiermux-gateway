@@ -4866,6 +4866,10 @@ var TOOL_DEMOTION_MS = 10 * 60 * 1e3;
 var TOOL_DEMOTION_PENALTY = 80;
 var EWMA_ALPHA = 0.3;
 var MIN_SAMPLES = 3;
+var FAIL_SHADOW_HALF_MS = 3 * 60 * 1e3;
+var RATE_SHADOW_HALF_MS = 45 * 1e3;
+var INFLIGHT_TAU_MS = 12 * 1e3;
+var INFLIGHT_WINDOW_MS = 6 * INFLIGHT_TAU_MS;
 function providerState(providerId) {
   let s = providers.get(providerId);
   if (!s) {
@@ -4907,8 +4911,16 @@ function modelState(providerId, modelId) {
       // EWMA of 1 (served) / 0 (failed)
       latencyMs: 0,
       // EWMA of time-to-first-meaningful-byte, 0 = unknown
+      latencyVar: 0,
+      // EWMA of the squared error of latencyMs (variance)
       throughput: 0,
       // EWMA of generation speed in tokens/sec, 0 = unknown
+      // Smooth penalties: when this pair last failed hard, when it last hit a
+      // rate limit, and the recent request timestamps that make the in-flight
+      // weight. All three are advisory -- the circuit breaker is what decides.
+      lastFailAt: 0,
+      lastRateAt: 0,
+      recent: [],
       // Quota accounting against the catalog's per-key rpm/rpd, so a key's
       // budget is skipped BEFORE it costs a 429, not after.
       minuteAt: 0,
@@ -5218,6 +5230,7 @@ function recordFailure(providerId, keyIndex, kind, message, opts = {}) {
   if (kind === "rate_limit") {
     k.failCount++;
     k.cooldownUntil = nowMs + rateLimitCooldown(opts, nowMs);
+    if (opts.modelId) modelState(providerId, opts.modelId).lastRateAt = nowMs;
     return;
   }
   if (kind === "bad_key") {
@@ -5241,6 +5254,7 @@ function recordFailure(providerId, keyIndex, kind, message, opts = {}) {
       const m = modelState(providerId, opts.modelId);
       observe(m, 0);
       m.failCount++;
+      m.lastFailAt = nowMs;
       m.cooldownUntil = nowMs + modelOpenWindow(m.failCount);
     }
     return;
@@ -5250,6 +5264,7 @@ function recordFailure(providerId, keyIndex, kind, message, opts = {}) {
   if (opts.modelId) {
     const m = modelState(providerId, opts.modelId);
     observe(m, 0);
+    m.lastFailAt = nowMs;
     if (kind !== "transport") {
       m.failCount++;
       m.cooldownUntil = nowMs + modelOpenWindow(m.failCount);
@@ -5281,7 +5296,14 @@ function observe(m, ok, latencyMs) {
   m.samples++;
   m.successRate = m.samples === 1 ? ok : m.successRate + EWMA_ALPHA * (ok - m.successRate);
   if (ok && Number.isFinite(latencyMs) && latencyMs > 0) {
-    m.latencyMs = m.latencyMs ? m.latencyMs + EWMA_ALPHA * (latencyMs - m.latencyMs) : latencyMs;
+    if (m.latencyMs) {
+      const gap = latencyMs - m.latencyMs;
+      m.latencyVar = (m.latencyVar || 0) + EWMA_ALPHA * (gap * gap - (m.latencyVar || 0));
+      m.latencyMs = m.latencyMs + EWMA_ALPHA * gap;
+    } else {
+      m.latencyMs = latencyMs;
+      m.latencyVar = 0;
+    }
   }
 }
 __name(observe, "observe");
@@ -5311,6 +5333,52 @@ function throughputOf(providerId, modelId) {
   return m ? m.throughput : 0;
 }
 __name(throughputOf, "throughputOf");
+function latencySpread(providerId, modelId) {
+  const p = providers.get(providerId);
+  const m = p && p.models.get(modelId);
+  return m && m.latencyVar > 0 ? Math.sqrt(m.latencyVar) : 0;
+}
+__name(latencySpread, "latencySpread");
+function sampleCount(providerId, modelId) {
+  const p = providers.get(providerId);
+  const m = p && p.models.get(modelId);
+  return m ? m.samples : 0;
+}
+__name(sampleCount, "sampleCount");
+function failureShadow(providerId, modelId, nowMs = clockNow()) {
+  const p = providers.get(providerId);
+  const m = p && p.models.get(modelId);
+  return m && m.lastFailAt ? shadow(m.lastFailAt, nowMs, FAIL_SHADOW_HALF_MS) : 0;
+}
+__name(failureShadow, "failureShadow");
+function rateLimitShadow(providerId, modelId, nowMs = clockNow()) {
+  const p = providers.get(providerId);
+  const m = p && p.models.get(modelId);
+  return m && m.lastRateAt ? shadow(m.lastRateAt, nowMs, RATE_SHADOW_HALF_MS) : 0;
+}
+__name(rateLimitShadow, "rateLimitShadow");
+function shadow(at, nowMs, halfMs) {
+  const age = nowMs - at;
+  if (age <= 0) return 1;
+  return Math.pow(0.5, age / halfMs);
+}
+__name(shadow, "shadow");
+function inFlight2(providerId, modelId, nowMs = clockNow()) {
+  const p = providers.get(providerId);
+  const m = p && p.models.get(modelId);
+  if (!m || !Array.isArray(m.recent) || !m.recent.length) return 0;
+  let load = 0;
+  const keep = [];
+  for (const at of m.recent) {
+    const age = nowMs - at;
+    if (age < 0 || age >= INFLIGHT_WINDOW_MS) continue;
+    keep.push(at);
+    load += Math.exp(-age / INFLIGHT_TAU_MS);
+  }
+  m.recent = keep;
+  return load;
+}
+__name(inFlight2, "inFlight");
 function quotaAllows(providerId, modelId, limits, keyCount2, nowMs = clockNow()) {
   const agg = aggregateLearnedQuota(providerId, limits && limits.key || modelId, nowMs);
   if (agg) {
@@ -5375,6 +5443,9 @@ function noteRequest(providerId, modelId, keyIndex = null, nowMs = clockNow()) {
   rollWindows(m, nowMs);
   m.minuteCount++;
   m.dayCount++;
+  if (!Array.isArray(m.recent)) m.recent = [];
+  m.recent.push(nowMs);
+  if (m.recent.length > 16) m.recent.splice(0, m.recent.length - 16);
   if (keyIndex != null && keyIndex >= 0) {
     const k = keyState(providerId, keyIndex);
     rollKeyWindows(k, nowMs);
@@ -5686,6 +5757,34 @@ for (const band of ["frontier", "strong", "mid", "small"]) {
 PROFILES.low = Object.assign({}, PROFILES.balanced, { tierOnly: "small" });
 PROFILES.medium = Object.assign({}, PROFILES.balanced, { tierOnly: "mid" });
 PROFILES.high = Object.assign({}, PROFILES.balanced, { tierOnly: "strong" });
+var ROUTER_WEIGHT_DEFAULTS = {
+  free: 0,
+  tools: 0,
+  recommended: 0,
+  reasoningWanted: 0,
+  reasoningUnwanted: 0,
+  latency: 0,
+  throughput: 0,
+  health: 0,
+  tier: 0,
+  price: 0,
+  context: 0,
+  headroom: 0,
+  failure: 12,
+  rate: 10,
+  risk: 2,
+  explore: 6,
+  load: 4
+};
+function weightsFor(profile3) {
+  return Object.assign({}, ROUTER_WEIGHT_DEFAULTS, PROFILES[profile3] || PROFILES.balanced);
+}
+__name(weightsFor, "weightsFor");
+function exploreBonus(n, ceiling) {
+  if (!(ceiling > 0)) return 0;
+  return Math.min(1, Math.sqrt((1 + Math.log1p(ceiling)) / (1 + Math.max(0, n))));
+}
+__name(exploreBonus, "exploreBonus");
 var THROUGHPUT_FULL = 80;
 function inferProfile(opts = {}) {
   if (opts.needTools || opts.hasToolHistory) return "coding";
@@ -5752,14 +5851,17 @@ function canServeNow(c, opts) {
   return quotaAllows(pid2, c.model.model_id, c.model, keyCount(c, opts.providerKeys));
 }
 __name(canServeNow, "canServeNow");
-function scoreCandidate(c, opts, w) {
+function scoreCandidate(c, opts, weights) {
   const pid2 = c.provider.provider_id;
   const m = c.model;
+  const w = Object.assign({}, ROUTER_WEIGHT_DEFAULTS, weights || {});
   let score = 0;
   if (opts.providerKeys && !isReachable(c, opts.providerKeys)) score -= 100;
   if (circuitAllows(pid2)) score += 40;
   if (!modelAllows(pid2, m.model_id)) score -= 60;
   if (!quotaAllows(pid2, m.model_id, m, keyCount(c, opts.providerKeys))) score -= 50;
+  score -= w.failure * failureShadow(pid2, m.model_id);
+  score -= w.rate * rateLimitShadow(pid2, m.model_id);
   if (w.tier) score += w.tier * (TIER_SCORE[tierOf(m)] || 0);
   if (isFreeModel(m)) score += w.free;
   else if (w.price) score -= Math.min(w.price, Math.log2(1 + (Number(m.input_price) || 0) + (Number(m.output_price) || 0)));
@@ -5771,7 +5873,11 @@ function scoreCandidate(c, opts, w) {
   const rate = successRate(pid2, m.model_id);
   if (rate !== null) score += (rate - 0.5) * 2 * w.health;
   const lat = latencyOf(pid2, m.model_id);
-  if (lat > 0) score -= w.latency * Math.min(1, lat / 1e4);
+  if (lat > 0) score -= w.latency * Math.min(1, (lat + w.risk * latencySpread(pid2, m.model_id)) / 1e4);
+  const load = inFlight2(pid2, m.model_id);
+  if (load > 0) score -= w.load * Math.min(3, load);
+  const seen = sampleCount(pid2, m.model_id);
+  if (w.explore) score += w.explore * exploreBonus(seen, Number(opts.sampleCeiling) || 0);
   const tps = throughputOf(pid2, m.model_id);
   if (tps > 0 && w.throughput) score += w.throughput * Math.min(1, tps / THROUGHPUT_FULL);
   const ctx = Number(m.context_window) || 0;
@@ -5781,7 +5887,7 @@ function scoreCandidate(c, opts, w) {
 }
 __name(scoreCandidate, "scoreCandidate");
 function rankAuto(index, opts = {}, profile3 = "balanced", { stable = false } = {}) {
-  const w = PROFILES[profile3] || PROFILES.balanced;
+  const w = weightsFor(profile3);
   const o = profile3 === "reasoning" ? Object.assign({}, opts, { wantReasoning: true }) : opts;
   const freePool = w.freeOnly ? index.all.filter((c) => isFreeModel(c.model)) : index.all;
   const allowed = Array.isArray(o.allowedBands) && o.allowedBands.length ? o.allowedBands : null;
@@ -5809,7 +5915,9 @@ function rankAuto(index, opts = {}, profile3 = "balanced", { stable = false } = 
   if (capable.length) pool = capable;
   const reasonDemoted = /* @__PURE__ */ __name((c) => o.wantReasoning || o.reasoningEffort || (Number(o.promptTokens) || 0) >= 8e3 || !c.model.reasoning ? 0 : 1, "reasonDemoted");
   const demoted = /* @__PURE__ */ __name((c) => (o.needTools && isUtilityTier(tierOf(c.model)) ? 1 : 0) || reasonDemoted(c), "demoted");
-  const scored = pool.map((c) => ({ c, score: scoreCandidate(c, o, w), floor: demoted(c) }));
+  const sampleCeiling = pool.reduce((n, c) => Math.max(n, sampleCount(c.provider.provider_id, c.model.model_id)), 0);
+  const so = sampleCeiling ? Object.assign({}, o, { sampleCeiling }) : o;
+  const scored = pool.map((c) => ({ c, score: scoreCandidate(c, so, w), floor: demoted(c) }));
   scored.sort((a, b) => {
     if (a.floor !== b.floor) return a.floor - b.floor;
     if (b.score !== a.score) return b.score - a.score;
@@ -5820,10 +5928,36 @@ function rankAuto(index, opts = {}, profile3 = "balanced", { stable = false } = 
   const ordered = o.freeFirst ? scored.filter((x) => isFreeModel(x.c.model)).concat(scored.filter((x) => !isFreeModel(x.c.model))) : scored;
   const head = fairHead(ordered, o, stable);
   const inHead = new Set(head);
-  const rest = ordered.filter((x) => !inHead.has(x.c)).map((x) => x.c);
+  const rest = fairTail(ordered.filter((x) => !inHead.has(x.c)).map((x) => x.c), o, stable);
   return head.concat(rest);
 }
 __name(rankAuto, "rankAuto");
+function fairTail(list, o, stable) {
+  if (stable || list.length < 2) return list;
+  const groupOf = /* @__PURE__ */ __name((c) => tierOf(c.model) + "|" + (isFreeModel(c.model) ? "f" : "p"), "groupOf");
+  const out = [];
+  for (let i = 0; i < list.length; ) {
+    const group3 = groupOf(list[i]);
+    let j = i;
+    while (j < list.length && groupOf(list[j]) === group3) j++;
+    const block = list.slice(i, j);
+    if (block.length < 2) {
+      out.push(block[0]);
+    } else {
+      const keyed = block.map((c, k) => ({
+        c,
+        k,
+        u: usageShare(c.provider.provider_id, c.model.model_id, c.model, keyCount(c, o.providerKeys)),
+        load: inFlight2(c.provider.provider_id, c.model.model_id)
+      }));
+      keyed.sort((a, b) => a.u - b.u || a.load - b.load || a.k - b.k);
+      for (const x of keyed) out.push(x.c);
+    }
+    i = j;
+  }
+  return out;
+}
+__name(fairTail, "fairTail");
 function meetsHardNeeds(c, opts) {
   if (!kindAllows(c, opts)) return false;
   if (opts.needTools && !c.model.tools) return false;
@@ -5870,11 +6004,15 @@ function fairHead(scored, o, stable) {
       c,
       i,
       u: usageShare(pid2(c), c.model.model_id, c.model, keyCount(c, o.providerKeys)),
+      // ...and how loaded it is this second: between two equally-used pairs,
+      // the one not currently answering is the better next assignment. Same
+      // fair order, without stacking a burst on one member.
+      load: inFlight2(pid2(c), c.model.model_id),
       // Use-it-or-lose-it: among equally used candidates, the one whose
       // quota resets soonest goes first. Unknown reset sorts last.
       reset: agg && agg.nextReset ? agg.nextReset : Infinity
     };
-  }).sort((a, b) => a.u - b.u || a.reset - b.reset || a.i - b.i).map((x) => x.c);
+  }).sort((a, b) => a.u - b.u || a.load - b.load || a.reset - b.reset || a.i - b.i).map((x) => x.c);
   return distinctKeysFirst(sorted);
 }
 __name(fairHead, "fairHead");

@@ -19,7 +19,8 @@ import { clockNow } from './lib/clock.js';
 import {
   circuitAllows, modelAllows, quotaAllows, quotaHeadroom, providerState, toolDemotion,
   successRate, latencyOf, throughputOf, usableKeyCount, readyKeyCount, usageShare,
-  aggregateLearnedQuota, freeCapacityAllows
+  aggregateLearnedQuota, freeCapacityAllows,
+  failureShadow, rateLimitShadow, latencySpread, sampleCount, inFlight
 } from './state.js';
 
 export class NoRouteError extends Error {
@@ -156,6 +157,44 @@ PROFILES.low = Object.assign({}, PROFILES.balanced, { tierOnly: 'small' });
 PROFILES.medium = Object.assign({}, PROFILES.balanced, { tierOnly: 'mid' });
 PROFILES.high = Object.assign({}, PROFILES.balanced, { tierOnly: 'strong' });
 
+// Signals added after the original eight weights. They are about the pair's
+// state at THIS INSTANT rather than about what the caller asked for, so they
+// carry the same weight in every profile -- no profile is served better by a
+// pair that is currently failing, rate-limited, overloaded or never tried:
+//
+//   failure  a decaying shadow of the last hard failure (see state.js)
+//   rate     the shorter shadow of a 429/402 -- budget gone, not broken
+//   risk     how many standard deviations of first-byte jitter to add to the
+//            mean, so an erratic pair loses to a steady one with the same mean
+//   explore  optimism for pairs with few observations (UCB-shaped, capped)
+//   load     how many assignments this pair took in the last few seconds
+const ROUTER_WEIGHT_DEFAULTS = {
+  free: 0, tools: 0, recommended: 0, reasoningWanted: 0, reasoningUnwanted: 0,
+  latency: 0, throughput: 0, health: 0, tier: 0, price: 0, context: 0, headroom: 0,
+  failure: 12, rate: 10, risk: 2, explore: 6, load: 4
+};
+
+// The weights a profile scores with: its own eight, plus the state signals
+// above at their shared defaults. Exported so a test can assert the shape.
+export function weightsFor(profile) {
+  return Object.assign({}, ROUTER_WEIGHT_DEFAULTS, PROFILES[profile] || PROFILES.balanced);
+}
+
+// Optimism in the face of uncertainty: sqrt(ln(1 + ceiling) / (1 + n)).
+//
+// A pair nobody has tried earns the full bonus; a pair that has been observed
+// as often as the best-known one earns a fraction of it. That is what keeps a
+// gateway from starving every model but its first good one: an incumbent's
+// lead is partly the accidental prize of having been sampled, and this term
+// pays new candidates back for the information they carry. Capped at 1 so it
+// can break a near-tie and never outrank a band, and normalised by the best
+// observed count IN THIS POOL, so a young install explores and a settled one
+// exploits -- the same numbers mean different things at 5 and 50 000 requests.
+function exploreBonus(n, ceiling) {
+  if (!(ceiling > 0)) return 0;
+  return Math.min(1, Math.sqrt((1 + Math.log1p(ceiling)) / (1 + Math.max(0, n))));
+}
+
 // Tokens per second at which the generation-speed bonus is fully earned. Most
 // chat models settle between 20 and 120 tok/s; ~80 marks "fast enough that the
 // stream keeps up with reading", and anything above it is not meaningfully
@@ -291,9 +330,12 @@ function canServeNow(c, opts) {
 // OpenRouter's auto router ranks by what its community actually spends on for
 // a classified task type. We have no such signal and will not pretend to: the
 // README says this ranks on facts, not on a quality judgement it has not earned.
-export function scoreCandidate(c, opts, w) {
+export function scoreCandidate(c, opts, weights) {
   const pid = c.provider.provider_id;
   const m = c.model;
+  // A caller may hand in a bare profile object (the panel and the tests do);
+  // the state signals default to their shared values rather than to NaN.
+  const w = Object.assign({}, ROUTER_WEIGHT_DEFAULTS, weights || {});
   let score = 0;
 
   // A candidate that cannot be reached is worthless however good it looks.
@@ -301,6 +343,16 @@ export function scoreCandidate(c, opts, w) {
   if (circuitAllows(pid)) score += 40;
   if (!modelAllows(pid, m.model_id)) score -= 60;
   if (!quotaAllows(pid, m.model_id, m, keyCount(c, opts.providerKeys))) score -= 50;
+
+  // Smooth failure memory, both of them. The constants above are cliffs: they
+  // answer "can this pair serve at all". These answer "how much has it just
+  // disappointed us", and they fade instead of snapping -- so one 502 costs a
+  // fraction of the head instead of the whole thing, a recovered pair walks
+  // back up over a few minutes rather than teleporting, and a pair that is
+  // still failing never gets back to the front between failures. A rate limit
+  // is the shorter, separate shadow: the model is fine, its budget is gone.
+  score -= w.failure * failureShadow(pid, m.model_id);
+  score -= w.rate * rateLimitShadow(pid, m.model_id);
 
   // The catalog's quality band -- the one signal here that is about the MODEL
   // rather than about this install's luck with it. Weighted per profile: it
@@ -332,8 +384,23 @@ export function scoreCandidate(c, opts, w) {
   // Observed time-to-first-byte: full penalty at ten seconds and beyond. An
   // unobserved pair pays nothing, so a fresh install still spreads its first
   // requests instead of pinning everything on the first fast answer.
+  // ...and its consistency. The penalty is the mean first-byte time plus
+  // `risk` standard deviations of it, so a pair that averages 2 s steadily
+  // outranks one that reaches the same average by alternating 0.3 s and 9 s:
+  // the caller gets one draw, not the average, and the steady pair is the
+  // better bet for it. Unobserved pairs have no spread and score as before.
   const lat = latencyOf(pid, m.model_id);
-  if (lat > 0) score -= w.latency * Math.min(1, lat / 10000);
+  if (lat > 0) score -= w.latency * Math.min(1, (lat + w.risk * latencySpread(pid, m.model_id)) / 10000);
+
+  // Load right now, as a decaying count of recent assignments: a burst of
+  // requests that resolve in the same instant would otherwise all read the
+  // same counters and stack on one head member while its siblings idle.
+  const load = inFlight(pid, m.model_id);
+  if (load > 0) score -= w.load * Math.min(3, load);
+
+  // Exploration, so a catalog is not decided by whoever was sampled first.
+  const seen = sampleCount(pid, m.model_id);
+  if (w.explore) score += w.explore * exploreBonus(seen, Number(opts.sampleCeiling) || 0);
 
   // Observed generation speed, as a bonus: a model that starts in the same
   // instant but streams at 80 tok/s beats one that crawls at 5. Weighted only
@@ -367,7 +434,7 @@ export function scoreCandidate(c, opts, w) {
 // Ranks the whole catalog when the caller did not name a model. Exported so
 // `/v1/models` can list what `auto` would pick, in the order it would pick it.
 export function rankAuto(index, opts = {}, profile = 'balanced', { stable = false } = {}) {
-  const w = PROFILES[profile] || PROFILES.balanced;
+  const w = weightsFor(profile);
   // Asking for the reasoning profile IS asking for reasoning, whatever the
   // request body says.
   const o = profile === 'reasoning' ? Object.assign({}, opts, { wantReasoning: true }) : opts;
@@ -435,7 +502,11 @@ export function rankAuto(index, opts = {}, profile = 'balanced', { stable = fals
   // `prism:reasoning`, or a long prompt keeps it at the front.
   const reasonDemoted = (c) => (o.wantReasoning || o.reasoningEffort || (Number(o.promptTokens) || 0) >= 8000 || !c.model.reasoning) ? 0 : 1;
   const demoted = (c) => ((o.needTools && isUtilityTier(tierOf(c.model)) ? 1 : 0) || reasonDemoted(c));
-  const scored = pool.map((c) => ({ c, score: scoreCandidate(c, o, w), floor: demoted(c) }));
+  // The ceiling the exploration bonus is normalised against: the most-observed
+  // pair in this pool, not a global constant. See exploreBonus().
+  const sampleCeiling = pool.reduce((n, c) => Math.max(n, sampleCount(c.provider.provider_id, c.model.model_id)), 0);
+  const so = sampleCeiling ? Object.assign({}, o, { sampleCeiling }) : o;
+  const scored = pool.map((c) => ({ c, score: scoreCandidate(c, so, w), floor: demoted(c) }));
 
   scored.sort((a, b) => {
     if (a.floor !== b.floor) return a.floor - b.floor;
@@ -457,8 +528,46 @@ export function rankAuto(index, opts = {}, profile = 'balanced', { stable = fals
   // a rotation on it, or a model picker refresh would skew real traffic.
   const head = fairHead(ordered, o, stable);
   const inHead = new Set(head);
-  const rest = ordered.filter((x) => !inHead.has(x.c)).map((x) => x.c);
+  const rest = fairTail(ordered.filter((x) => !inHead.has(x.c)).map((x) => x.c), o, stable);
   return head.concat(rest);
+}
+
+// The failover tail, smoothed. A chain is walked one attempt at a time, and on
+// a free catalog most attempts meet a 429 or a dead key rather than a model --
+// so the order of the tail is not cosmetic, it is where the next two attempts
+// are spent. Score order alone made it static: attempt #2 was the same backup
+// every time, and if that backup was the pair that had just rate-limited, every
+// request paid for the discovery again.
+//
+// The band order is preserved exactly -- the tail exists to degrade, and a
+// frontier model must never sit behind a small one. Only inside one band (and
+// inside the free/paid phase, so free-first is never undone) does the same
+// fair-use rule as the head apply: the pair with the smallest share of its own
+// day leads, the most recently loaded one steps back, and ties keep the score
+// order. Deterministic: every input is observed state.
+function fairTail(list, o, stable) {
+  if (stable || list.length < 2) return list;
+  const groupOf = (c) => tierOf(c.model) + '|' + (isFreeModel(c.model) ? 'f' : 'p');
+  const out = [];
+  for (let i = 0; i < list.length; ) {
+    const group = groupOf(list[i]);
+    let j = i;
+    while (j < list.length && groupOf(list[j]) === group) j++;
+    const block = list.slice(i, j);
+    if (block.length < 2) {
+      out.push(block[0]);
+    } else {
+      const keyed = block.map((c, k) => ({
+        c, k,
+        u: usageShare(c.provider.provider_id, c.model.model_id, c.model, keyCount(c, o.providerKeys)),
+        load: inFlight(c.provider.provider_id, c.model.model_id)
+      }));
+      keyed.sort((a, b) => (a.u - b.u) || (a.load - b.load) || (a.k - b.k));
+      for (const x of keyed) out.push(x.c);
+    }
+    i = j;
+  }
+  return out;
 }
 
 function meetsHardNeeds(c, opts) {
@@ -542,12 +651,16 @@ function fairHead(scored, o, stable) {
       return {
         c, i,
         u: usageShare(pid(c), c.model.model_id, c.model, keyCount(c, o.providerKeys)),
+        // ...and how loaded it is this second: between two equally-used pairs,
+        // the one not currently answering is the better next assignment. Same
+        // fair order, without stacking a burst on one member.
+        load: inFlight(pid(c), c.model.model_id),
         // Use-it-or-lose-it: among equally used candidates, the one whose
         // quota resets soonest goes first. Unknown reset sorts last.
         reset: agg && agg.nextReset ? agg.nextReset : Infinity
       };
     })
-    .sort((a, b) => (a.u - b.u) || (a.reset - b.reset) || (a.i - b.i))
+    .sort((a, b) => (a.u - b.u) || (a.load - b.load) || (a.reset - b.reset) || (a.i - b.i))
     .map((x) => x.c);
   // One model key at a time: a second provider serving the SAME model is a
   // failover copy, not a second choice. Before the head takes a copy it takes

@@ -95,6 +95,39 @@ export const EWMA_ALPHA = 0.3;
 // Below this many observations the success rate is not trusted for ranking.
 export const MIN_SAMPLES = 3;
 
+/* ---------- smooth signals ---------- */
+
+// A failure is not a step function. The circuit breaker and the pair bench are
+// binary on purpose -- they protect the caller and must act on one proof.
+// RANKING answers a different question: "how much less do I want this pair
+// right now" is a quantity that should fade, not snap. So every failure also
+// leaves a decaying shadow the score reads:
+//
+//   pressure = 0.5 ^ (age / half-life)
+//
+// 1.0 at the failure, 0.5 three minutes later, effectively 0 after ten. Long
+// enough that a pair which keeps failing never climbs back to the head between
+// failures; short enough to be about *right now*; smooth enough that one blip
+// against a long clean run costs a fraction of a slot instead of the whole
+// head, and a recovered pair walks back up instead of teleporting.
+//
+// A rate limit (429/402) is a second, shorter shadow: it says "no budget left
+// in this window", which is true for a minute, not three. Kept apart on
+// purpose -- a rate limit is not the model's fault, and letting it share the
+// failure shadow would keep a perfectly good free model demoted long after its
+// window rolled over.
+export const FAIL_SHADOW_HALF_MS = 3 * 60 * 1000;
+export const RATE_SHADOW_HALF_MS = 45 * 1000;
+// How long an assignment keeps counting toward a pair's in-flight weight, and
+// the time constant it decays with. This is the anti-herd signal: twenty
+// requests that resolve in the same millisecond all read the same usage
+// counters, so without it they all pick the same head member and the other
+// candidates sit idle while that one queue builds. A decaying "recently
+// assigned" pulse needs no decrement, so a cancelled hedge or a killed runtime
+// cannot leak it into a permanently-loaded pair.
+export const INFLIGHT_TAU_MS = 12 * 1000;
+export const INFLIGHT_WINDOW_MS = 6 * INFLIGHT_TAU_MS;
+
 export function providerState(providerId) {
   let s = providers.get(providerId);
   if (!s) {
@@ -129,7 +162,14 @@ export function modelState(providerId, modelId) {
       samples: 0,          // observations feeding the EWMAs
       successRate: 1,      // EWMA of 1 (served) / 0 (failed)
       latencyMs: 0,        // EWMA of time-to-first-meaningful-byte, 0 = unknown
+      latencyVar: 0,       // EWMA of the squared error of latencyMs (variance)
       throughput: 0,       // EWMA of generation speed in tokens/sec, 0 = unknown
+      // Smooth penalties: when this pair last failed hard, when it last hit a
+      // rate limit, and the recent request timestamps that make the in-flight
+      // weight. All three are advisory -- the circuit breaker is what decides.
+      lastFailAt: 0,
+      lastRateAt: 0,
+      recent: [],
       // Quota accounting against the catalog's per-key rpm/rpd, so a key's
       // budget is skipped BEFORE it costs a 429, not after.
       minuteAt: 0, minuteCount: 0,
@@ -505,6 +545,11 @@ export function recordFailure(providerId, keyIndex, kind, message, opts = {}) {
     // health, so it must never contribute to opening the circuit.
     k.failCount++;
     k.cooldownUntil = nowMs + rateLimitCooldown(opts, nowMs);
+    // The PAIR carries a rate-limit shadow of its own: this key is spent, but
+    // the ranking should also stop offering the pair to the next caller for a
+    // minute instead of rediscovering the same 429 attempt after attempt. The
+    // shadow is short and does not feed the failure one -- see RATE_SHADOW_HALF_MS.
+    if (opts.modelId) modelState(providerId, opts.modelId).lastRateAt = nowMs;
     return;
   }
   if (kind === 'bad_key') {
@@ -546,6 +591,7 @@ export function recordFailure(providerId, keyIndex, kind, message, opts = {}) {
       const m = modelState(providerId, opts.modelId);
       observe(m, 0);
       m.failCount++;
+      m.lastFailAt = nowMs;
       m.cooldownUntil = nowMs + modelOpenWindow(m.failCount);
     }
     return;
@@ -565,6 +611,7 @@ export function recordFailure(providerId, keyIndex, kind, message, opts = {}) {
     // doubles the window (capped), so a pair that stays dead is taken out
     // of the rotation for good rather than re-tested by a user's request
     // every five minutes; the active probe is what asks it back.
+    m.lastFailAt = nowMs;
     if (kind !== 'transport') {
       m.failCount++;
       m.cooldownUntil = nowMs + modelOpenWindow(m.failCount);
@@ -602,7 +649,19 @@ function observe(m, ok, latencyMs) {
   m.samples++;
   m.successRate = m.samples === 1 ? ok : m.successRate + EWMA_ALPHA * (ok - m.successRate);
   if (ok && Number.isFinite(latencyMs) && latencyMs > 0) {
-    m.latencyMs = m.latencyMs ? m.latencyMs + EWMA_ALPHA * (latencyMs - m.latencyMs) : latencyMs;
+    if (m.latencyMs) {
+      // Welford-style EWMA variance: the gap from the OLD mean, folded in
+      // before the mean moves. Ranking adds a multiple of the deviation to the
+      // mean, so a pair with a steady 2 s first byte outranks one that averages
+      // the same 2 s by alternating 0.3 s and 9 s -- same average, wildly
+      // different experience for the caller who gets the 9 s draw.
+      const gap = latencyMs - m.latencyMs;
+      m.latencyVar = (m.latencyVar || 0) + EWMA_ALPHA * (gap * gap - (m.latencyVar || 0));
+      m.latencyMs = m.latencyMs + EWMA_ALPHA * gap;
+    } else {
+      m.latencyMs = latencyMs;
+      m.latencyVar = 0;
+    }
   }
 }
 
@@ -646,6 +705,62 @@ export function throughputOf(providerId, modelId) {
   const p = providers.get(providerId);
   const m = p && p.models.get(modelId);
   return m ? m.throughput : 0;
+}
+
+// Standard deviation of the first-byte time, in the same units. 0 until a
+// second observation exists, so an unobserved pair scores exactly as it did
+// before this signal was added.
+export function latencySpread(providerId, modelId) {
+  const p = providers.get(providerId);
+  const m = p && p.models.get(modelId);
+  return m && m.latencyVar > 0 ? Math.sqrt(m.latencyVar) : 0;
+}
+
+// How many observations this pair has produced, for the exploration bonus.
+export function sampleCount(providerId, modelId) {
+  const p = providers.get(providerId);
+  const m = p && p.models.get(modelId);
+  return m ? m.samples : 0;
+}
+
+// The decaying shadow of a hard failure (0 = none, 1 = this instant).
+export function failureShadow(providerId, modelId, nowMs = clockNow()) {
+  const p = providers.get(providerId);
+  const m = p && p.models.get(modelId);
+  return m && m.lastFailAt ? shadow(m.lastFailAt, nowMs, FAIL_SHADOW_HALF_MS) : 0;
+}
+
+// The same for a rate limit: shorter, and never folded into the failure one.
+export function rateLimitShadow(providerId, modelId, nowMs = clockNow()) {
+  const p = providers.get(providerId);
+  const m = p && p.models.get(modelId);
+  return m && m.lastRateAt ? shadow(m.lastRateAt, nowMs, RATE_SHADOW_HALF_MS) : 0;
+}
+
+function shadow(at, nowMs, halfMs) {
+  const age = nowMs - at;
+  if (age <= 0) return 1;
+  return Math.pow(0.5, age / halfMs);
+}
+
+// How loaded this pair is right now, as a decaying count of recent
+// assignments: 0 for idle, ~1 for "one request just went here", and higher for
+// a burst. Reads (and prunes) the pulse list without dirtying state -- the
+// list is advisory, so losing it on a recycle costs nothing.
+export function inFlight(providerId, modelId, nowMs = clockNow()) {
+  const p = providers.get(providerId);
+  const m = p && p.models.get(modelId);
+  if (!m || !Array.isArray(m.recent) || !m.recent.length) return 0;
+  let load = 0;
+  const keep = [];
+  for (const at of m.recent) {
+    const age = nowMs - at;
+    if (age < 0 || age >= INFLIGHT_WINDOW_MS) continue;
+    keep.push(at);
+    load += Math.exp(-age / INFLIGHT_TAU_MS);
+  }
+  m.recent = keep;
+  return load;
 }
 
 /* ---------- quota headroom ---------- */
@@ -741,6 +856,13 @@ export function noteRequest(providerId, modelId, keyIndex = null, nowMs = clockN
   rollWindows(m, nowMs);
   m.minuteCount++;
   m.dayCount++;
+  // The in-flight pulse: this pair was handed a request just now, so a burst
+  // of requests resolving in the same instant fans out instead of stacking on
+  // one head member. Bounded and time-pruned, never decremented -- see
+  // INFLIGHT_TAU_MS.
+  if (!Array.isArray(m.recent)) m.recent = [];
+  m.recent.push(nowMs);
+  if (m.recent.length > 16) m.recent.splice(0, m.recent.length - 16);
   if (keyIndex != null && keyIndex >= 0) {
     const k = keyState(providerId, keyIndex);
     rollKeyWindows(k, nowMs);

@@ -115,6 +115,24 @@ reporting.
   on SIGTERM, hydrated once per cold start. *Clear health state* also clears
   the row.
 - Attempt budget: 3 for a named model, 8 for `auto`.
+- **Smooth ranking** (2026-12-21, `src/state.js` + `src/router.js`): on top of
+  the binary gates (reachable / circuit / pair bench / quota spent) the score
+  reads five *fading* signals, so a pair moves instead of snapping:
+  a failure shadow (`0.5 ^ age/3 min`, also stamped by a 402/404 bench) and a
+  separate, shorter rate-limit shadow (`0.5 ^ age/45 s` — a 429 dims the pair,
+  it never counts as illness); risk-adjusted latency (mean + 2σ of the
+  first-byte EWMA, so a steady pair beats an erratic one with the same mean);
+  load (a decaying count of assignments in the last ~72 s, which fans a burst
+  out instead of stacking it on one head member); and a UCB-shaped exploration
+  bonus (`min 1, √(ln(1+ceiling)/(1+samples))`, normalised by the pool's
+  best-observed pair) so a barely-tried model is not starved behind an
+  incumbent that merely arrived first — capped so it can never buy a band.
+  Both weights live in `ROUTER_WEIGHT_DEFAULTS` and apply to every profile.
+- **The failover tail rotates too** (`fairTail`): the band order is preserved
+  exactly, but inside one band (and inside the free/paid phase) the tail is
+  ordered by fair use like the head — so attempt #2 on a free catalog is not
+  the same backup, and specifically not the pair that has just 429'd.
+  `stable` listings (`/v1/models`) still spend no rotation.
 - Active health probe (`src/probe.js`): Workers cron `*/5 * * * *` +
   Node interval; one `max_tokens: 1` request to each provider whose circuit
   is due, never to a healthy one. Flushes state after.
