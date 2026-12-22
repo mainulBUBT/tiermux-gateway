@@ -4108,6 +4108,19 @@ async function listUserKeys(store, userId) {
   );
 }
 __name(listUserKeys, "listUserKeys");
+async function renameApiKey(store, id11, name) {
+  invalidateHot(store, "auth");
+  const r = await store.run("UPDATE api_keys SET name = ? WHERE id = ?", [String(name || "").slice(0, 80) || "key", id11]);
+  return r.changes > 0;
+}
+__name(renameApiKey, "renameApiKey");
+async function deleteUserKey(store, id11) {
+  invalidateHot(store, "auth");
+  await store.run("DELETE FROM key_owners WHERE api_key_id = ?", [id11]);
+  const r = await store.run("DELETE FROM api_keys WHERE id = ?", [id11]);
+  return r.changes > 0;
+}
+__name(deleteUserKey, "deleteUserKey");
 async function keyCountsByUser(store) {
   const rows = await store.all(
     `SELECT o.user_id AS user_id, COUNT(*) AS n
@@ -4134,24 +4147,36 @@ async function recordAccountUsage(store, userId, d = {}) {
   );
 }
 __name(recordAccountUsage, "recordAccountUsage");
-async function accountUsageWindow(store, userId, windowHours) {
-  const since = hourKey(clockNow() - Math.max(1, windowHours | 0) * 36e5);
+async function accountUsageWindows(store, userId, hoursList) {
+  const list = [...new Set((hoursList || []).map((h) => Math.round(Number(h) || 0)))].filter((h) => h > 0);
+  if (!list.length) return [];
+  const nowMs = clockNow();
+  const parts = [];
+  const params = [];
+  let widest = null;
+  list.forEach((hours, i) => {
+    const since = hourKey(nowMs - hours * 36e5);
+    if (!widest || since < widest) widest = since;
+    parts.push(`COALESCE(SUM(CASE WHEN hour >= ? THEN requests ELSE 0 END), 0) AS r${i}`);
+    parts.push(`COALESCE(SUM(CASE WHEN hour >= ? THEN prompt_tokens + completion_tokens ELSE 0 END), 0) AS t${i}`);
+    parts.push(`MIN(CASE WHEN hour >= ? THEN hour END) AS o${i}`);
+    params.push(since, since, since);
+  });
+  params.push(userId, widest);
   const row = await store.first(
-    `SELECT COALESCE(SUM(requests), 0) AS requests,
-            COALESCE(SUM(prompt_tokens), 0) + COALESCE(SUM(completion_tokens), 0) AS tokens,
-            MIN(hour) AS oldest
-       FROM account_usage WHERE user_id = ? AND hour >= ?`,
-    [userId, since]
+    `SELECT ${parts.join(", ")} FROM account_usage WHERE user_id = ? AND hour >= ?`,
+    params
   );
-  return {
-    requests: (row && row.requests) | 0,
-    tokens: (row && row.tokens) | 0,
-    // The bucket that falls out of the window first -- when the budget starts
-    // coming back, which is what a 429's Retry-After should say.
-    oldest: row && row.oldest || null
-  };
+  return list.map((hours, i) => ({
+    hours,
+    requests: (row && row["r" + i]) | 0,
+    tokens: (row && row["t" + i]) | 0,
+    // The bucket that leaves this window first: when the ceiling starts to
+    // lift, which is what a 429's Retry-After promises.
+    oldest: row && row["o" + i] || null
+  }));
 }
-__name(accountUsageWindow, "accountUsageWindow");
+__name(accountUsageWindows, "accountUsageWindows");
 async function accountUsageByUser(store, windowHours) {
   const since = hourKey(clockNow() - Math.max(1, windowHours | 0) * 36e5);
   return store.all(
@@ -4559,13 +4584,20 @@ var ACCESS_DEFAULTS = {
   // Flipping this to '1' turns the public site into a storefront.
   public_signup: "0",
   free_requests_per_day: 5e3,
-  free_tokens_per_day: 5e5,
+  // The number a visitor is told, and the number the plan enforces. It matches
+  // the account's daily token cap below on a fresh install, so the two figures
+  // a customer can read never disagree.
+  free_tokens_per_day: 1e6,
   // Per IP address, across every account that address uses. Stops one machine
   // from crowding the endpoint without punishing shared offices.
   burst_rpm: 100,
   max_input_tokens: 32e3,
   max_output_tokens: 8192,
-  keys_per_account: 5,
+  // ONE key per account. A key is the account's credential, not an allowance:
+  // a second one changes nothing a quota can see (usage is summed per account),
+  // and the CRUD a customer actually needs -- rotate, rename, revoke -- works on
+  // the single key in place. An operator who wants more raises this.
+  keys_per_account: 1,
   // Minor units, the way the payment provider counts money: 900 = $9.00,
   // 500000 = ₦5,000.
   pro_price_minor: 900,
@@ -4598,6 +4630,24 @@ var ACCESS_DEFAULTS = {
   // text exactly as the panel saves them.
   band_rules: "[]",
   quality_map: "{}",
+  // ---- account-wide token caps -------------------------------------------
+  // Four rolling windows, each with its own ceiling and its own switch. The cap
+  // is the account's, not the plan's: it is what the operator hands out when the
+  // answer to "how much may one person spend" is a number rather than a plan.
+  // A switch set to '0' lifts that window entirely ("egula uthay fela jabe") --
+  // it is not a zero ceiling, it is no ceiling, and the window stops being
+  // enforced, counted or shown.
+  //
+  // Daily is the one that is on out of the box, at the 1M the storefront
+  // advertises; the shorter and longer ones are opt-in.
+  cap_h5_on: "0",
+  cap_h5_tokens: 0,
+  cap_daily_on: "1",
+  cap_daily_tokens: 1e6,
+  cap_weekly_on: "0",
+  cap_weekly_tokens: 0,
+  cap_monthly_on: "0",
+  cap_monthly_tokens: 0,
   // Credits, in whole credits. Exact rates are a business decision; the shape
   // is { input_per_1k: { band: n }, output_per_1k: { band: n } }.
   credit_rates: "{}",
@@ -4615,6 +4665,10 @@ var NUMBERS = {
   pro_days: [1, 3650],
   pro_tokens: [0, 1e11],
   signups_per_hour: [0, 1e4],
+  cap_h5_tokens: [0, 1e12],
+  cap_daily_tokens: [0, 1e12],
+  cap_weekly_tokens: [0, 1e12],
+  cap_monthly_tokens: [0, 1e12],
   free_pool_reserve_pct: [0, 90],
   pro_included_credits: [0, 1e8],
   free_trial_credits: [0, 1e8]
@@ -4627,6 +4681,12 @@ function num(raw2, fallback, min, max) {
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 __name(num, "num");
+var CAP_WINDOWS = [
+  { key: "h5", hours: 5, label: "5 hours", short: "5h" },
+  { key: "daily", hours: 24, label: "24 hours", short: "24h" },
+  { key: "weekly", hours: 24 * 7, label: "7 days", short: "7d" },
+  { key: "monthly", hours: 24 * 30, label: "30 days", short: "30d" }
+];
 var BANDS = ["frontier", "strong", "mid", "small"];
 function parseBands(raw2, fallback, { allowFrontier = true } = {}) {
   const list = String(raw2 == null ? "" : raw2).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -4677,6 +4737,9 @@ function accessSettings(settings = {}) {
   out.free_first = boolStr(settings.free_first, ACCESS_DEFAULTS.free_first);
   out.free_first_set = settings.free_first !== void 0;
   out.hedge_to_paid = boolStr(settings.hedge_to_paid, ACCESS_DEFAULTS.hedge_to_paid);
+  for (const w of CAP_WINDOWS) {
+    out["cap_" + w.key + "_on"] = boolStr(settings["cap_" + w.key + "_on"], ACCESS_DEFAULTS["cap_" + w.key + "_on"]);
+  }
   out.freeBandList = parseBands(settings.free_bands, ACCESS_DEFAULTS.free_bands, { allowFrontier: false });
   out.proBandList = parseBands(settings.pro_bands, ACCESS_DEFAULTS.pro_bands);
   out.free_bands = out.freeBandList.join(",");
@@ -4688,6 +4751,23 @@ function accessSettings(settings = {}) {
   return out;
 }
 __name(accessSettings, "accessSettings");
+function tokenCaps(access) {
+  const a = access || accessSettings({});
+  return CAP_WINDOWS.map((w) => {
+    const on2 = String(a["cap_" + w.key + "_on"] || "0") === "1";
+    const limit = Number(a["cap_" + w.key + "_tokens"]) || 0;
+    return {
+      key: w.key,
+      hours: w.hours,
+      label: w.label,
+      short: w.short,
+      on: on2,
+      limit,
+      enabled: on2 && limit > 0
+    };
+  });
+}
+__name(tokenCaps, "tokenCaps");
 function planOf(user, nowMs = clockNow()) {
   if (!user) return "free";
   if (String(user.plan || "free") !== "pro") return "free";
@@ -12158,6 +12238,23 @@ label.field { display:flex; flex-direction:column; gap:5px; font-size:12.5px; fo
 .hint { margin:0; font-size:12.5px; color:var(--text-muted); line-height:1.6; }
 .hint.tight { margin-top:9px; }
 
+/* ---------- account token caps (Settings -> Access) ----------
+   Four windows side by side, each a switch and a ceiling. A window that is
+   lifted keeps its card and its number but reads as inactive: it is off, not
+   deleted, so the operator can put it back without retyping the figure. */
+.capgrid { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:11px; }
+@media (max-width:1100px){ .capgrid { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+@media (max-width:560px){ .capgrid { grid-template-columns:1fr; } }
+.capcell { border:1px solid var(--border-strong); border-radius:var(--radius-lg); padding:12px 13px; background:var(--surface); transition:opacity var(--speed), border-color var(--speed), background var(--speed); }
+.capcell.off { background:var(--surface-sunken, transparent); border-style:dashed; opacity:.72; }
+.capcell.off:focus-within { opacity:1; }
+.caprow { display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12.5px; font-weight:600; color:var(--text); }
+.caprow input { width:auto; flex:0 0 auto; }
+.capname { letter-spacing:-.01em; }
+.capcell label.field { margin-top:10px; }
+.capcell label.field input { font-family:var(--mono); font-size:13px; }
+.capnow { font-size:11.5px; color:var(--text-faint); font-family:var(--mono); letter-spacing:.01em; }
+
 /* ---------- toolbar (search + filters) ---------- */
 .toolbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .search { display:flex; align-items:center; gap:9px; padding:0 12px; border:1px solid var(--border-strong); border-radius:8px; background:var(--surface); flex:1 1 260px; max-width:380px; }
@@ -16603,6 +16700,7 @@ var CLIENT = String.raw`
     var access = d.access || {};
     var active = users.filter(function (u) { return u.usage && u.usage.requests > 0; }).length;
     var paid = users.filter(function (u) { return u.plan === 'pro'; }).length;
+    var caps = (access.caps || []).filter(function (c) { return c.enabled; });
     var total = d.users_total || users.length;
 
     var h = pageHead('Users',
@@ -16621,6 +16719,9 @@ var CLIENT = String.raw`
       kv('Signups', access.public_signup === '1'
         ? 'open — ' + esc(d.site ? d.site.origin : '') + '/signup issues a key to anyone who asks'
         : 'closed — keys are issued from Connect only') +
+      kv('Token caps', caps.length
+        ? caps.map(function (c) { return fmtTokens(c.limit) + ' / ' + esc(c.label); }).join(' · ') + ' — every account, whatever its plan'
+        : 'all lifted — no account-wide ceiling is being enforced') +
       kv('Payments', access.paystack_configured
         ? 'Paystack configured · ' + esc(access.pro_currency) + ' ' + fmt(access.pro_price_minor) + ' minor units per ' + fmt(access.pro_days) + ' days'
         : 'not configured — Pro is granted by hand below') +
@@ -16762,6 +16863,26 @@ var CLIENT = String.raw`
         numField('keysPerAccount', 'Keys per account', a.keys_per_account) +
         '</div>' +
         '<p class="hint tight">A rolling window, not a calendar day: capacity comes back an hour at a time. The token budget is prompt and completion together, summed across every key on the account. The output ceiling applies whether or not the caller sets <code class="inline">max_tokens</code>.</p></div></div>';
+
+      // Account-level token caps: four windows, each with its own switch.
+      // This is the panel surface for the one number an operator is most often
+      // asked to change ("how much may one account spend"), and it is here --
+      // not buried in a plan -- because a cap applies to every account, free or
+      // Pro, and is lifted by unticking the window rather than setting it to 0.
+      var caps = a.caps || [];
+      h += '<div class="panel"><div class="panel-head"><h3>Token caps</h3><span class="eyebrow">per account · 5h / daily / weekly / monthly</span></div><div class="panel-pad" style="padding-top:0">';
+      h += '<div class="capgrid">' + caps.map(function (c) {
+        return '<div class="capcell' + (c.enabled ? '' : ' off') + '">' +
+          '<label class="caprow">' +
+          '<input type="checkbox" class="captoggle" id="capOn_' + esc(c.key) + '" data-cap="' + esc(c.key) + '" style="width:auto"' + (c.on ? ' checked' : '') + '>' +
+          '<span class="capname">' + esc(c.label) + '</span>' +
+          '</label>' +
+          '<label class="field" style="margin:0">Tokens<input id="capTok_' + esc(c.key) + '" value="' + esc(c.limit || '') + '" inputmode="numeric" placeholder="0 = no cap">' +
+          '<span class="capnow">' + (c.enabled ? 'on · ' + fmtTokens(c.limit) + ' per account' : 'lifted — not enforced') + '</span></label>' +
+          '</div>';
+      }).join('') + '</div>';
+      h += '<p class="hint tight" style="margin-top:12px"><strong>These are account caps, not plan budgets.</strong> Every account is measured against them whatever its plan, summed over every key it holds, and the request is refused with a <code class="inline">429</code> naming the window that ran out. Untick a window and it is <strong>lifted</strong>: it stops being enforced, counted or shown on the account page — the number you typed is kept, so ticking it again restores it. A window switched on with <code class="inline">0</code> caps nothing. All four are rolling windows ending now, so capacity returns an hour at a time rather than at midnight.</p></div>';
+      h += '</div>';
 
       h += '<div class="panel"><div class="panel-head"><h3>Pro plan</h3><span class="eyebrow">prepaid, no renewal</span></div><div class="panel-pad" style="padding-top:0">' +
         '<div class="row-form">' +
@@ -18058,10 +18179,35 @@ var CLIENT = String.raw`
             return load();
           }));
     });
+    // Ticking or unticking a cap window redraws its cell at once: the operator
+    // is deciding whether a ceiling applies at all, and should see "lifted"
+    // appear under the number rather than only after a save.
+    function paintCap(cell) {
+      var box = cell.querySelector('.captoggle');
+      var field = cell.querySelector('.field input');
+      var now = cell.querySelector('.capnow');
+      var on = !!(box && box.checked);
+      var n = Number((field && field.value || '').replace(/[^0-9]/g, '')) || 0;
+      cell.classList.toggle('off', !on);
+      if (!now) return;
+      now.textContent = !on ? 'lifted — not enforced'
+        : n ? 'on · ' + fmtTokens(n) + ' per account'
+        : 'on · no ceiling typed, so nothing is capped';
+    }
+    ['change', 'input'].forEach(function (kind) {
+      document.addEventListener(kind, function (e) {
+        var cell = e.target.closest && e.target.closest('.capcell');
+        if (cell) paintCap(cell);
+      });
+    });
     on('btnSaveAccess', 'click', function () {
       var pub = document.getElementById('publicSignup');
       var hosted = document.getElementById('hostedMode');
       var aliases = document.getElementById('publicAliases');
+      function capOn(key) {
+        var el = document.getElementById('capOn_' + key);
+        return el && el.checked ? '1' : '0';
+      }
       run(document.getElementById('btnSaveAccess'),
         api('/panel/api/settings', { method: 'POST', body: {
           site_name: val('siteName'),
@@ -18078,6 +18224,13 @@ var CLIENT = String.raw`
           pro_currency: val('proCurrency'),
           pro_days: val('proDays'),
           pro_tokens: val('proTokens'),
+          // Each cap window sends its own ceiling and its own switch: unticking
+          // the switch is what lifts a window, and the number is kept so
+          // ticking it again restores the old ceiling.
+          cap_h5_on: capOn('h5'), cap_h5_tokens: val('capTok_h5'),
+          cap_daily_on: capOn('daily'), cap_daily_tokens: val('capTok_daily'),
+          cap_weekly_on: capOn('weekly'), cap_weekly_tokens: val('capTok_weekly'),
+          cap_monthly_on: capOn('monthly'), cap_monthly_tokens: val('capTok_monthly'),
           paystack_secret: val('paystackSecret')
         } }).then(function () { toast('Access settings saved'); return load(); }));
     });
@@ -18536,15 +18689,6 @@ nav.top .btn{margin-left:8px}
 .term .bar span{margin-left:8px;color:var(--faint);font-family:var(--mono);font-size:12px}
 .term pre{margin:0;padding:19px;overflow:auto;font-size:12.8px;line-height:1.75;color:var(--text)}
 .term pre .k{color:var(--accent2)}.term pre .s{color:var(--ok)}.term pre .c{color:var(--faint)}
-/* \u2500\u2500 stats \u2500\u2500 */
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:0;background:var(--line);border:1px solid var(--line);
-  border-radius:var(--radius);overflow:hidden;margin:56px 0}
-.stats div{background:var(--card);padding:24px 18px;text-align:center}
-.stats b{display:block;font-size:30px;letter-spacing:-.03em;line-height:1.1;font-variant-numeric:tabular-nums;
-  background:linear-gradient(120deg,var(--text),color-mix(in srgb,var(--accent) 80%,var(--text)));
-  -webkit-background-clip:text;background-clip:text;color:transparent}
-.stats span{display:block;color:var(--faint);font-size:11.5px;margin-top:7px;letter-spacing:.12em;text-transform:uppercase;font-weight:650}
-@media(max-width:700px){.stats{grid-template-columns:repeat(2,1fr)}}
 /* \u2500\u2500 sections \u2500\u2500 */
 section.block{padding:38px 0 10px}
 h2.sec{font-size:clamp(24px,3.4vw,33px);letter-spacing:-.032em;margin:0 0 8px;font-weight:720}
@@ -18621,6 +18765,10 @@ a.card p code{font-size:12px;background:var(--card2);padding:2px 6px;border-radi
 .doc p{color:var(--muted)}
 .doc .term{margin:16px 0 10px;max-width:none;box-shadow:none}
 .doc table{width:100%;border-collapse:collapse;font-size:14px;margin:8px 0 18px}
+/* A documentation table is wider than a phone, and always will be: two columns
+   of identifiers and prose cannot both fit 390px. Rather than let the body
+   scroll sideways, each table scrolls inside itself. */
+@media(max-width:640px){.doc table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}}
 .doc th,.doc td{text-align:left;padding:10px 11px;border-bottom:1px solid var(--line)}
 .doc th{color:var(--faint);font-size:11.5px;letter-spacing:.1em;text-transform:uppercase;font-weight:650}
 .doc td code{font-size:12.5px;background:var(--card2);padding:2px 7px;border-radius:6px}
@@ -18725,20 +18873,175 @@ table.t tr:last-child td{border-bottom:none}
 .alias{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:15px 17px}
 .alias b{font-family:var(--mono);font-size:13.5px;color:var(--accent)}
 .alias .small{color:var(--muted);margin-top:4px}
+/* \u2500\u2500 prism: the one name, and the pool behind it \u2500\u2500
+   The front page has one idea to land: a client asks for prism, and the
+   frontier and open-weight models sit behind that name. Everything below is
+   built for that picture -- a request bar, a prism plate, two lanes of model
+   chips, and beams drawn between them by the script at the end of the page. */
+.hero2{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:56px;align-items:center;
+  padding:74px 0 30px}
+@media(max-width:1000px){.hero2{grid-template-columns:1fr;gap:40px;padding-top:52px}}
+.hero2 h1{margin:18px 0 0;font-size:clamp(40px,5.6vw,66px);line-height:.98;letter-spacing:-.042em;font-weight:760}
+.hero2 h1 .grad{background:linear-gradient(100deg,var(--accent) 4%,var(--accent2) 62%,#f1b9ff 100%);
+  -webkit-background-clip:text;background-clip:text;color:transparent}
+.hero2 h1 em{font-style:normal;display:inline-block;position:relative}
+.hero2 p.lede{margin:20px 0 0;color:var(--muted);font-size:16.8px;max-width:540px}
+.hero2 p.lede code{font-family:var(--mono);font-size:.88em;background:var(--card2);border:1px solid var(--line);
+  border-radius:7px;padding:2px 8px;color:var(--text)}
+.hero2 .cta{justify-content:flex-start;margin-top:28px}
+@media(max-width:1000px){.hero2 .cta{justify-content:flex-start}}
+.hero2 .note{margin:15px 0 0;color:var(--faint);font-size:13px}
+.hero2 .facts{display:flex;gap:8px 18px;flex-wrap:wrap;margin-top:22px;font-size:12.5px;color:var(--faint)}
+.hero2 .facts span{display:flex;align-items:center;gap:7px}
+.hero2 .facts span::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--ok)}
+
+/* the stage */
+.stage{position:relative}
+.stage-frame{position:relative;border:1px solid var(--line);border-radius:20px;overflow:hidden;
+  background:
+    radial-gradient(600px 260px at 50% -10%,color-mix(in srgb,var(--accent) 16%,transparent),transparent 70%),
+    linear-gradient(180deg,color-mix(in srgb,var(--card) 92%,transparent),var(--card));
+  box-shadow:0 40px 90px -50px rgba(0,0,0,.9),0 0 0 1px color-mix(in srgb,var(--accent) 8%,transparent) inset}
+.stage-frame::before{content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;
+  background-image:linear-gradient(color-mix(in srgb,var(--line) 60%,transparent) 1px,transparent 1px),
+                   linear-gradient(90deg,color-mix(in srgb,var(--line) 60%,transparent) 1px,transparent 1px);
+  background-size:34px 34px;mask-image:radial-gradient(70% 60% at 50% 40%,#000 30%,transparent 100%);
+  -webkit-mask-image:radial-gradient(70% 60% at 50% 40%,#000 30%,transparent 100%)}
+.stage-rail{position:relative;display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line);
+  background:color-mix(in srgb,var(--card2) 70%,transparent);font-family:var(--mono);font-size:11px;color:var(--faint)}
+.stage-rail i{display:block;width:9px;height:9px;border-radius:50%}
+.stage-rail i:nth-child(1){background:#ff5f57}.stage-rail i:nth-child(2){background:#febc2e}.stage-rail i:nth-child(3){background:#28c840}
+.stage-rail b{margin-left:8px;font-weight:500;color:var(--faint);letter-spacing:.02em}
+.stage-body{position:relative;padding:22px 20px 20px;display:flex;flex-direction:column;gap:14px}
+.stage-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:0}
+.beam{fill:none;stroke:var(--line2);stroke-width:1.4;stroke-dasharray:4 5;opacity:.65;
+  animation:flow 22s linear infinite}
+.beam.hot{stroke:url(#beam-grad);stroke-width:1.8;stroke-dasharray:none;opacity:1;
+  filter:drop-shadow(0 0 6px color-mix(in srgb,var(--accent) 60%,transparent))}
+@keyframes flow{to{stroke-dashoffset:-180}}
+.node{position:relative;z-index:1}
+.req{display:flex;align-items:center;gap:10px;border:1px solid var(--line2);border-radius:12px;padding:11px 13px;
+  background:color-mix(in srgb,var(--card2) 88%,transparent);font-family:var(--mono);font-size:11.5px;color:var(--muted);
+  align-self:flex-start;max-width:100%}
+.req .verb{color:var(--ok);font-weight:700;letter-spacing:.04em}
+.req .path{color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.req .body{margin-left:auto;color:var(--accent);white-space:nowrap}
+@media(max-width:560px){.req .body{display:none}}
+/* Narrower than the pool on purpose: the split from one name to two lanes is
+   the point of the picture, and it needs the plate to be a point of origin
+   rather than a slab the lanes hang off. */
+.prism-plate{position:relative;border-radius:16px;padding:16px 18px;align-self:center;width:100%;max-width:452px;
+  border:1px solid color-mix(in srgb,var(--accent) 55%,var(--line));
+  background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 20%,var(--card)),color-mix(in srgb,var(--accent2) 14%,var(--card)));
+  box-shadow:0 20px 50px -30px color-mix(in srgb,var(--accent) 70%,transparent)}
+.prism-plate::after{content:"";position:absolute;inset:0;border-radius:16px;pointer-events:none;
+  background:linear-gradient(160deg,rgba(255,255,255,.14),transparent 42%)}
+.prism-top{display:flex;align-items:center;gap:10px}
+.prism-prism{width:26px;height:26px;flex:0 0 auto}
+.prism-name{font-size:19px;font-weight:750;letter-spacing:-.03em}
+.prism-tag{margin-left:auto;font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 50%,transparent);border-radius:999px;padding:3px 9px}
+.prism-sub{margin:6px 0 0;font-size:12.5px;color:color-mix(in srgb,var(--text) 82%,var(--muted));max-width:34ch}
+.pool{display:grid;grid-template-columns:1fr 1fr;gap:12px;position:relative;z-index:1;margin-top:14px}
+@media(max-width:560px){.pool{grid-template-columns:1fr}}
+.lane{border:1px solid var(--line);border-radius:13px;padding:11px 12px;background:color-mix(in srgb,var(--card2) 80%,transparent)}
+.lane h4{margin:0 0 9px;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);font-weight:700;
+  display:flex;align-items:center;gap:7px}
+.lane h4::before{content:"";width:6px;height:6px;border-radius:2px;background:var(--accent);flex:0 0 auto}
+.lane.open h4::before{background:var(--ok)}
+.lane .mchips{display:flex;flex-wrap:wrap;gap:6px}
+.mchip{font-family:var(--mono);font-size:10.8px;color:var(--muted);border:1px solid var(--line2);border-radius:7px;
+  padding:4px 8px;background:color-mix(in srgb,var(--text) 3%,transparent);transition:color .18s,border-color .18s,transform .18s;cursor:default}
+.mchip:hover{color:var(--text);border-color:color-mix(in srgb,var(--accent) 55%,var(--line2));transform:translateY(-1px)}
+.mchip.lit{color:var(--text);border-color:color-mix(in srgb,var(--accent) 65%,var(--line2));
+  background:color-mix(in srgb,var(--accent) 16%,transparent)}
+.stage-cap{display:flex;justify-content:space-between;gap:10px;margin-top:12px;font-size:11.5px;color:var(--faint);
+  font-family:var(--mono);flex-wrap:wrap}
+.stage-cap span:last-child{color:var(--muted)}
+
+/* \u2500\u2500 families \u2500\u2500 */
+.fam{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:8px}
+@media(max-width:860px){.fam{grid-template-columns:1fr}}
+.fam-card{position:relative;border:1px solid var(--line);border-radius:var(--radius);padding:24px;background:var(--card);
+  overflow:hidden;transition:border-color .2s,transform .2s}
+.fam-card:hover{border-color:color-mix(in srgb,var(--accent) 38%,var(--line));transform:translateY(-2px)}
+.fam-card::after{content:"";position:absolute;inset:auto -30% -60% auto;width:260px;height:260px;border-radius:50%;
+  background:radial-gradient(circle,color-mix(in srgb,var(--accent) 18%,transparent),transparent 68%);pointer-events:none}
+.fam-card.open::after{background:radial-gradient(circle,color-mix(in srgb,var(--ok) 16%,transparent),transparent 68%)}
+.fam-card h3{display:flex;align-items:center;gap:10px;margin:0 0 4px;font-size:18px;letter-spacing:-.02em}
+.fam-card h3 .tag{font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--faint);border:1px solid var(--line2);border-radius:999px;padding:3px 9px;font-weight:600}
+.fam-card p{color:var(--muted);font-size:14.5px;margin:10px 0 16px;position:relative;z-index:1}
+.fam-card ul{list-style:none;margin:0;padding:0;display:grid;gap:9px;position:relative;z-index:1}
+.fam-card li{display:flex;gap:9px;font-size:13.8px;color:var(--muted)}
+.fam-card li b{color:var(--text);font-weight:600}
+.fam-card li::before{content:"";flex:0 0 5px;width:5px;height:5px;border-radius:50%;margin-top:8px;
+  background:linear-gradient(135deg,var(--accent),var(--accent2))}
+.fam-card.open li::before{background:linear-gradient(135deg,var(--ok),var(--accent))}
+.chip-line{display:flex;flex-wrap:wrap;gap:6px;margin-top:16px;position:relative;z-index:1}
+
+/* \u2500\u2500 bands \u2500\u2500 */
+.bands{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:6px}
+@media(max-width:860px){.bands{grid-template-columns:1fr}}
+.band{border:1px solid var(--line);border-radius:14px;padding:18px 18px 16px;background:var(--card)}
+.band .lvl{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint)}
+.band h3{margin:6px 0 6px;font-size:15.5px;letter-spacing:-.012em}
+.band p{margin:0;font-size:13.8px;color:var(--muted)}
+.band .bar{height:4px;border-radius:3px;margin:14px 0 0;background:linear-gradient(90deg,var(--accent),var(--accent2));opacity:.85}
+.band.b1 .bar{width:100%}.band.b2 .bar{width:66%}.band.b3 .bar{width:34%;background:var(--ok)}
+
+/* \u2500\u2500 steps \u2500\u2500 */
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:0;border:1px solid var(--line);border-radius:var(--radius);
+  overflow:hidden;margin-top:6px}
+@media(max-width:900px){.steps{grid-template-columns:1fr 1fr}}
+@media(max-width:560px){.steps{grid-template-columns:1fr}}
+.step{padding:20px 18px;background:var(--card);border-right:1px solid var(--line)}
+.step:last-child{border-right:none}
+@media(max-width:900px){.step:nth-child(2){border-right:none}}
+.step .n{font-family:var(--mono);font-size:11px;color:var(--accent);letter-spacing:.1em}
+.step h4{margin:8px 0 6px;font-size:14.5px;letter-spacing:-.01em}
+.step p{margin:0;font-size:13.4px;color:var(--muted)}
+.cta-band{margin:56px 0 10px;border:1px solid color-mix(in srgb,var(--accent) 34%,var(--line));border-radius:18px;
+  padding:30px;display:flex;align-items:center;gap:26px;flex-wrap:wrap;
+  background:linear-gradient(120deg,color-mix(in srgb,var(--accent) 12%,var(--card)),var(--card) 60%)}
+.cta-band h2{margin:0;font-size:clamp(20px,2.6vw,27px);letter-spacing:-.03em;flex:1 1 320px}
+.cta-band p{margin:8px 0 0;color:var(--muted);font-size:14.5px;flex:1 1 320px}
+.cta-band .cta{margin:0;justify-content:flex-start}
+/* \u2500\u2500 account: one key, four caps \u2500\u2500 */
+.capx{display:grid;gap:13px}
+.capx .rowline{display:grid;grid-template-columns:56px 1fr auto;gap:13px;align-items:center;font-size:12.5px}
+.capx .win{font-family:var(--mono);color:var(--faint);letter-spacing:.04em;font-size:11.5px}
+.capx .track{height:7px;border-radius:99px;background:var(--bg2);border:1px solid var(--line);overflow:hidden}
+.capx .track i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+.capx .track i.hot{background:linear-gradient(90deg,var(--warn),var(--danger))}
+.capx .track.off{background:repeating-linear-gradient(115deg,transparent,transparent 5px,color-mix(in srgb,var(--line2) 55%,transparent) 5px,color-mix(in srgb,var(--line2) 55%,transparent) 7px)}
+.capx .num{font-family:var(--mono);font-size:12px;color:var(--muted);text-align:right;white-space:nowrap}
+.capx .num.off{color:var(--faint)}
+.keycard{border:1px solid var(--line2);border-radius:13px;padding:15px 17px;background:var(--card2);
+  display:flex;flex-direction:column;gap:12px}
+.keycard-top{display:flex;align-items:center;gap:11px;flex-wrap:wrap}
+.keyhint{font-family:var(--mono);font-size:14px;letter-spacing:.03em;color:var(--text)}
+.keymeta{color:var(--faint);font-size:12px}
+/* Everything on this page sits in a grid column, and a grid item's automatic
+   minimum is its content's min-content width -- a long key hint or a curl
+   sample would push the whole column past a phone screen. min-width:0 is what
+   lets the column be as narrow as the screen instead. */
+.acct>div{min-width:0}
+.acct .panel,.acct .who,.acct .keycard,.acct .keycard-top,.acct .keyacts,.acct .keyacts form{min-width:0}
+.acct .keymeta,.acct .keyhint{overflow-wrap:anywhere}
+.keyacts{display:flex;gap:9px;flex-wrap:wrap;align-items:center;padding-top:12px;border-top:1px solid var(--line)}
+.keyacts form{margin:0;display:flex;gap:8px;align-items:center}
+.keyacts input{min-width:0;max-width:100%;background:var(--bg2);border:1px solid var(--line2);border-radius:9px;padding:8px 11px;color:var(--text);
+  font:inherit;font-size:13px;width:170px}
+.keyacts input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 20%,transparent)}
+.keyacts .spacer{flex:1 1 auto}
+.curl{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:12px;margin:12px 0 0;
+  font-family:var(--mono);font-size:12.5px;line-height:1.65;overflow-x:auto;white-space:pre-wrap;
+  word-break:break-word;color:var(--muted)}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition:none !important;animation:none !important;scroll-behavior:auto !important}
 }
 `;
-var ICON = {
-  shield: '<path d="M12 3 4.5 6v6c0 4.4 3.1 8.2 7.5 9 4.4-.8 7.5-4.6 7.5-9V6L12 3Z"/><path d="m9 12 2.2 2.2L15.5 10"/>',
-  route: '<circle cx="6" cy="6" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M8.4 6H14a4 4 0 0 1 0 8h-4a4 4 0 0 0 0 8h5.6"/>',
-  key: '<circle cx="8" cy="12" r="3.6"/><path d="M11.6 12H21l-2 0"/><path d="M17 12v3"/>',
-  chart: '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/>'
-};
-function icon(name) {
-  return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + ICON[name] + "</svg>";
-}
-__name(icon, "icon");
 function nav(site, active, user, selling) {
   const link = /* @__PURE__ */ __name((href, label, key, extra) => '<a href="' + href + '"' + (active === key ? ' class="on"' : extra || "") + ">" + label + "</a>", "link");
   return '<header class="site"><div class="wrap"><a class="brand" href="/"><span class="mark">' + esc((site.name || "T").slice(0, 1).toUpperCase()) + "</span>" + esc(site.name) + '</a><nav class="top">' + link("/models", "Models", "models", ' class="hide-sm"') + link("/docs", "Docs", "docs", ' class="hide-sm"') + (selling ? link("/pricing", "Pricing", "pricing", ' class="hide-sm"') : "") + (user ? '<a class="btn small secondary" href="/account">Account</a>' : selling ? '<a class="btn small secondary" href="/login">Sign in</a><a class="btn small primary" href="/signup">Get a free key</a>' : '<a class="btn small secondary" href="/login">Sign in</a>') + "</nav></div></header>";
@@ -18782,98 +19085,263 @@ ${body}
 }
 __name(shell2, "shell");
 function landingPage({ site, user, stats, access }) {
-  const models = compact(stats.models);
   const empty = !stats.providers;
   const selling = access.public_signup === "1";
+  const hosted = access.hosted_mode === "1";
+  const caps = tokenCaps(access).filter((c) => c.enabled);
+  const frontier = hosted ? ["hard reasoning", "long context", "tool loops", "vision"] : ["GPT-class", "Claude-class", "Gemini-class", "Grok-class"];
+  const openWeight = hosted ? ["fast turns", "bulk work", "summaries", "classification"] : ["Llama", "Qwen", "DeepSeek", "GLM", "Kimi", "MiniMax"];
+  const chip = /* @__PURE__ */ __name((label) => '<span class="mchip">' + esc(label) + "</span>", "chip");
   const body = `
 <div class="wrap">
-  <section class="hero-grid">
+  <section class="hero2">
     <div>
-      <div class="eyebrow">${selling ? empty ? "OpenAI-compatible gateway" : "OpenAI-compatible \xB7 " + esc(stats.providers) + " providers \xB7 " + esc(models) + " models" : "Private gateway \xB7 OpenAI-compatible"}</div>
-      <h1>Every model.<br><span class="grad">One endpoint.</span></h1>
-      <p class="lede">${empty ? "One OpenAI-compatible URL for every model this gateway serves. When a provider is busy or its free tier runs out, the router moves to the next one and the request still answers." : "Sign up, take a key, and call " + esc(models) + " models through " + esc(stats.providers) + " upstream providers on one OpenAI-compatible URL. When a provider is busy or its free tier runs out, the router moves to the next one and the request still answers."}</p>
+      <div class="eyebrow">${selling ? "OpenAI-compatible gateway" : "Private gateway \xB7 one model name"}</div>
+      <h1>One model.<br><span class="grad">Everything behind it.</span></h1>
+      <p class="lede">Ask for <code>prism</code> and nothing else. It is a single model name over a pool: the
+        frontier models for the work that needs them, open-weight models for the work that does not. You keep one key
+        and one OpenAI-compatible URL; the choice is made per request, and moves on when a provider is busy.</p>
       <div class="cta">
         ${selling && !user ? '<a class="btn primary" href="/signup">Get your free key</a>' : ""}
         ${user ? '<a class="btn primary" href="/account">Your account</a>' : ""}
-        <a class="btn secondary" href="/models">Browse ${empty ? "the models" : esc(models) + " models"}</a>
+        <a class="btn secondary" href="/models">${empty ? "See what is served" : "See the models"}</a>
         <a class="btn secondary" href="/docs">Read the docs</a>
       </div>
-      <p class="note">${selling ? "No card. No trial." + (stats.free ? " " + esc(compact(stats.free)) + " models at $0." : "") : "This gateway is private \u2014 keys are issued by the operator."}</p>
+      <p class="note">${selling ? "No card. No trial clock. The models marked $0 cost nothing to use." : "This gateway is private \u2014 keys are issued by the operator."}</p>
+      <div class="facts">
+        <span>OpenAI \xB7 Anthropic \xB7 Responses \xB7 Gemini</span>
+        <span>Streaming failover mid-request</span>
+      </div>
     </div>
-    <div class="term">
-      <div class="bar"><i></i><i></i><i></i><span>POST /v1/chat/completions</span></div>
-<pre><span class="c">$</span> curl -X POST ${esc(site.origin)}/v1/chat/completions \\
-    -H <span class="s">"Authorization: Bearer YOUR_KEY"</span> \\
-    -d <span class="s">'{"model":"auto",
-         "messages":[{"role":"user","content":"Hi"}]}'</span>
 
-<span class="c">\u2192</span> served by <span class="k">${esc(stats.example || "auto")}</span> \xB7 failover across ${empty ? "the upstream providers" : esc(stats.providers) + " providers"}</pre>
+    <div class="stage" id="stage">
+      <div class="stage-frame">
+        <div class="stage-rail"><i></i><i></i><i></i><b>POST /v1/chat/completions</b></div>
+        <div class="stage-body">
+          <svg class="stage-svg" aria-hidden="true"><defs>
+            <linearGradient id="beam-grad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" style="stop-color:var(--accent)"/><stop offset="1" style="stop-color:var(--accent2)"/>
+            </linearGradient>
+          </defs></svg>
+          <div class="node req">
+            <span class="verb">POST</span><span class="path">/v1/chat/completions</span><span class="body">"model": "prism"</span>
+          </div>
+          <div class="node prism-plate">
+            <div class="prism-top">
+              <svg class="prism-prism" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <defs><linearGradient id="pg" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" style="stop-color:var(--accent)"/><stop offset="1" style="stop-color:var(--accent2)"/>
+                </linearGradient></defs>
+                <path d="M12 3.4 20.6 19.2H3.4L12 3.4Z" stroke="url(#pg)" stroke-width="1.5" stroke-linejoin="round"/>
+                <path d="M6.9 14.1h10.2" stroke="url(#pg)" stroke-width="1.1" opacity=".65"/>
+              </svg>
+              <span class="prism-name">prism</span>
+              <span class="prism-tag">one model</span>
+            </div>
+            <p class="prism-sub">Reads the task, picks a band, serves from the models tagged for it \u2014 and fails over inside that band when one stops answering.</p>
+          </div>
+          <div class="pool">
+            <div class="lane" data-lane="frontier">
+              <h4>Frontier</h4>
+              <div class="mchips">${frontier.map(chip).join("")}</div>
+            </div>
+            <div class="lane open" data-lane="open">
+              <h4>Open-weight</h4>
+              <div class="mchips">${openWeight.map(chip).join("")}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="stage-cap">
+        <span>${hosted ? "the pool behind prism is the operator's" : "the pool is this install's \u2014 set under Services"}</span>
+        <span>one key \xB7 one URL</span>
+      </div>
     </div>
   </section>
 
-  ${empty || !selling ? "" : `
-  <div class="stats">
-    <div><b>${esc(stats.providers)}</b><span>providers</span></div>
-    <div><b>${esc(models)}</b><span>models</span></div>
-    <div><b>${esc(compact(stats.free))}</b><span>free models</span></div>
-    <div><b>4</b><span>API protocols</span></div>
-  </div>`}
-
   <section class="block">
-    <h2 class="sec">One key, many providers</h2>
-    <p class="sec">The gateway owns no models and rents no GPUs. Every request is forwarded to an upstream provider's own
-      API, and a failure on one is not a failure for you.</p>
-    <div class="cards">
-      <div class="card"><div class="ico">${icon("route")}</div><h3>Automatic failover</h3>
-        <p>A rate limit, a dead key or a 5xx moves the request to the next provider mid-flight. A stream that has already
-          started answering is never silently restarted, because a second answer from a different model is worse than an
-          honest error.</p></div>
-      <div class="card"><div class="ico">${icon("key")}</div><h3>Four protocols, one URL</h3>
-        <p>OpenAI chat completions, Anthropic messages, the OpenAI Responses protocol Codex speaks, and Gemini's
-          generateContent. Point Claude Code, Cursor, Codex, Gemini CLI, the OpenAI SDK or anything else that speaks one
-          of those at the same base URL.</p></div>
-      <div class="card"><div class="ico">${icon("chart")}</div><h3>Yours, and measured</h3>
-        <p>Your usage is metered per account, summed across every key, and readable at any time without opening a
-          dashboard. ${selling ? "The free plan needs no card." : ""}</p></div>
+    <h2 class="sec">Two kinds of model, one name</h2>
+    <p class="sec">prism is a decision, not a download. What stands behind it is the pool this gateway was given, and it
+      is almost always two families \u2014 because the best answer to a hard question and the best answer to a cheap one are
+      not the same model.</p>
+    <div class="fam">
+      <div class="fam-card">
+        <h3>Frontier <span class="tag">strongest \xB7 priciest</span></h3>
+        <p>The leading closed models. They are what "good at this" means today, and they are what prism reaches for when
+          the task actually needs them \u2014 not by default, and not for every turn.</p>
+        <ul>
+          <li><b>Multi-step reasoning</b> \u2014 plans, proofs, tricky refactors.</li>
+          <li><b>Long context</b> \u2014 a whole repository, a long transcript, a spec.</li>
+          <li><b>Tool calling that must not drift</b> \u2014 agent loops that fail loudly when the model guesses.</li>
+        </ul>
+        <div class="chip-line">${frontier.map(chip).join("")}</div>
+      </div>
+      <div class="fam-card open">
+        <h3>Open-weight <span class="tag">fast \xB7 cheap \xB7 yours</span></h3>
+        <p>The other half: models whose weights are published, served by your own hardware or a budget endpoint. Often
+          they cost nothing per token on a free tier \u2014 which is what makes an everyday assistant affordable at all.</p>
+        <ul>
+          <li><b>Everyday turns</b> \u2014 drafting, editing, explaining, summarising.</li>
+          <li><b>Volume</b> \u2014 classification and extraction where the per-token price decides.</li>
+          <li><b>Privacy and control</b> \u2014 self-hosted, offline-capable, no vendor account in the loop.</li>
+        </ul>
+        <div class="chip-line">${openWeight.map(chip).join("")}</div>
+      </div>
     </div>
   </section>
 
   <section class="block">
-    <h2 class="sec">Start in under a minute</h2>
-    <p class="sec">${selling ? "Create an account, copy the key it gives you, and set one base URL. Nothing to install." : "Get a key from the operator, set one base URL, and you are done. Nothing to install."}</p>
-    <div class="cards">
-      <div class="card"><h3>1 \xB7 ${selling ? "Sign up" : "Get a key"}</h3><p>${selling ? "Email and a password. The first key is issued immediately \u2014 there is no approval step and no card." : "The operator issues keys (no self-serve signup here). Ask for one, paste it into your client."}</p></div>
-      <div class="card"><h3>2 \xB7 Point your client</h3><p>Base URL <code>${esc(site.origin)}/v1</code>. Any OpenAI-compatible SDK,
-        agent or tool works unchanged.</p></div>
-      <div class="card"><h3>3 \xB7 Ask for <code>prism</code></h3><p>Let the router choose and fail over, or pin an exact
-        model by name. <code>/v1/models</code> lists what this gateway serves right now.</p></div>
+    <h2 class="sec">How prism chooses</h2>
+    <p class="sec">Every model in the pool is tagged for a band. prism reads the request \u2014 its size, its tools, its
+      reasoning effort \u2014 picks the lowest band that can carry it, then serves from the models tagged there. Cheap work
+      stays cheap; hard work is not answered by a small model to save a fraction of a cent.</p>
+    <div class="bands">
+      <div class="band b1"><div class="lvl">Band 01</div><h3>Strong</h3>
+        <p>Frontier models. Used when the task is hard, the context is huge, or the caller asked for more reasoning.</p>
+        <div class="bar"></div></div>
+      <div class="band b2"><div class="lvl">Band 02</div><h3>Mid</h3>
+        <p>The everyday workhorses: capable open-weight and mid-tier models for real coding and writing turns.</p>
+        <div class="bar"></div></div>
+      <div class="band b3"><div class="lvl">Band 03</div><h3>Small</h3>
+        <p>Quick turns, titles, classification, short answers \u2014 where latency and price matter more than depth.</p>
+        <div class="bar"></div></div>
+    </div>
+  </section>
+
+  <section class="block">
+    <h2 class="sec">What happens to a request</h2>
+    <p class="sec">No retry logic in your client, no model name to change between providers, no second guess about which
+      endpoint is up.</p>
+    <div class="steps">
+      <div class="step"><div class="n">01</div><h4>You name prism</h4>
+        <p>Any OpenAI, Anthropic, Responses or Gemini client. One key, one base URL.</p></div>
+      <div class="step"><div class="n">02</div><h4>It picks a band</h4>
+        <p>Task size, tools, vision and reasoning effort decide strong, mid or small.</p></div>
+      <div class="step"><div class="n">03</div><h4>A model answers</h4>
+        <p>The least-loaded healthy model in that band takes the request \u2014 free ones first, when there is a free one.</p></div>
+      <div class="step"><div class="n">04</div><h4>It moves on if it must</h4>
+        <p>429, dead key or 5xx: the next model is asked. A stream that already answered is never silently restarted.</p></div>
+    </div>
+  </section>
+
+  <section class="block">
+    <h2 class="sec">Four protocols, one URL</h2>
+    <p class="sec">prism is not an SDK. Point the tools you already run at this address and they keep working.</p>
+    <div class="cards four">
+      <div class="card"><h3>OpenAI</h3><p><code>/v1/chat/completions</code><br>Every OpenAI SDK, agent framework and
+        tool that speaks chat completions \u2014 streaming included.</p></div>
+      <div class="card"><h3>Anthropic</h3><p><code>/v1/messages</code><br>Claude Code and the Anthropic SDKs, unchanged:
+        two environment variables.</p></div>
+      <div class="card"><h3>Responses</h3><p><code>/v1/responses</code><br>The protocol Codex CLI sends, translated to
+        the same pool.</p></div>
+      <div class="card"><h3>Gemini</h3><p><code>:generateContent</code><br>Gemini's own shape, for its SDKs and CLI.</p></div>
     </div>
   </section>
 
   ${selling ? `
   <section class="block">
-    <h2 class="sec">Free, and honest about it</h2>
-    <p class="sec">The free plan is rationed, not a paywall with a number on it: enough for real work, bounded so one
-      caller cannot spend the allowance everyone shares.</p>
+    <h2 class="sec">Metered per account, and honest about it</h2>
+    <p class="sec">One key per account, one budget per account. Every token and request is counted as it is spent, and
+      a cap is a rolling window rather than a calendar reset \u2014 capacity comes back an hour at a time.</p>
     <div class="note-box">
-      ${esc(compact(access.free_requests_per_day))} requests and ${esc(compact(access.free_tokens_per_day))} tokens per rolling 24 hours,
+      ${esc(compact(access.free_requests_per_day))} requests per rolling 24 hours,
       ${esc(compact(access.max_input_tokens))} input tokens per request.
+      ${caps.length ? "Token caps: " + caps.map((c) => "<b>" + esc(compact(c.limit)) + "</b> / " + esc(c.label)).join(" \xB7 ") + "." : "No token cap is switched on right now."}
       <a href="/pricing">See all limits</a>.
     </div>
   </section>` : `
   <section class="block">
     <h2 class="sec">Private, on purpose</h2>
-    <p class="sec">This gateway is not a storefront: accounts and plans are switched off, and every key in circulation was
-      issued by the operator. The services behind it, and the traffic they serve, stay on the operator's own accounts.</p>
+    <p class="sec">This gateway is not a storefront: accounts and plans are switched off, and every key in circulation
+      was issued by the operator. The services behind prism, and the traffic they serve, stay on the operator's own
+      accounts.</p>
   </section>`}
-</div>`;
+
+  <div class="cta-band">
+    <h2>One name to remember: <span style="color:var(--accent)">prism</span>.</h2>
+    <p>Set <code>${esc(site.origin)}/v1</code> as the base URL, paste your key, and use <code>prism</code> as the model.</p>
+    <div class="cta">
+      ${selling && !user ? '<a class="btn primary" href="/signup">Get a free key</a>' : ""}
+      ${user ? '<a class="btn primary" href="/account">Open your account</a>' : ""}
+      <a class="btn secondary" href="/docs">Read the docs</a>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  var stage = document.getElementById('stage');
+  if (!stage) return;
+  var body = stage.querySelector('.stage-body');
+  var svg = stage.querySelector('.stage-svg');
+  var reqEl = stage.querySelector('.req');
+  var plate = stage.querySelector('.prism-plate');
+  var lanes = Array.prototype.slice.call(stage.querySelectorAll('.lane'));
+  if (!body || !svg || !reqEl || !plate) return;
+  var NS = 'http://www.w3.org/2000/svg';
+  function line(x1, y1, x2, y2) {
+    var my = (y1 + y2) / 2;
+    var el = document.createElementNS(NS, 'path');
+    el.setAttribute('d', 'M' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + my + ', ' + x2 + ' ' + my + ', ' + x2 + ' ' + y2);
+    el.setAttribute('class', 'beam');
+    return el;
+  }
+  function draw() {
+    var b = body.getBoundingClientRect();
+    if (!b.width) return;
+    svg.setAttribute('viewBox', '0 0 ' + b.width + ' ' + b.height);
+    while (svg.lastChild && svg.lastChild.tagName !== 'defs') svg.removeChild(svg.lastChild);
+    var r = reqEl.getBoundingClientRect(), p = plate.getBoundingClientRect();
+    svg.appendChild(line(r.left - b.left + r.width / 2, r.bottom - b.top,
+                         p.left - b.left + p.width / 2, p.top - b.top));
+    // Side by side, one beam per lane -- the split is the whole picture. Stacked
+    // on a phone, the split has nowhere to go, so a single stem joins the plate
+    // to the pool instead of two lines drawn through each other.
+    var side = lanes.length > 1 &&
+      Math.abs(lanes[0].getBoundingClientRect().left - lanes[1].getBoundingClientRect().left) > 4;
+    var px = p.left - b.left + p.width / 2, py = p.bottom - b.top;
+    if (!side) {
+      var pool = stage.querySelector('.pool');
+      if (pool) {
+        var pb = pool.getBoundingClientRect();
+        svg.appendChild(line(px, py, pb.left - b.left + pb.width / 2, pb.top - b.top));
+      }
+      return;
+    }
+    lanes.forEach(function (lane) {
+      var l = lane.getBoundingClientRect();
+      var el = line(px, py, l.left - b.left + l.width / 2, l.top - b.top);
+      el.setAttribute('data-lane', lane.getAttribute('data-lane'));
+      svg.appendChild(el);
+    });
+  }
+  draw();
+  window.addEventListener('resize', draw);
+  if (window.ResizeObserver) new ResizeObserver(draw).observe(body);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
+  // Hovering a lane lights the beam that feeds it; hovering any chip lights the
+  // plate, because every chip is one of the things prism can choose.
+  function light(laneName) {
+    Array.prototype.forEach.call(svg.querySelectorAll('.beam'), function (el) {
+      var isLane = el.getAttribute('data-lane');
+      el.classList.toggle('hot', !!laneName && (isLane === laneName || isLane === null));
+    });
+  }
+  stage.addEventListener('pointerover', function (e) {
+    var chip = e.target.closest('.mchip');
+    var lane = e.target.closest('.lane');
+    if (lane) light(lane.getAttribute('data-lane'));
+    else if (chip) light(null);
+  });
+  stage.addEventListener('pointerleave', function () { light(null); });
+})();
+<\/script>`;
   return shell2({
     site,
     user,
     active: "home",
     selling,
-    title: selling ? "Free LLM API \u2014 every model, one endpoint" : "One endpoint for every model this gateway serves",
-    description: "An OpenAI-compatible LLM API with automatic failover across many providers." + (selling ? " Free key, no card." : ""),
+    title: selling ? "prism \u2014 one model, every backend" : "prism \u2014 one model name for every backend",
+    description: "One OpenAI-compatible model name over a pool of frontier and open-weight models, with automatic failover." + (selling ? " Free key, no card." : ""),
     body
   });
 }
@@ -18922,6 +19390,17 @@ function pricingPage({ site, user, access, paystackOn }) {
   </div>
 
   <section class="block">
+    <h2 class="sec">Token caps, per account</h2>
+    <p class="sec">On top of the plan budget, every account is measured against the operator's token caps \u2014 up to four
+      rolling windows, each with its own ceiling and its own switch. They apply to Free and Pro alike, are summed over
+      every key on the account, and a window that is switched off is lifted entirely rather than set to zero.</p>
+    <table class="t">
+      <tr><th>Window</th><th>Ceiling</th><th>Status</th></tr>
+      ${tokenCaps(access).map((c) => "<tr><td>" + esc(c.label) + "</td><td>" + (c.enabled ? esc(compact(c.limit)) + " tokens" : "\u2014") + "</td><td>" + (c.enabled ? "enforced" : "lifted") + "</td></tr>").join("")}
+    </table>
+  </section>
+
+  <section class="block">
     <h2 class="sec">Why free, and why the limits exist</h2>
     <p class="sec">This gateway owns no models. Every request goes to an upstream provider's own tier, and when that
       provider is busy the router fails over to the next. That is the entire model, and it is also the entire limitation:
@@ -18951,7 +19430,8 @@ function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly, host
   const total = groups.length;
   const autoRow = stats.providers ? `<tr>
       <td class="id"><code data-copy="prism" title="Click to copy">prism</code>
-        <div class="alt">the gateway picks \u2014 the best model for the task, big or small, and moves on when one is busy</div></td>
+        <div class="alt">one model name: the gateway picks the band per task \u2014 frontier models when the request
+          needs them, open-weight ones when it does not \u2014 and moves on when a provider is busy</div></td>
       <td class="num">\u2014</td>
       <td class="num">see pricing</td>
       <td>every model it serves</td>
@@ -18965,7 +19445,7 @@ function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly, host
         ${a.desc ? `<div class="alt">${esc(a.desc)}</div>` : ""}</td>
       <td class="num">${a.ctx ? Math.round(a.ctx / 1024) + "k" : "\u2014"}</td>
       <td class="num">${esc(money)}</td>
-      <td>${pairs.length} provider${pairs.length === 1 ? "" : "s"}${pairs.length > 1 ? " \xB7 moves on when one is busy" : ""}</td>
+      <td>${pairs.length > 1 ? "moves on when one is busy" : "served by one service"}</td>
     </tr>`;
   }, "aliasRow");
   const aliasTable = /* @__PURE__ */ __name((title2, rowsHtml, intro) => `
@@ -19004,16 +19484,15 @@ function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly, host
       <td class="num">${g.context ? Math.round(g.context / 1024) + "k" : "\u2014"}</td>
       <td class="num${g.free ? " free" : ""}">${esc(price2)}</td>
       <td>${caps.length ? esc(caps.join(" \xB7 ")) : '<span class="no">text only</span>'}</td>
-      <td class="num">${g.providers}</td>
     </tr>`;
   }).join("");
   const body = `
 <div class="wrap">
   <section class="hero" style="padding:52px 0 6px;text-align:left">
-    <div class="eyebrow">${hosted ? "one model \xB7 prism" : total ? esc(stats.providers) + " providers \xB7 " + esc(total) + " models \xB7 " + esc(stats.free) + " free" : "the catalogue is empty until the operator adds services"}</div>
+    <div class="eyebrow">${hosted ? "one model \xB7 prism" : total ? "what this gateway serves" : "the catalogue is empty until the operator adds services"}</div>
     <h1 style="font-size:clamp(30px,4.6vw,46px);margin-top:12px">Models</h1>
-    <p class="lede" style="margin:14px 0 0;max-width:740px">Every model this gateway serves, one row however many providers carry it.
-      Use any id below with your key: if that provider is rate-limited or down, the same request moves to the next one carrying it.</p>
+    <p class="lede" style="margin:14px 0 0;max-width:740px">Every model this gateway serves, one row each. Use any id below with
+      your key \u2014 if that provider is rate-limited or down, the same request moves on to the next one carrying it.</p>
   </section>
 
   ${mineSection}
@@ -19031,13 +19510,13 @@ function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly, host
       <button class="chipbtn" type="button" data-f="free" aria-pressed="false">Free</button>
       <button class="chipbtn" type="button" data-f="tools" aria-pressed="false">Tools</button>
       <button class="chipbtn" type="button" data-f="vision" aria-pressed="false">Vision</button>
-      <span class="small muted" id="mcount">${total} models</span>
+      <span class="small muted" id="mcount"></span>
     </div>
     <table class="mtable">
-      <thead><tr><th>Model id</th><th style="text-align:right">Context</th><th style="text-align:right">Price / 1M</th><th>Capabilities</th><th style="text-align:right">Providers</th></tr></thead>
+      <thead><tr><th>Model id</th><th style="text-align:right">Context</th><th style="text-align:right">Price / 1M</th><th>Capabilities</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
-    <div class="note-box mt">${esc(stats.free)} of ${esc(total)} models are $0 on a free tier.
+    <div class="note-box mt">A model marked <b>$0</b> runs on a free tier \u2014 no card, no trial clock.
       Point a client at <code>${esc(site.origin)}/v1</code> and use any id above as the model.</div>
   </section>`}
 </div>
@@ -19055,7 +19534,9 @@ function modelsPage({ site, user, selling, aliases, groups, stats, ownOnly, host
       r.hidden = !ok;
       if (ok) shown++;
     });
-    if (count) count.textContent = shown + ' of ' + rows.length + ' models';
+    // A count of what is on screen while a search is running, and nothing at
+    // rest: the size of the catalogue is not the customer's business.
+    if (count) count.textContent = (t || f) ? shown + ' of ' + rows.length + ' shown' : '';
   }
   if (q) q.addEventListener('input', apply);
   Array.prototype.slice.call(document.querySelectorAll('[data-f]')).forEach(function (b) {
@@ -19270,6 +19751,10 @@ wire_api = <span class="s">"responses"</span>`)}
   <span class="k">"window_hours"</span>: 24,
   <span class="k">"requests"</span>: { "used": 12, "limit": ${access.free_requests_per_day} },
   <span class="k">"tokens"</span>:   { "used": 48211, "limit": ${access.free_tokens_per_day} },
+  <span class="k">"caps"</span>: [
+    { "window": "5h",  "enabled": false, "limit": 0,       "used": 0 },
+    { "window": "24h", "enabled": true,  "limit": 1000000, "used": 48211 }
+  ],
   <span class="k">"max_input_tokens"</span>: ${access.max_input_tokens},
   <span class="k">"max_output_tokens"</span>: ${access.max_output_tokens}
 }`)}
@@ -19278,6 +19763,15 @@ wire_api = <span class="s">"responses"</span>`)}
       <tr><td>Requests</td><td><code>${esc(compact(access.free_requests_per_day))} / 24h</code></td></tr>
       <tr><td>Tokens</td><td><code>${esc(compact(access.free_tokens_per_day))} / 24h</code></td></tr>
       <tr><td>Burst per address</td><td><code>${esc(compact(access.burst_rpm))} / min</code></td></tr>
+    </table>
+    <h3 class="sec" style="font-size:17px;margin-top:24px">Account token caps</h3>
+    <p class="small muted">A second, plan-independent ceiling the operator sets: up to four rolling windows, each with a
+      switch. A window that is switched off is lifted \u2014 not enforced, not counted, and reported with
+      <code>enabled: false</code>. When a cap stops a request, the <code>429</code> names the window and
+      <code>Retry-After</code> says when the oldest hour in it expires.</p>
+    <table>
+      <tr><th>Window</th><th>Ceiling</th><th>Status</th></tr>
+      ${tokenCaps(access).map((c) => "<tr><td><code>" + esc(c.short) + "</code> \u2014 " + esc(c.label) + "</td><td><code>" + (c.enabled ? esc(compact(c.limit)) : "none") + "</code></td><td>" + (c.enabled ? "enforced" : "lifted") + "</td></tr>").join("")}
     </table>
   </section>
 
@@ -19347,11 +19841,56 @@ function meter(label, used, limit, unit) {
   return '<div class="meter"><div class="top"><span>' + esc(label) + "</span><span>" + (limit ? esc(compact(used)) + " / " + esc(compact(limit)) + " " + esc(unit) : esc(compact(used)) + " " + esc(unit) + " \xB7 no limit") + '</span></div><div class="bar"><div class="fill' + (pct >= 85 ? " hot" : "") + '" style="width:' + pct + '%"></div></div></div>';
 }
 __name(meter, "meter");
+function capRows(windows) {
+  if (!windows || !windows.length) return '<p class="small muted" style="margin:0">No token caps are configured.</p>';
+  return '<div class="capx">' + windows.map((w) => {
+    if (!w.enabled) {
+      return '<div class="rowline"><span class="win">' + esc(w.short) + '</span><div class="track off" role="presentation"></div><span class="num off">lifted</span></div>';
+    }
+    const pct = w.limit ? Math.min(100, Math.round(w.used / w.limit * 100)) : 0;
+    return '<div class="rowline"><span class="win">' + esc(w.short) + '</span><div class="track"><i class="' + (pct >= 85 ? "hot" : "") + '" style="width:' + pct + '%"></i></div><span class="num">' + esc(compact(w.used)) + " / " + esc(compact(w.limit)) + "</span></div>";
+  }).join("") + "</div>";
+}
+__name(capRows, "capRows");
 function accountPage({ site, user, quota, keys, orders, flashKey, access, paystackOn, error: error3 }) {
   const pro = quota.plan === "pro";
-  const live = (keys || []).filter((k) => !k.revoked);
-  const keyRows = (keys || []).map((k) => "<tr><td>tmx_\u2022\u2022\u2022\u2022" + esc(k.key_hint || "") + "</td><td>" + esc(k.name || "key") + "</td><td>" + (k.revoked ? '<span class="pill off">revoked</span>' : '<span class="pill free">active</span>') + "</td><td>" + esc(k.last_used_at ? new Date(k.last_used_at).toLocaleDateString() : "never") + '</td><td style="text-align:right">' + (k.revoked ? "" : '<form method="POST" action="/account/keys/' + encodeURIComponent(k.id) + `/revoke" style="margin:0" onsubmit="return confirm('Revoke this key? Any client using it stops working immediately.')"><button class="btn small danger" type="submit">Revoke</button></form>`) + "</td></tr>").join("");
+  const all = keys || [];
+  const live = all.filter((k) => !k.revoked);
+  const current = live[0] || null;
+  const retired = all.filter((k) => k.revoked);
+  const atCeiling = live.length >= (access.keys_per_account || 1);
   const orderRows = (orders || []).map((o) => "<tr><td>" + esc(o.reference || o.id) + "</td><td>" + esc(priceLabel(o.amount_minor, o.currency)) + "</td><td>" + esc(o.status) + "</td><td>" + esc(new Date(o.created_at).toLocaleDateString()) + "</td></tr>").join("");
+  const keyPanel = current ? `
+      <div class="keycard">
+        <div class="keycard-top">
+          <span class="keyhint">tmx_\u2022\u2022\u2022\u2022${esc(current.key_hint || "")}</span>
+          <span class="pill free">active</span>
+          <span class="keymeta">created ${esc(new Date(current.created_at).toLocaleDateString())}${current.last_used_at ? " \xB7 last used " + esc(new Date(current.last_used_at).toLocaleDateString()) : " \xB7 never used"}</span>
+        </div>
+        <p class="small muted" style="margin:0">The secret itself was shown once, when the key was created \u2014 only a hash is
+          stored. Lost it? Rotate: the new key is shown once and the old one stops working.</p>
+        <div class="keyacts">
+          <form method="POST" action="/account/keys/${encodeURIComponent(current.id)}/rename">
+            <input name="name" value="${esc(current.name || "")}" maxlength="40" aria-label="Key name" placeholder="key name">
+            <button class="btn small secondary" type="submit">Rename</button>
+          </form>
+          <span class="spacer"></span>
+          <form method="POST" action="/account/keys/${encodeURIComponent(current.id)}/rotate"
+                onsubmit="return confirm('Rotate this key? The new key is shown once and every client still using the old one stops working immediately.')">
+            <button class="btn small secondary" type="submit">Rotate key</button>
+          </form>
+          <form method="POST" action="/account/keys/${encodeURIComponent(current.id)}/delete"
+                onsubmit="return confirm('Delete this key permanently? Any client using it stops working. You can create a new one afterwards.')">
+            <button class="btn small danger" type="submit">Delete</button>
+          </form>
+        </div>
+      </div>` : `
+      <p class="small muted" style="margin:0 0 14px">No key on this account right now. Create one to start calling
+        <code>prism</code>.</p>
+      <form method="POST" action="/account/keys" class="row">
+        <label class="field grow" style="margin:0">Key name<input name="name" placeholder="laptop, n8n, cursor\u2026" maxlength="40"></label>
+        <button class="btn primary" type="submit">Create key</button>
+      </form>`;
   const body = `
 <div class="wrap">
   <div class="acct">
@@ -19366,33 +19905,33 @@ function accountPage({ site, user, quota, keys, orders, flashKey, access, paysta
           ${pro && quota.expires_at ? " until " + esc(new Date(quota.expires_at).toLocaleDateString()) : ""}</p></div>
       </div>
 
-      <div class="panel"><div class="ph"><h3>Usage</h3><span class="small muted">rolling ${esc(quota.window_hours)}h</span></div>
-        <div class="pb">
-          ${meter("Requests", quota.requests.used, quota.requests.limit, "requests")}
-          ${meter("Tokens (in + out)", quota.tokens.used, quota.tokens.limit, "tokens")}
-          <p class="small muted" style="margin:14px 0 0">Per request: up to ${esc(compact(quota.max_input_tokens))} input
-            and ${esc(compact(quota.max_output_tokens))} output tokens. The budget is per account, summed over every key,
-            and refills an hour at a time.</p>
+      <div class="panel"><div class="ph"><h3>API key</h3><span class="small muted">${live.length} of ${esc(access.keys_per_account)} in use</span></div>
+        <div class="pb">${keyPanel}
+          ${retired.length ? '<p class="small muted" style="margin:14px 0 0">' + retired.length + " retired key" + (retired.length === 1 ? "" : "s") + " on this account \u2014 no longer accepted, kept as a record.</p>" : ""}
         </div></div>
 
-      <div class="panel"><div class="ph"><h3>API keys</h3><span class="small muted">${live.length} / ${esc(access.keys_per_account)}</span></div>
+      <div class="panel"><div class="ph"><h3>Usage</h3><span class="small muted">rolling windows, ending now</span></div>
         <div class="pb">
-          ${live.length ? '<table class="t"><tr><th>Key</th><th>Name</th><th>Status</th><th>Last used</th><th></th></tr>' + keyRows + "</table>" : '<p class="small muted" style="margin:0">No keys yet.</p>'}
-          <form method="POST" action="/account/keys" class="row mt">
-            <label class="field grow" style="margin:0">New key name<input name="name" placeholder="laptop, n8n, cursor\u2026" maxlength="40"></label>
-            <button class="btn primary" type="submit">Create key</button>
-          </form>
+          ${meter("Requests", quota.requests.used, quota.requests.limit, "requests")}
+          ${meter("Plan tokens", quota.tokens.used, quota.tokens.limit, "tokens")}
+          <div class="small muted" style="margin:16px 0 9px;letter-spacing:.1em;text-transform:uppercase;font-size:10.5px;font-weight:650">Token caps</div>
+          ${capRows(quota.windows)}
+          <p class="small muted" style="margin:14px 0 0">Per request: up to ${esc(compact(quota.max_input_tokens))} input
+            and ${esc(compact(quota.max_output_tokens))} output tokens. The budget is per account, summed over every key,
+            and refills an hour at a time. A cap marked <em>lifted</em> is switched off by the operator and does not
+            gate anything.</p>
         </div></div>
 
       <div class="panel"><div class="ph"><h3>Connect</h3></div><div class="pb">
         <p class="small muted" style="margin:0 0 8px">Base URL for OpenAI-compatible clients:</p>
         <div class="keybox"><code>${esc(site.origin)}/v1</code>
           <button class="btn small secondary" type="button" data-copy="${esc(site.origin)}/v1">Copy</button></div>
-        <pre style="background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;font-size:12.5px;margin:12px 0 0">curl ${esc(site.origin)}/v1/chat/completions \\
+        <pre class="curl">curl ${esc(site.origin)}/v1/chat/completions \\
   -H "Authorization: Bearer YOUR_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{"model":"auto","messages":[{"role":"user","content":"Hello!"}]}'</pre>
-        <p class="small muted" style="margin:12px 0 0">Full examples: <a href="/docs">API docs</a>.</p>
+  -d '{"model":"prism","messages":[{"role":"user","content":"Hello!"}]}'</pre>
+        <p class="small muted" style="margin:12px 0 0"><code>prism</code> picks the model for you. Full examples:
+          <a href="/docs">API docs</a>.</p>
       </div></div>
 
       ${orders.length ? '<div class="panel"><div class="ph"><h3>Orders</h3></div><div class="pb"><table class="t"><tr><th>Reference</th><th>Amount</th><th>Status</th><th>Date</th></tr>' + orderRows + "</table></div></div>" : ""}
@@ -19401,7 +19940,7 @@ function accountPage({ site, user, quota, keys, orders, flashKey, access, paysta
     <div>
       <div class="panel"><div class="ph"><h3>Plan</h3><span class="pill ${pro ? "pro" : "free"}">${pro ? "Pro" : "Free"}</span></div>
         <div class="pb">
-          <p class="small muted" style="margin:0 0 12px">${pro ? "No daily request quota. The token ceiling is " + esc(compact(quota.tokens.limit)) + " over " + esc(quota.window_hours) + " hours." : esc(compact(access.free_requests_per_day)) + " requests and " + esc(compact(access.free_tokens_per_day)) + " tokens per rolling 24 hours."}</p>
+          <p class="small muted" style="margin:0 0 12px">${pro ? "No daily request quota. The plan ceiling is " + esc(compact(quota.tokens.limit)) + " tokens over " + esc(quota.window_hours) + " hours." : esc(compact(access.free_requests_per_day)) + " requests and " + esc(compact(access.free_tokens_per_day)) + " tokens per rolling 24 hours."}</p>
           ${paystackOn ? '<form method="POST" action="/billing/checkout"><button class="btn primary" type="submit" style="width:100%">' + (pro ? "Extend by " : "Get Pro \u2014 ") + esc(priceLabel(access.pro_price_minor, access.pro_currency)) + "</button></form>" : '<div class="note-box small">Payments are not set up on this deployment. Ask the operator to raise your plan.</div>'}
           <p class="small muted" style="margin:12px 0 0"><a href="/pricing">What each plan includes</a></p>
         </div></div>
@@ -19538,7 +20077,7 @@ async function createKey(store, userId, name, access) {
   const keys = await listUserKeys(store, userId);
   const live = keys.filter((k) => !k.revoked).length;
   if (live >= cfg.keys_per_account) {
-    throw new HttpError(400, "this account already has " + cfg.keys_per_account + " keys \u2014 revoke one first");
+    throw new HttpError(400, cfg.keys_per_account === 1 ? "this account already has its key \u2014 rotate it for a new secret, or rename it" : "this account already has " + cfg.keys_per_account + " keys \u2014 revoke one first");
   }
   const issued = await issueApiKey(store, String(name || "key").slice(0, 40) || "key");
   await setKeyOwner(store, issued.id, userId);
@@ -19551,21 +20090,68 @@ async function revokeKey(store, userId, keyId) {
   return revokeApiKey(store, keyId);
 }
 __name(revokeKey, "revokeKey");
+async function renameKey(store, userId, keyId, name) {
+  const keys = await listUserKeys(store, userId);
+  if (!keys.some((k) => k.id === keyId)) throw new HttpError(404, "no such key on this account");
+  const clean = String(name || "").trim().slice(0, 40);
+  if (!clean) throw new HttpError(400, "give the key a name \u2014 it is how you tell it apart later");
+  await renameApiKey(store, keyId, clean);
+  return clean;
+}
+__name(renameKey, "renameKey");
+async function rotateKey(store, userId, keyId) {
+  const keys = await listUserKeys(store, userId);
+  const key = keys.find((k) => k.id === keyId);
+  if (!key) throw new HttpError(404, "no such key on this account");
+  const issued = await issueApiKey(store, String(key.name || "key").slice(0, 40) || "key");
+  await setKeyOwner(store, issued.id, userId);
+  if (!key.revoked) await revokeApiKey(store, keyId);
+  return issued;
+}
+__name(rotateKey, "rotateKey");
+async function deleteKey(store, userId, keyId) {
+  const keys = await listUserKeys(store, userId);
+  if (!keys.some((k) => k.id === keyId)) throw new HttpError(404, "no such key on this account");
+  return deleteUserKey(store, keyId);
+}
+__name(deleteKey, "deleteKey");
 async function quotaFor(store, user, access) {
   const cfg = access || accessSettings(await getSettings(store));
   const plan = planOf(user);
   const limits = limitsFor(plan, cfg);
-  const used = await accountUsageWindow(store, user.id, limits.window_hours);
+  const caps = tokenCaps(cfg);
+  const usage = await accountUsageWindows(
+    store,
+    user.id,
+    [limits.window_hours, ...caps.map((c) => c.hours)]
+  );
+  const planUsage = usage[0] || { requests: 0, tokens: 0, oldest: null };
+  const byHours = new Map(usage.map((u) => [u.hours, u]));
+  const windows = caps.map((c) => {
+    const u = byHours.get(c.hours) || { tokens: 0, oldest: null };
+    return {
+      key: c.key,
+      label: c.label,
+      short: c.short,
+      hours: c.hours,
+      enabled: c.enabled,
+      limit: c.enabled ? c.limit : 0,
+      used: u.tokens,
+      oldest: u.oldest || null
+    };
+  });
   const credits = await getCredits(store, user.id);
   return {
     plan,
     expires_at: user.plan_expires_at || null,
     window_hours: limits.window_hours,
-    requests: { used: used.requests, limit: limits.requests_per_window },
-    tokens: { used: used.tokens, limit: limits.tokens_per_window },
+    requests: { used: planUsage.requests, limit: limits.requests_per_window },
+    tokens: { used: planUsage.tokens, limit: limits.tokens_per_window },
     max_input_tokens: limits.max_input_tokens,
     max_output_tokens: limits.max_output_tokens,
-    oldest_hour: used.oldest || null,
+    // The account's own ceilings, account-wide and plan-independent.
+    windows,
+    oldest_hour: planUsage.oldest || null,
     // The wallet, as the account can spend it: a hold is already committed to
     // an in-flight paid call, and an overdraft is a recorded shortfall that
     // future grants pay down first.
@@ -19578,12 +20164,12 @@ async function quotaFor(store, user, access) {
   };
 }
 __name(quotaFor, "quotaFor");
-function refillSeconds(quota) {
-  if (!quota.oldest_hour) return 60;
-  const t = Date.parse(quota.oldest_hour + ":00:00.000Z");
+function refillSeconds(oldestHour, windowHours) {
+  if (!oldestHour) return 60;
+  const t = Date.parse(oldestHour + ":00:00.000Z");
   if (!Number.isFinite(t)) return 60;
   const secs = Math.ceil((t + 36e5 - clockNow()) / 1e3);
-  return Math.min(Math.max(secs, 5), quota.window_hours * 3600);
+  return Math.min(Math.max(secs, 5), Math.max(1, windowHours | 0) * 3600);
 }
 __name(refillSeconds, "refillSeconds");
 async function enforce(store, user, access, ip) {
@@ -19598,17 +20184,24 @@ async function enforce(store, user, access, ip) {
   }
   const quota = await quotaFor(store, user, cfg);
   const spent = [];
+  let retry = refillSeconds(quota.oldest_hour, quota.window_hours);
+  let capped = false;
+  for (const w of quota.windows) {
+    if (!w.enabled || !w.limit || w.used < w.limit) continue;
+    capped = true;
+    spent.push(compact(w.limit) + " tokens in the last " + w.label);
+    retry = Math.min(retry, refillSeconds(w.oldest, w.hours));
+  }
   if (quota.requests.limit && quota.requests.used >= quota.requests.limit) {
-    spent.push(compact(quota.requests.limit) + " requests");
+    spent.push(compact(quota.requests.limit) + " requests in the last " + quota.window_hours + " hours");
   }
   if (quota.tokens.limit && quota.tokens.used >= quota.tokens.limit) {
-    spent.push(compact(quota.tokens.limit) + " tokens");
+    spent.push(compact(quota.tokens.limit) + " tokens in the last " + quota.window_hours + " hours");
   }
   if (!spent.length) return quota;
-  const retry = refillSeconds(quota);
   const e = new HttpError(
     429,
-    (quota.plan === "pro" ? "usage ceiling reached" : "free plan budget spent") + ": " + spent.join(" and ") + " in the last " + quota.window_hours + " hours. It comes back an hour at a time \u2014 the first hour frees up in " + Math.ceil(retry / 60) + " minute(s). " + (quota.plan === "pro" ? "" : "Upgrade for a bigger allowance, or check where you stand at GET /v1/quota."),
+    (capped ? "account token cap reached: " : quota.plan === "pro" ? "usage ceiling reached: " : "free plan budget spent: ") + spent.join(" and ") + ". It comes back an hour at a time \u2014 the first hour frees up in " + Math.ceil(retry / 60) + " minute(s). " + (quota.plan === "pro" || capped ? "" : "Upgrade for a bigger allowance, or ") + "Check where you stand at GET /v1/quota.",
     "quota_exceeded"
   );
   e.retryAfter = retry;
@@ -20215,7 +20808,8 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
         plan: "operator",
         note: "this key was issued by the gateway operator and carries no account quota",
         requests: { used: 0, limit: 0 },
-        tokens: { used: 0, limit: 0 }
+        tokens: { used: 0, limit: 0 },
+        caps: []
       });
     }
     const q = await quotaFor(store, apiKey.account.user, apiKey.account.access);
@@ -20225,6 +20819,17 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
       window_hours: q.window_hours,
       requests: q.requests,
       tokens: q.tokens,
+      // The account's own ceilings over 5h / 24h / 7d / 30d. A window the
+      // operator switched off reports enabled:false and limit:0, so a client
+      // can draw only the meters that actually gate it.
+      caps: q.windows.map((w) => ({
+        window: w.short,
+        hours: w.hours,
+        label: w.label,
+        enabled: w.enabled,
+        limit: w.limit,
+        used: w.used
+      })),
       max_input_tokens: q.max_input_tokens,
       max_output_tokens: q.max_output_tokens
     });
@@ -20553,6 +21158,44 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     if (!user) return c.redirect("/login");
     try {
       await revokeKey(store, user.id, c.req.param("id"));
+      bump("keys");
+    } catch (err) {
+      return c.redirect("/account?error=" + encodeURIComponent(err.message), 303);
+    }
+    return c.redirect("/account", 303);
+  });
+  app2.post("/account/keys/:id/rename", async (c) => {
+    const store = c.get("store");
+    const user = await currentUser(store, c.req.raw);
+    if (!user) return c.redirect("/login");
+    const form = await c.req.parseBody();
+    try {
+      await renameKey(store, user.id, c.req.param("id"), form.name);
+      bump("keys");
+    } catch (err) {
+      return c.redirect("/account?error=" + encodeURIComponent(err.message), 303);
+    }
+    return c.redirect("/account", 303);
+  });
+  app2.post("/account/keys/:id/rotate", async (c) => {
+    const store = c.get("store");
+    const user = await currentUser(store, c.req.raw);
+    if (!user) return c.redirect("/login");
+    try {
+      const issued = await rotateKey(store, user.id, c.req.param("id"));
+      c.header("set-cookie", flashCookie(issued.key, isSecureRequest(c.req)));
+      bump("keys");
+      return c.redirect("/account", 303);
+    } catch (err) {
+      return c.redirect("/account?error=" + encodeURIComponent(err.message), 303);
+    }
+  });
+  app2.post("/account/keys/:id/delete", async (c) => {
+    const store = c.get("store");
+    const user = await currentUser(store, c.req.raw);
+    if (!user) return c.redirect("/login");
+    try {
+      await deleteKey(store, user.id, c.req.param("id"));
       bump("keys");
     } catch (err) {
       return c.redirect("/account?error=" + encodeURIComponent(err.message), 303);
@@ -21160,12 +21803,27 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
       "quality_map",
       "credit_rates",
       "pro_included_credits",
-      "free_trial_credits"
+      "free_trial_credits",
+      // The account cap windows. Each is a ceiling (cap_<window>_tokens) and a
+      // switch (cap_<window>_on); switched off, the window is lifted entirely.
+      "cap_h5_tokens",
+      "cap_daily_tokens",
+      "cap_weekly_tokens",
+      "cap_monthly_tokens"
     ]) {
       if (body[key] === void 0) continue;
       await setSetting(store, key, String(body[key]).trim());
     }
-    for (const key of ["hosted_mode", "public_model_aliases", "free_first", "hedge_to_paid"]) {
+    for (const key of [
+      "hosted_mode",
+      "public_model_aliases",
+      "free_first",
+      "hedge_to_paid",
+      "cap_h5_on",
+      "cap_daily_on",
+      "cap_weekly_on",
+      "cap_monthly_on"
+    ]) {
       if (body[key] === void 0) continue;
       await setSetting(store, key, body[key] === "1" || body[key] === true ? "1" : "0");
     }
@@ -23246,7 +23904,7 @@ function catalogStats(cfg, settings) {
 __name(catalogStats, "catalogStats");
 function accessPayload(a) {
   const { paystack_secret, ...rest } = a;
-  return { ...rest, paystack_configured: !!paystack_secret };
+  return { ...rest, caps: tokenCaps(a), paystack_configured: !!paystack_secret };
 }
 __name(accessPayload, "accessPayload");
 function clientIp(request) {
