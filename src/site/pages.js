@@ -97,15 +97,6 @@ nav.top .btn{margin-left:8px}
 .term .bar span{margin-left:8px;color:var(--faint);font-family:var(--mono);font-size:12px}
 .term pre{margin:0;padding:19px;overflow:auto;font-size:12.8px;line-height:1.75;color:var(--text)}
 .term pre .k{color:var(--accent2)}.term pre .s{color:var(--ok)}.term pre .c{color:var(--faint)}
-/* ── stats ── */
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:0;background:var(--line);border:1px solid var(--line);
-  border-radius:var(--radius);overflow:hidden;margin:56px 0}
-.stats div{background:var(--card);padding:24px 18px;text-align:center}
-.stats b{display:block;font-size:30px;letter-spacing:-.03em;line-height:1.1;font-variant-numeric:tabular-nums;
-  background:linear-gradient(120deg,var(--text),color-mix(in srgb,var(--accent) 80%,var(--text)));
-  -webkit-background-clip:text;background-clip:text;color:transparent}
-.stats span{display:block;color:var(--faint);font-size:11.5px;margin-top:7px;letter-spacing:.12em;text-transform:uppercase;font-weight:650}
-@media(max-width:700px){.stats{grid-template-columns:repeat(2,1fr)}}
 /* ── sections ── */
 section.block{padding:38px 0 10px}
 h2.sec{font-size:clamp(24px,3.4vw,33px);letter-spacing:-.032em;margin:0 0 8px;font-weight:720}
@@ -540,11 +531,15 @@ ${body}
 // prism plate, two lanes of chips, and beams the script draws between them once
 // the layout has settled.
 export function landingPage({ site, user, stats, access }) {
-  const models = compact(stats.models);
-  // PRIVATE BY DEFAULT. A gateway mid-setup serves nothing, and one that is
-  // not selling should not look like a shop: the counts appear only once
-  // there is something to count, and the sell-side funnel only when signups
-  // are open (Settings → Access).
+  // NO COUNTS ON THIS PAGE. A customer needs three things: the model name, the
+  // base URL, and the limits. How many providers or how many models sit behind
+  // prism is the operator's business -- printing "53 providers · 474 models"
+  // turns a product page into a spec sheet, and invites the reader to audit a
+  // pool they cannot see. The panel still reports both, at length.
+  //
+  // PRIVATE BY DEFAULT. A gateway mid-setup serves nothing, and one that is not
+  // selling should not look like a shop: the sell-side funnel appears only when
+  // signups are open (Settings → Access).
   const empty = !stats.providers;
   const selling = access.public_signup === '1';
   // Hosted mode hides upstream names from customers, and the front page is a
@@ -563,9 +558,7 @@ export function landingPage({ site, user, stats, access }) {
 <div class="wrap">
   <section class="hero2">
     <div>
-      <div class="eyebrow">${selling
-        ? (empty ? 'OpenAI-compatible gateway' : 'OpenAI-compatible · ' + esc(stats.providers) + ' providers · ' + esc(models) + ' models')
-        : 'Private gateway · one model name'}</div>
+      <div class="eyebrow">${selling ? 'OpenAI-compatible gateway' : 'Private gateway · one model name'}</div>
       <h1>One model.<br><span class="grad">Everything behind it.</span></h1>
       <p class="lede">Ask for <code>prism</code> and nothing else. It is a single model name over a pool: the
         frontier models for the work that needs them, open-weight models for the work that does not. You keep one key
@@ -573,15 +566,14 @@ export function landingPage({ site, user, stats, access }) {
       <div class="cta">
         ${selling && !user ? '<a class="btn primary" href="/signup">Get your free key</a>' : ''}
         ${user ? '<a class="btn primary" href="/account">Your account</a>' : ''}
-        <a class="btn secondary" href="/models">${empty ? 'See what is served' : 'Browse ' + esc(models) + ' models'}</a>
+        <a class="btn secondary" href="/models">${empty ? 'See what is served' : 'See the models'}</a>
         <a class="btn secondary" href="/docs">Read the docs</a>
       </div>
       <p class="note">${selling
-        ? 'No card. No trial clock.' + (stats.free ? ' ' + esc(compact(stats.free)) + ' models at $0.' : '')
+        ? 'No card. No trial clock. The models marked $0 cost nothing to use.'
         : 'This gateway is private — keys are issued by the operator.'}</p>
       <div class="facts">
         <span>OpenAI · Anthropic · Responses · Gemini</span>
-        ${empty ? '' : '<span>' + esc(stats.providers) + ' providers behind one name</span>'}
         <span>Streaming failover mid-request</span>
       </div>
     </div>
@@ -630,14 +622,6 @@ export function landingPage({ site, user, stats, access }) {
       </div>
     </div>
   </section>
-
-  ${empty || !selling ? '' : `
-  <div class="stats">
-    <div><b>${esc(stats.providers)}</b><span>providers</span></div>
-    <div><b>${esc(models)}</b><span>models</span></div>
-    <div><b>${esc(compact(stats.free))}</b><span>at $0</span></div>
-    <div><b>1</b><span>model name to learn</span></div>
-  </div>`}
 
   <section class="block">
     <h2 class="sec">Two kinds of model, one name</h2>
@@ -952,7 +936,7 @@ export function modelsPage({ site, user, selling, aliases, groups, stats, ownOnl
         ${a.desc ? `<div class="alt">${esc(a.desc)}</div>` : ''}</td>
       <td class="num">${a.ctx ? Math.round(a.ctx / 1024) + 'k' : '—'}</td>
       <td class="num">${esc(money)}</td>
-      <td>${pairs.length} provider${pairs.length === 1 ? '' : 's'}${pairs.length > 1 ? ' · moves on when one is busy' : ''}</td>
+      <td>${pairs.length > 1 ? 'moves on when one is busy' : 'served by one service'}</td>
     </tr>`;
   };
   const aliasTable = (title, rowsHtml, intro) => `
@@ -1000,17 +984,16 @@ export function modelsPage({ site, user, selling, aliases, groups, stats, ownOnl
       <td class="num">${g.context ? Math.round(g.context / 1024) + 'k' : '—'}</td>
       <td class="num${g.free ? ' free' : ''}">${esc(price)}</td>
       <td>${caps.length ? esc(caps.join(' · ')) : '<span class="no">text only</span>'}</td>
-      <td class="num">${g.providers}</td>
     </tr>`;
   }).join('');
 
   const body = `
 <div class="wrap">
   <section class="hero" style="padding:52px 0 6px;text-align:left">
-    <div class="eyebrow">${hosted ? 'one model · prism' : total ? esc(stats.providers) + ' providers · ' + esc(total) + ' models · ' + esc(stats.free) + ' free' : 'the catalogue is empty until the operator adds services'}</div>
+    <div class="eyebrow">${hosted ? 'one model · prism' : total ? 'what this gateway serves' : 'the catalogue is empty until the operator adds services'}</div>
     <h1 style="font-size:clamp(30px,4.6vw,46px);margin-top:12px">Models</h1>
-    <p class="lede" style="margin:14px 0 0;max-width:740px">Every model this gateway serves, one row however many providers carry it.
-      Use any id below with your key: if that provider is rate-limited or down, the same request moves to the next one carrying it.</p>
+    <p class="lede" style="margin:14px 0 0;max-width:740px">Every model this gateway serves, one row each. Use any id below with
+      your key — if that provider is rate-limited or down, the same request moves on to the next one carrying it.</p>
   </section>
 
   ${mineSection}
@@ -1028,13 +1011,13 @@ export function modelsPage({ site, user, selling, aliases, groups, stats, ownOnl
       <button class="chipbtn" type="button" data-f="free" aria-pressed="false">Free</button>
       <button class="chipbtn" type="button" data-f="tools" aria-pressed="false">Tools</button>
       <button class="chipbtn" type="button" data-f="vision" aria-pressed="false">Vision</button>
-      <span class="small muted" id="mcount">${total} models</span>
+      <span class="small muted" id="mcount"></span>
     </div>
     <table class="mtable">
-      <thead><tr><th>Model id</th><th style="text-align:right">Context</th><th style="text-align:right">Price / 1M</th><th>Capabilities</th><th style="text-align:right">Providers</th></tr></thead>
+      <thead><tr><th>Model id</th><th style="text-align:right">Context</th><th style="text-align:right">Price / 1M</th><th>Capabilities</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
-    <div class="note-box mt">${esc(stats.free)} of ${esc(total)} models are $0 on a free tier.
+    <div class="note-box mt">A model marked <b>$0</b> runs on a free tier — no card, no trial clock.
       Point a client at <code>${esc(site.origin)}/v1</code> and use any id above as the model.</div>
   </section>`}
 </div>
@@ -1052,7 +1035,9 @@ export function modelsPage({ site, user, selling, aliases, groups, stats, ownOnl
       r.hidden = !ok;
       if (ok) shown++;
     });
-    if (count) count.textContent = shown + ' of ' + rows.length + ' models';
+    // A count of what is on screen while a search is running, and nothing at
+    // rest: the size of the catalogue is not the customer's business.
+    if (count) count.textContent = (t || f) ? shown + ' of ' + rows.length + ' shown' : '';
   }
   if (q) q.addEventListener('input', apply);
   Array.prototype.slice.call(document.querySelectorAll('[data-f]')).forEach(function (b) {

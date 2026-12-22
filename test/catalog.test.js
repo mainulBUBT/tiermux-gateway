@@ -237,7 +237,10 @@ test('the models page lists every model once, with context and price', async () 
   const rows = (html.match(/class="mrow"/g) || []).length;
   assert.ok(rows >= 33, 'the page shows every model the operator added, not an empty table');
   assert.ok(html.includes('data-copy="acme-reasoner"'), 'the model id is shown and copyable');
-  assert.ok(/Context/.test(html) && /Price \/ 1M/.test(html) && /Providers/.test(html));
+  assert.ok(/Context/.test(html) && /Price \/ 1M/.test(html) && /Capabilities/.test(html));
+  // What a customer chooses with, and nothing else: a provider count is the
+  // operator's business and is not printed on the public page.
+  assert.ok(!/Providers<\/th>/.test(html), 'no provider count column on the public catalogue');
 });
 // Picking a row in "My models" from a service's own list is how a gateway
 // that ships empty gets the providers a chain needs -- and it is the provider's
