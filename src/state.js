@@ -87,6 +87,15 @@ function modelOpenWindow(failCount) {
 export const TOOL_DEMOTION_MS = 10 * 60 * 1000;
 export const TOOL_DEMOTION_PENALTY = 80;
 
+// How long a pair stays marked as "answers tool calls only". Learned from the
+// provider's own refusal ("the toolcall model requires a non-empty 'tools'
+// array"), not from the catalog: catalogs lie about this, and the same pair
+// that 400s a plain chat answers a tool round-trip perfectly. Six hours,
+// refreshed by every repeat of the error -- long enough that a tools-free
+// caller never walks into it twice in a session, short enough that a provider
+// which fixes its endpoint is retried the same day.
+export const TOOLS_ONLY_MS = 6 * 60 * 60 * 1000;
+
 // Observed-quality smoothing. 0.3 weights the last ~5 observations most, which
 // is what a free-tier provider that flips between fine and flaky needs: slow
 // enough not to swing on one blip, fast enough to notice a change within a
@@ -180,7 +189,14 @@ export function modelState(providerId, modelId) {
       // for one). Tracked separately from the circuit because the provider
       // itself is healthy -- this model just cannot sustain that traffic.
       toolFails: 0,
-      toolFailsUntil: 0
+      toolFailsUntil: 0,
+      // ...and the opposite shape: a pair that ONLY answers when the request
+      // carries tools (seen live: an upstream whose "toolcall model" rejects
+      // every plain chat with a 400). Learned from the provider's own words,
+      // because no catalog field says it and the pair is genuinely useful for
+      // the traffic it accepts.
+      toolsOnlyUntil: 0,
+      toolsOnlyHits: 0
     };
     p.models.set(modelId, m);
   }
@@ -950,6 +966,23 @@ export function toolDemotion(providerId, modelId, nowMs = clockNow()) {
   const p = providers.get(providerId);
   const m = p && p.models.get(modelId);
   return m && m.toolFails > 0 && nowMs < m.toolFailsUntil ? TOOL_DEMOTION_PENALTY : 0;
+}
+
+// A pair told us it cannot answer a request without tools. Recorded so the
+// ranking can pass over it for tools-free traffic while leaving it fully
+// available to the agent loops it exists for. Never a circuit: the pair is
+// healthy, its contract is just narrower than the catalog implies.
+export function markToolsOnly(providerId, modelId, nowMs = clockNow()) {
+  const m = modelState(providerId, modelId);
+  m.toolsOnlyUntil = nowMs + TOOLS_ONLY_MS;
+  m.toolsOnlyHits++;
+  dirty = true;
+}
+
+export function toolsOnly(providerId, modelId, nowMs = clockNow()) {
+  const p = providers.get(providerId);
+  const m = p && p.models.get(modelId);
+  return !!(m && m.toolsOnlyUntil && nowMs < m.toolsOnlyUntil);
 }
 
 /* ---------- panel + persistence ---------- */

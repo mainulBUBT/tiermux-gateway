@@ -190,13 +190,37 @@ const MODEL_NOT_SUPPORTED_PATTERNS = [
   /unsupported[_ ]model/i,
   /model[^\n"]{0,60}\b(not supported|unsupported|not found|does not exist|unknown model|no such model)\b/i,
   /only[^\n"]{0,80}\bis supported\b/i,
-  /no such model/i
+  /no such model/i,
+  // A gateway in front of the provider rejects the NAME it was handed, e.g.
+  // OpenRouter's `Invalid model or alias: "openai/gpt-6-luna:classic"` for a
+  // catalog row whose suffix the upstream never carried. Same verdict: this
+  // pair cannot serve, the caller asked correctly.
+  /invalid model( or alias)?\b/i,
+  /no endpoints? found/i
 ];
 
 export function modelNotSupported(errorText) {
   if (!errorText) return false;
   const text = String(errorText).slice(0, 4000);
   return MODEL_NOT_SUPPORTED_PATTERNS.some((re) => re.test(text));
+}
+
+// "This model only answers when the request carries tools." Spelled by the
+// upstream as a 400 asking for a non-empty `tools` array. Distinct from every
+// other rejection: the pair is healthy and the caller did nothing wrong -- the
+// two simply do not fit, and the fix is to remember WHICH pair is tool-only so
+// plain chat stops being sent there.
+const TOOLS_REQUIRED_PATTERNS = [
+  /requires? a non-empty ['"\u2018\u2019]?tools['"\u2018\u2019]?/i,
+  /toolcall model/i,
+  /\btools? (array )?(is |are )?required\b/i,
+  /only (responds?|works?|supports?) with (a )?tool/i
+];
+
+export function toolsRequired(errorText) {
+  if (!errorText) return false;
+  const text = String(errorText).slice(0, 2000);
+  return TOOLS_REQUIRED_PATTERNS.some((re) => re.test(text));
 }
 
 export function unsupportedParam(errorText, sentBody) {

@@ -17,11 +17,15 @@ import { clampBand } from './plans.js';
 import { freeClassOf } from './lib/free.js';
 import { clockNow } from './lib/clock.js';
 import {
-  circuitAllows, modelAllows, quotaAllows, quotaHeadroom, providerState, toolDemotion,
+  circuitAllows, modelAllows, quotaAllows, quotaHeadroom, providerState, toolDemotion, toolsOnly,
   successRate, latencyOf, throughputOf, usableKeyCount, readyKeyCount, usageShare,
   aggregateLearnedQuota, freeCapacityAllows,
   failureShadow, rateLimitShadow, latencySpread, sampleCount, inFlight
 } from './state.js';
+
+// Enough to lose to every healthy candidate of the same band, not enough to
+// hide a pair that is the only thing left in an otherwise empty catalog.
+const TOOLS_ONLY_PENALTY = 90;
 
 export class NoRouteError extends Error {
   constructor(model, message) {
@@ -375,6 +379,14 @@ export function scoreCandidate(c, opts, weights) {
   // sibling models of the same provider: only the pair that wobbled pays.
   if (opts.needTools) score -= toolDemotion(pid, m.model_id);
 
+  // The mirror image, learned the same way: a pair that refused a tools-free
+  // request in its own words ("the toolcall model requires a non-empty
+  // 'tools' array"). Sunk out of contention for plain chat and left exactly
+  // where it was for the agent loops it does serve. The pool filter below is
+  // the hard skip; this penalty is what keeps an explicitly named model from
+  // leading with a pair known to refuse this shape.
+  if (!opts.needTools && toolsOnly(pid, m.model_id)) score -= TOOLS_ONLY_PENALTY;
+
   // Observed success rate, once there is enough of it to mean something:
   // maps [0..1] onto [-health..+health] so a pair that fails half the time
   // sits where an unobserved one does, and one that always fails sinks.
@@ -467,6 +479,14 @@ export function rankAuto(index, opts = {}, profile = 'balanced', { stable = fals
   if (o.freeReservePct != null) {
     pool = pool.filter((c) => !isFreeModel(c.model) ||
       freeCapacityAllows(c.provider.provider_id, c.model.model_id, c.model, keyCount(c, o.providerKeys), o.freeReservePct));
+  }
+  // A pair that has already told us it only answers tool-carrying requests is
+  // not a candidate for a tools-free one: sending it there buys a guaranteed
+  // 400 that the caller then has to read. Dropped only while something else
+  // remains, so a one-pair catalog behaves exactly as before.
+  if (!o.needTools) {
+    const plain = pool.filter((c) => !toolsOnly(c.provider.provider_id, c.model.model_id));
+    if (plain.length) pool = plain;
   }
   // ...and a band that cannot serve keeps nothing. In a normal profile an
   // out-of-quota model stays in the chain as a last resort, because something

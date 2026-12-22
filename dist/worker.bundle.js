@@ -4864,6 +4864,7 @@ function modelOpenWindow(failCount) {
 __name(modelOpenWindow, "modelOpenWindow");
 var TOOL_DEMOTION_MS = 10 * 60 * 1e3;
 var TOOL_DEMOTION_PENALTY = 80;
+var TOOLS_ONLY_MS = 6 * 60 * 60 * 1e3;
 var EWMA_ALPHA = 0.3;
 var MIN_SAMPLES = 3;
 var FAIL_SHADOW_HALF_MS = 3 * 60 * 1e3;
@@ -4933,7 +4934,14 @@ function modelState(providerId, modelId) {
       // for one). Tracked separately from the circuit because the provider
       // itself is healthy -- this model just cannot sustain that traffic.
       toolFails: 0,
-      toolFailsUntil: 0
+      toolFailsUntil: 0,
+      // ...and the opposite shape: a pair that ONLY answers when the request
+      // carries tools (seen live: an upstream whose "toolcall model" rejects
+      // every plain chat with a 400). Learned from the provider's own words,
+      // because no catalog field says it and the pair is genuinely useful for
+      // the traffic it accepts.
+      toolsOnlyUntil: 0,
+      toolsOnlyHits: 0
     };
     p.models.set(modelId, m);
   }
@@ -5532,6 +5540,19 @@ function toolDemotion(providerId, modelId, nowMs = clockNow()) {
   return m && m.toolFails > 0 && nowMs < m.toolFailsUntil ? TOOL_DEMOTION_PENALTY : 0;
 }
 __name(toolDemotion, "toolDemotion");
+function markToolsOnly(providerId, modelId, nowMs = clockNow()) {
+  const m = modelState(providerId, modelId);
+  m.toolsOnlyUntil = nowMs + TOOLS_ONLY_MS;
+  m.toolsOnlyHits++;
+  dirty = true;
+}
+__name(markToolsOnly, "markToolsOnly");
+function toolsOnly(providerId, modelId, nowMs = clockNow()) {
+  const p = providers.get(providerId);
+  const m = p && p.models.get(modelId);
+  return !!(m && m.toolsOnlyUntil && nowMs < m.toolsOnlyUntil);
+}
+__name(toolsOnly, "toolsOnly");
 function snapshot() {
   const out = [];
   const now2 = clockNow();
@@ -5685,6 +5706,7 @@ function resetState() {
 __name(resetState, "resetState");
 
 // src/router.js
+var TOOLS_ONLY_PENALTY = 90;
 var NoRouteError = class extends Error {
   static {
     __name(this, "NoRouteError");
@@ -5870,6 +5892,7 @@ function scoreCandidate(c, opts, weights) {
   if (m.reasoning) score += opts.wantReasoning ? w.reasoningWanted : -w.reasoningUnwanted;
   else if (opts.wantReasoning) score -= w.reasoningWanted / 2;
   if (opts.needTools) score -= toolDemotion(pid2, m.model_id);
+  if (!opts.needTools && toolsOnly(pid2, m.model_id)) score -= TOOLS_ONLY_PENALTY;
   const rate = successRate(pid2, m.model_id);
   if (rate !== null) score += (rate - 0.5) * 2 * w.health;
   const lat = latencyOf(pid2, m.model_id);
@@ -5905,6 +5928,10 @@ function rankAuto(index, opts = {}, profile3 = "balanced", { stable = false } = 
   if (allowed) pool = pool.filter(bandAllowed);
   if (o.freeReservePct != null) {
     pool = pool.filter((c) => !isFreeModel(c.model) || freeCapacityAllows(c.provider.provider_id, c.model.model_id, c.model, keyCount(c, o.providerKeys), o.freeReservePct));
+  }
+  if (!o.needTools) {
+    const plain = pool.filter((c) => !toolsOnly(c.provider.provider_id, c.model.model_id));
+    if (plain.length) pool = plain;
   }
   if (tierOnly) {
     const servable = pool.filter((c) => canServeNow(c, o));
@@ -7008,7 +7035,13 @@ var MODEL_NOT_SUPPORTED_PATTERNS = [
   /unsupported[_ ]model/i,
   /model[^\n"]{0,60}\b(not supported|unsupported|not found|does not exist|unknown model|no such model)\b/i,
   /only[^\n"]{0,80}\bis supported\b/i,
-  /no such model/i
+  /no such model/i,
+  // A gateway in front of the provider rejects the NAME it was handed, e.g.
+  // OpenRouter's `Invalid model or alias: "openai/gpt-6-luna:classic"` for a
+  // catalog row whose suffix the upstream never carried. Same verdict: this
+  // pair cannot serve, the caller asked correctly.
+  /invalid model( or alias)?\b/i,
+  /no endpoints? found/i
 ];
 function modelNotSupported(errorText) {
   if (!errorText) return false;
@@ -7016,6 +7049,18 @@ function modelNotSupported(errorText) {
   return MODEL_NOT_SUPPORTED_PATTERNS.some((re) => re.test(text));
 }
 __name(modelNotSupported, "modelNotSupported");
+var TOOLS_REQUIRED_PATTERNS = [
+  /requires? a non-empty ['"\u2018\u2019]?tools['"\u2018\u2019]?/i,
+  /toolcall model/i,
+  /\btools? (array )?(is |are )?required\b/i,
+  /only (responds?|works?|supports?) with (a )?tool/i
+];
+function toolsRequired(errorText) {
+  if (!errorText) return false;
+  const text = String(errorText).slice(0, 2e3);
+  return TOOLS_REQUIRED_PATTERNS.some((re) => re.test(text));
+}
+__name(toolsRequired, "toolsRequired");
 function unsupportedParam(errorText, sentBody) {
   if (!errorText || !sentBody) return null;
   const text = String(errorText).slice(0, 2e3).toLowerCase();
@@ -10031,6 +10076,11 @@ async function attemptOne(shared, entry, signal) {
     if (!res) return refused;
   }
   if (kind === VERDICT.CALLER) {
+    if (toolsRequired(callerText)) {
+      markToolsOnly(providerId, modelId);
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: res.status, reason: "model answers tool calls only (HTTP " + res.status + ") \u2014 failing over", latency_ms: clockNow() - started });
+      return refused;
+    }
     if (modelNotSupported(callerText)) {
       recordFailure(providerId, picked.index, VERDICT.UNAVAILABLE, "model not supported (HTTP " + res.status + ")", { modelId, status: res.status });
       attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: res.status, reason: "provider does not support this model (HTTP " + res.status + ") \u2014 failing over", latency_ms: clockNow() - started });

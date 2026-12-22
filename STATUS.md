@@ -133,6 +133,21 @@ reporting.
   ordered by fair use like the head — so attempt #2 on a free catalog is not
   the same backup, and specifically not the pair that has just 429'd.
   `stable` listings (`/v1/models`) still spend no rotation.
+- **A pair that only speaks tool calls** (2026-12-22, `src/state.js` +
+  `src/router.js` + `src/inference.js`): a free catalog can carry a model whose
+  provider answers every tools-free request with `400 … requires a non-empty
+  'tools' array` and serves the same request perfectly once `tools` is
+  attached. The gateway learns that from the provider's own words
+  (`toolsRequired` in `providers/openai.js`), never from the catalog:
+  `markToolsOnly` pins the pair for 6 h, `rankAuto` drops it from the pool of
+  a tools-free request (falls back to it when nothing else is left), and
+  `scoreCandidate` sinks it by `TOOLS_ONLY_PENALTY` so a named model does not
+  lead with it either. Nothing is benched — the pair stays first choice for
+  the agent loops it does serve.
+- `modelNotSupported` also reads `Invalid model or alias: "…"` and
+  `No endpoints found`, so a catalog row carrying a dead upstream name
+  (`openai/gpt-6-luna:classic`) benches that pair instead of being relayed to
+  the caller as their own 400.
 - Active health probe (`src/probe.js`): Workers cron `*/5 * * * *` +
   Node interval; one `max_tokens: 1` request to each provider whose circuit
   is due, never to a healthy one. Flushes state after.

@@ -8,12 +8,12 @@ import { clockNow } from "./lib/clock.js";
 import { pickKey, keyFingerprint } from './keypool.js';
 import { HttpError } from './auth.js';
 import {
-  recordSuccess, recordFailure, recordToolFailure, recordToolSuccess, claimAttempt, noteRequest,
+  recordSuccess, recordFailure, recordToolFailure, recordToolSuccess, claimAttempt, noteRequest, markToolsOnly,
   latencyOf, quotaHeadroom, usableKeyCount, recordSlow, keyCooldownUntil, noteLearnedQuota
 } from './state.js';
 import { affinityFor, rememberAffinity } from './lib/affinity.js';
 import { resolve, tierOf, isFreeModel } from './router.js';
-import { callUpstream, classify, VERDICT, unsupportedParam, modelNotSupported, outputCap, FIRST_BYTE_TIMEOUT_MS, NON_STREAM_TIMEOUT_MS } from './providers/openai.js';
+import { callUpstream, classify, VERDICT, unsupportedParam, modelNotSupported, toolsRequired, outputCap, FIRST_BYTE_TIMEOUT_MS, NON_STREAM_TIMEOUT_MS } from './providers/openai.js';
 import * as anthropicUp from './providers/anthropic-up.js';
 import * as kiroUp from './providers/kiro.js';
 import * as qoderUp from './providers/qoder.js';
@@ -912,6 +912,16 @@ async function attemptOne(shared, entry, signal) {
     // relaying it verbatim and stopping there (seen live: attempt 1 of 8,
     // "nothing served it") blames the caller for our own pick. Recorded as
     // UNAVAILABLE, which benches the pair, so `auto` stops leading with it.
+    // The pair has just told us the shape it refuses: a tools-free request to a
+    // model that only speaks tool calls. Nobody is at fault -- the caller asked
+    // for the right thing and the pair is healthy -- so nothing is benched.
+    // What is learned is the fit: this pair answers agent loops, not chat, and
+    // `prism` must stop offering it to plain traffic (state.toolsOnly).
+    if (toolsRequired(callerText)) {
+      markToolsOnly(providerId, modelId);
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: res.status, reason: 'model answers tool calls only (HTTP ' + res.status + ') — failing over', latency_ms: clockNow() - started });
+      return refused;
+    }
     if (modelNotSupported(callerText)) {
       recordFailure(providerId, picked.index, VERDICT.UNAVAILABLE, 'model not supported (HTTP ' + res.status + ')', { modelId, status: res.status });
       attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: res.status, reason: 'provider does not support this model (HTTP ' + res.status + ') — failing over', latency_ms: clockNow() - started });
