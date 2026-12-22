@@ -10,7 +10,7 @@ import { hashPassword, verifyPassword, signSession, verifySession, sessionPayloa
 import { HttpError, issueApiKey, readCookie } from './auth.js';
 import { checkRateLimit } from './lib/ratelimit.js';
 import * as repo from './store/repo.js';
-import { accessSettings, planOf, limitsFor, compact } from './plans.js';
+import { accessSettings, planOf, limitsFor, compact, tokenCaps } from './plans.js';
 
 export const USER_COOKIE = 'tmxg_user';
 // The freshly issued key, carried across exactly one redirect so it can be
@@ -168,7 +168,9 @@ export async function createKey(store, userId, name, access) {
   const keys = await repo.listUserKeys(store, userId);
   const live = keys.filter((k) => !k.revoked).length;
   if (live >= cfg.keys_per_account) {
-    throw new HttpError(400, 'this account already has ' + cfg.keys_per_account + ' keys — revoke one first');
+    throw new HttpError(400, cfg.keys_per_account === 1
+      ? 'this account already has its key — rotate it for a new secret, or rename it'
+      : 'this account already has ' + cfg.keys_per_account + ' keys — revoke one first');
   }
   // The key itself is minted by the same code the panel uses, so there is one
   // definition of what a gateway key is. Ownership is what makes it metered.
@@ -183,23 +185,80 @@ export async function revokeKey(store, userId, keyId) {
   return repo.revokeApiKey(store, keyId);
 }
 
+export async function renameKey(store, userId, keyId, name) {
+  const keys = await repo.listUserKeys(store, userId);
+  if (!keys.some((k) => k.id === keyId)) throw new HttpError(404, 'no such key on this account');
+  const clean = String(name || '').trim().slice(0, 40);
+  if (!clean) throw new HttpError(400, 'give the key a name — it is how you tell it apart later');
+  await repo.renameApiKey(store, keyId, clean);
+  return clean;
+}
+
+// Rotate: mint the replacement first, then retire the old one.
+//
+// The order matters. Revoking first leaves the account holding nothing if the
+// second step fails, and the old secret would be gone with no new one to show.
+// This way a failure costs the account nothing -- the key it already had still
+// works -- and a success is atomic from the caller's side: the response carries
+// a credential that already authenticates.
+export async function rotateKey(store, userId, keyId) {
+  const keys = await repo.listUserKeys(store, userId);
+  const key = keys.find((k) => k.id === keyId);
+  if (!key) throw new HttpError(404, 'no such key on this account');
+  const issued = await issueApiKey(store, String(key.name || 'key').slice(0, 40) || 'key');
+  await repo.setKeyOwner(store, issued.id, userId);
+  if (!key.revoked) await repo.revokeApiKey(store, keyId);
+  return issued;
+}
+
+export async function deleteKey(store, userId, keyId) {
+  const keys = await repo.listUserKeys(store, userId);
+  if (!keys.some((k) => k.id === keyId)) throw new HttpError(404, 'no such key on this account');
+  return repo.deleteUserKey(store, keyId);
+}
+
 /* ---------------- quota ---------------- */
 
 export async function quotaFor(store, user, access) {
   const cfg = access || accessSettings(await repo.getSettings(store));
   const plan = planOf(user);
   const limits = limitsFor(plan, cfg);
-  const used = await repo.accountUsageWindow(store, user.id, limits.window_hours);
+  // One query for the plan's window and every cap window at once: this runs on
+  // the request path, and the four caps are asked for on every inference call.
+  const caps = tokenCaps(cfg);
+  const usage = await repo.accountUsageWindows(store, user.id,
+    [limits.window_hours, ...caps.map((c) => c.hours)]);
+  const planUsage = usage[0] || { requests: 0, tokens: 0, oldest: null };
+  const byHours = new Map(usage.map((u) => [u.hours, u]));
+  // The account caps, as the account can read them: every window the operator
+  // configured, switched on or not, with what it has spent. A window that is
+  // off is reported with enabled:false and no ceiling -- the account page shows
+  // it as lifted rather than as a limit of zero.
+  const windows = caps.map((c) => {
+    const u = byHours.get(c.hours) || { tokens: 0, oldest: null };
+    return {
+      key: c.key,
+      label: c.label,
+      short: c.short,
+      hours: c.hours,
+      enabled: c.enabled,
+      limit: c.enabled ? c.limit : 0,
+      used: u.tokens,
+      oldest: u.oldest || null
+    };
+  });
   const credits = await repo.getCredits(store, user.id);
   return {
     plan,
     expires_at: user.plan_expires_at || null,
     window_hours: limits.window_hours,
-    requests: { used: used.requests, limit: limits.requests_per_window },
-    tokens: { used: used.tokens, limit: limits.tokens_per_window },
+    requests: { used: planUsage.requests, limit: limits.requests_per_window },
+    tokens: { used: planUsage.tokens, limit: limits.tokens_per_window },
     max_input_tokens: limits.max_input_tokens,
     max_output_tokens: limits.max_output_tokens,
-    oldest_hour: used.oldest || null,
+    // The account's own ceilings, account-wide and plan-independent.
+    windows,
+    oldest_hour: planUsage.oldest || null,
     // The wallet, as the account can spend it: a hold is already committed to
     // an in-flight paid call, and an overdraft is a recorded shortfall that
     // future grants pay down first.
@@ -212,18 +271,20 @@ export async function quotaFor(store, user, access) {
   };
 }
 
-// Seconds until the bucket that falls out of the window first expires, so the
+// Seconds until the bucket that falls out of a window first expires, so the
 // Retry-After a client receives is one it can honour.
-function refillSeconds(quota) {
-  if (!quota.oldest_hour) return 60;
-  const t = Date.parse(quota.oldest_hour + ':00:00.000Z');
+function refillSeconds(oldestHour, windowHours) {
+  if (!oldestHour) return 60;
+  const t = Date.parse(oldestHour + ':00:00.000Z');
   if (!Number.isFinite(t)) return 60;
   const secs = Math.ceil((t + 3600000 - clockNow()) / 1000);
-  return Math.min(Math.max(secs, 5), quota.window_hours * 3600);
+  return Math.min(Math.max(secs, 5), Math.max(1, windowHours | 0) * 3600);
 }
 
 // Throws the 429 a caller can act on. Naming WHICH budget ran out is the whole
-// point: "rate limited" on its own tells nobody what to change.
+// point: "rate limited" on its own tells nobody what to change -- and with four
+// cap windows a caller can be stopped by any one of them, so the message names
+// the window and its ceiling rather than a single "quota".
 export async function enforce(store, user, access, ip) {
   const cfg = access || accessSettings(await repo.getSettings(store));
 
@@ -241,19 +302,33 @@ export async function enforce(store, user, access, ip) {
 
   const quota = await quotaFor(store, user, cfg);
   const spent = [];
+  let retry = refillSeconds(quota.oldest_hour, quota.window_hours);
+  let capped = false;
+
+  // The account-level caps first: they are the operator's own law, they apply
+  // to every plan, and a window the operator switched off is not in this list
+  // at all (quota windows carry enabled:false and no ceiling).
+  for (const w of quota.windows) {
+    if (!w.enabled || !w.limit || w.used < w.limit) continue;
+    capped = true;
+    spent.push(compact(w.limit) + ' tokens in the last ' + w.label);
+    retry = Math.min(retry, refillSeconds(w.oldest, w.hours));
+  }
   if (quota.requests.limit && quota.requests.used >= quota.requests.limit) {
-    spent.push(compact(quota.requests.limit) + ' requests');
+    spent.push(compact(quota.requests.limit) + ' requests in the last ' + quota.window_hours + ' hours');
   }
   if (quota.tokens.limit && quota.tokens.used >= quota.tokens.limit) {
-    spent.push(compact(quota.tokens.limit) + ' tokens');
+    spent.push(compact(quota.tokens.limit) + ' tokens in the last ' + quota.window_hours + ' hours');
   }
   if (!spent.length) return quota;
 
-  const retry = refillSeconds(quota);
-  const e = new HttpError(429, (quota.plan === 'pro' ? 'usage ceiling reached' : 'free plan budget spent')
-    + ': ' + spent.join(' and ') + ' in the last ' + quota.window_hours + ' hours. '
+  const e = new HttpError(429, (capped
+    ? 'account token cap reached: '
+    : (quota.plan === 'pro' ? 'usage ceiling reached: ' : 'free plan budget spent: '))
+    + spent.join(' and ') + '. '
     + 'It comes back an hour at a time — the first hour frees up in ' + Math.ceil(retry / 60) + ' minute(s). '
-    + (quota.plan === 'pro' ? '' : 'Upgrade for a bigger allowance, or check where you stand at GET /v1/quota.'),
+    + (quota.plan === 'pro' || capped ? '' : 'Upgrade for a bigger allowance, or ')
+    + 'Check where you stand at GET /v1/quota.',
     'quota_exceeded');
   e.retryAfter = retry;
   throw e;

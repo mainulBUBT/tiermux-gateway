@@ -118,12 +118,25 @@ test('the account budget is enforced per account, across its keys', async () => 
   assert.match(body.error.message, /2 requests/, 'the message names the budget that ran out');
   assert.ok(Number(third.headers.get('retry-after')) > 0, 'and says when it starts coming back');
 
-  // A second key on the same account must not hand out a second budget.
+  // A second key on the same account must not hand out a second budget. The
+  // default is one key per account, so the operator raises the ceiling first --
+  // which is also the path that proves the setting is honoured.
+  const adminRes = await app.request('http://t/panel/login', {
+    method: 'POST', headers: FORM, body: new URLSearchParams({ username: 'admin', password: 'password1234' })
+  });
+  const adminCookie = 'tmxg_session=' + adminSessionCapture(adminRes);
+  const raised = await app.request('http://t/panel/api/settings', {
+    method: 'POST', headers: { cookie: adminCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ keys_per_account: '2' })
+  });
+  assert.equal(raised.status, 200);
+
+  const userCookie = 'tmxg_user=' + cookieValue(setCookies(await app.request('http://t/login', {
+    method: 'POST', headers: FORM,
+    body: new URLSearchParams({ email: 'a@example.com', password: 'password123' })
+  })), 'tmxg_user');
   const issued = await app.request('http://t/account/keys', {
-    method: 'POST', headers: { cookie: 'tmxg_user=' + cookieValue(setCookies(await app.request('http://t/login', {
-      method: 'POST', headers: FORM,
-      body: new URLSearchParams({ email: 'a@example.com', password: 'password123' })
-    })), 'tmxg_user') }, body: new URLSearchParams({ name: 'second' })
+    method: 'POST', headers: { cookie: userCookie }, body: new URLSearchParams({ name: 'second' })
   });
   const key = cookieValue(setCookies(issued), 'tmxg_flash');
   assert.match(key || '', /^tmx_/);
@@ -133,6 +146,9 @@ test('the account budget is enforced per account, across its keys', async () => 
     body: JSON.stringify({ model: 'nope/nothing', messages: [{ role: 'user', content: 'hi' }] })
   });
   assert.equal(viaSecond.status, 429, 'the quota is the account\'s, not the key\'s');
+
+  // And put the ceiling back, so the rest of the file sees the shipped default.
+  await repo.setSetting(store, 'keys_per_account', '1');
 });
 
 test('discovery and the quota endpoint do not spend the budget', async () => {

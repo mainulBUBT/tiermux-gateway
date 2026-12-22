@@ -19,13 +19,20 @@ export const ACCESS_DEFAULTS = {
   // Flipping this to '1' turns the public site into a storefront.
   public_signup: '0',
   free_requests_per_day: 5000,
-  free_tokens_per_day: 500000,
+  // The number a visitor is told, and the number the plan enforces. It matches
+  // the account's daily token cap below on a fresh install, so the two figures
+  // a customer can read never disagree.
+  free_tokens_per_day: 1000000,
   // Per IP address, across every account that address uses. Stops one machine
   // from crowding the endpoint without punishing shared offices.
   burst_rpm: 100,
   max_input_tokens: 32000,
   max_output_tokens: 8192,
-  keys_per_account: 5,
+  // ONE key per account. A key is the account's credential, not an allowance:
+  // a second one changes nothing a quota can see (usage is summed per account),
+  // and the CRUD a customer actually needs -- rotate, rename, revoke -- works on
+  // the single key in place. An operator who wants more raises this.
+  keys_per_account: 1,
   // Minor units, the way the payment provider counts money: 900 = $9.00,
   // 500000 = ₦5,000.
   pro_price_minor: 900,
@@ -58,6 +65,24 @@ export const ACCESS_DEFAULTS = {
   // text exactly as the panel saves them.
   band_rules: '[]',
   quality_map: '{}',
+  // ---- account-wide token caps -------------------------------------------
+  // Four rolling windows, each with its own ceiling and its own switch. The cap
+  // is the account's, not the plan's: it is what the operator hands out when the
+  // answer to "how much may one person spend" is a number rather than a plan.
+  // A switch set to '0' lifts that window entirely ("egula uthay fela jabe") --
+  // it is not a zero ceiling, it is no ceiling, and the window stops being
+  // enforced, counted or shown.
+  //
+  // Daily is the one that is on out of the box, at the 1M the storefront
+  // advertises; the shorter and longer ones are opt-in.
+  cap_h5_on: '0',
+  cap_h5_tokens: 0,
+  cap_daily_on: '1',
+  cap_daily_tokens: 1000000,
+  cap_weekly_on: '0',
+  cap_weekly_tokens: 0,
+  cap_monthly_on: '0',
+  cap_monthly_tokens: 0,
   // Credits, in whole credits. Exact rates are a business decision; the shape
   // is { input_per_1k: { band: n }, output_per_1k: { band: n } }.
   credit_rates: '{}',
@@ -76,6 +101,10 @@ const NUMBERS = {
   pro_days: [1, 3650],
   pro_tokens: [0, 100000000000],
   signups_per_hour: [0, 10000],
+  cap_h5_tokens: [0, 1000000000000],
+  cap_daily_tokens: [0, 1000000000000],
+  cap_weekly_tokens: [0, 1000000000000],
+  cap_monthly_tokens: [0, 1000000000000],
   free_pool_reserve_pct: [0, 90],
   pro_included_credits: [0, 100000000],
   free_trial_credits: [0, 100000000]
@@ -93,6 +122,23 @@ function num(raw, fallback, min, max) {
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
 }
+
+// The account token-cap windows, shortest first.
+//
+// `hours` is what the accounting asks for: usage lives in hourly buckets, so
+// every window is a range of whole hours and one query answers all four. The
+// label is what a customer reads next to the meter, the key is what the setting
+// row is called (cap_<key>_tokens / cap_<key>_on).
+//
+// Monthly is 30 days rather than a calendar month: a rolling window has no
+// month boundary to argue about, and the bucket prune keeps 32 days, which is
+// what makes it answerable at all.
+export const CAP_WINDOWS = [
+  { key: 'h5', hours: 5, label: '5 hours', short: '5h' },
+  { key: 'daily', hours: 24, label: '24 hours', short: '24h' },
+  { key: 'weekly', hours: 24 * 7, label: '7 days', short: '7d' },
+  { key: 'monthly', hours: 24 * 30, label: '30 days', short: '30d' }
+];
 
 // The quality bands, strongest first. Public model names are never these --
 // they are internal routing tiers -- but plans are expressed in them.
@@ -163,6 +209,12 @@ export function accessSettings(settings = {}) {
   // routing order, a hosted one gets free-first by default.
   out.free_first_set = settings.free_first !== undefined;
   out.hedge_to_paid = boolStr(settings.hedge_to_paid, ACCESS_DEFAULTS.hedge_to_paid);
+  // Each cap window: on/off is what the operator ticked, the ceiling is a
+  // number they typed. A window switched off keeps its number (so flipping it
+  // back on does not lose it) but gates nothing.
+  for (const w of CAP_WINDOWS) {
+    out['cap_' + w.key + '_on'] = boolStr(settings['cap_' + w.key + '_on'], ACCESS_DEFAULTS['cap_' + w.key + '_on']);
+  }
   out.freeBandList = parseBands(settings.free_bands, ACCESS_DEFAULTS.free_bands, { allowFrontier: false });
   out.proBandList = parseBands(settings.pro_bands, ACCESS_DEFAULTS.pro_bands);
   out.free_bands = out.freeBandList.join(',');
@@ -172,6 +224,34 @@ export function accessSettings(settings = {}) {
   out.quality_map = String(settings.quality_map == null ? ACCESS_DEFAULTS.quality_map : settings.quality_map);
   out.credit_rates = String(settings.credit_rates == null ? ACCESS_DEFAULTS.credit_rates : settings.credit_rates);
   return out;
+}
+
+// The cap windows as they stand, one row per window, enabled or not.
+//
+// `enabled` is the only thing enforcement reads: on but set to 0 means the
+// operator ticked a switch without typing a ceiling, which caps nothing -- the
+// same as leaving it off, and said that way so a meter is never drawn against
+// a limit of zero.
+export function tokenCaps(access) {
+  const a = access || accessSettings({});
+  return CAP_WINDOWS.map((w) => {
+    const on = String(a['cap_' + w.key + '_on'] || '0') === '1';
+    const limit = Number(a['cap_' + w.key + '_tokens']) || 0;
+    return {
+      key: w.key,
+      hours: w.hours,
+      label: w.label,
+      short: w.short,
+      on,
+      limit,
+      enabled: on && limit > 0
+    };
+  });
+}
+
+// Only what is actually enforced: the windows a caller can be stopped by.
+export function activeCaps(access) {
+  return tokenCaps(access).filter((w) => w.enabled);
 }
 
 // The plan actually in effect. A lapsed Pro is Free, and says so everywhere --

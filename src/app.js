@@ -57,7 +57,7 @@ import { installPage, loginPage, dashboardPage } from './panel/pages.js';
 import * as site from './site/pages.js';
 import * as accounts from './accounts.js';
 import * as billing from './billing.js';
-import { accessSettings, planOf, limitsFor, allowedBandsFor } from './plans.js';
+import { accessSettings, planOf, limitsFor, allowedBandsFor, tokenCaps } from './plans.js';
 
 export const VERSION = '0.2.0';
 
@@ -649,7 +649,8 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
         plan: 'operator',
         note: 'this key was issued by the gateway operator and carries no account quota',
         requests: { used: 0, limit: 0 },
-        tokens: { used: 0, limit: 0 }
+        tokens: { used: 0, limit: 0 },
+        caps: []
       });
     }
     const q = await accounts.quotaFor(store, apiKey.account.user, apiKey.account.access);
@@ -659,6 +660,17 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
       window_hours: q.window_hours,
       requests: q.requests,
       tokens: q.tokens,
+      // The account's own ceilings over 5h / 24h / 7d / 30d. A window the
+      // operator switched off reports enabled:false and limit:0, so a client
+      // can draw only the meters that actually gate it.
+      caps: q.windows.map((w) => ({
+        window: w.short,
+        hours: w.hours,
+        label: w.label,
+        enabled: w.enabled,
+        limit: w.limit,
+        used: w.used
+      })),
       max_input_tokens: q.max_input_tokens,
       max_output_tokens: q.max_output_tokens
     });
@@ -1063,6 +1075,52 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     if (!user) return c.redirect('/login');
     try {
       await accounts.revokeKey(store, user.id, c.req.param('id'));
+      bump('keys');
+    } catch (err) {
+      return c.redirect('/account?error=' + encodeURIComponent(err.message), 303);
+    }
+    return c.redirect('/account', 303);
+  });
+
+  // The rest of the key's CRUD, on the one key an account holds.
+  //
+  // Rename and delete are ordinary account actions; rotate is the one that
+  // carries a secret, so it rides the same one-redirect flash cookie the create
+  // path uses and the new value is shown exactly once.
+  app.post('/account/keys/:id/rename', async (c) => {
+    const store = c.get('store');
+    const user = await accounts.currentUser(store, c.req.raw);
+    if (!user) return c.redirect('/login');
+    const form = await c.req.parseBody();
+    try {
+      await accounts.renameKey(store, user.id, c.req.param('id'), form.name);
+      bump('keys');
+    } catch (err) {
+      return c.redirect('/account?error=' + encodeURIComponent(err.message), 303);
+    }
+    return c.redirect('/account', 303);
+  });
+
+  app.post('/account/keys/:id/rotate', async (c) => {
+    const store = c.get('store');
+    const user = await accounts.currentUser(store, c.req.raw);
+    if (!user) return c.redirect('/login');
+    try {
+      const issued = await accounts.rotateKey(store, user.id, c.req.param('id'));
+      c.header('set-cookie', accounts.flashCookie(issued.key, isSecureRequest(c.req)));
+      bump('keys');
+      return c.redirect('/account', 303);
+    } catch (err) {
+      return c.redirect('/account?error=' + encodeURIComponent(err.message), 303);
+    }
+  });
+
+  app.post('/account/keys/:id/delete', async (c) => {
+    const store = c.get('store');
+    const user = await accounts.currentUser(store, c.req.raw);
+    if (!user) return c.redirect('/login');
+    try {
+      await accounts.deleteKey(store, user.id, c.req.param('id'));
       bump('keys');
     } catch (err) {
       return c.redirect('/account?error=' + encodeURIComponent(err.message), 303);
@@ -1700,11 +1758,15 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
       'max_input_tokens', 'max_output_tokens', 'keys_per_account', 'pro_price_minor',
       'pro_currency', 'pro_days', 'pro_tokens', 'signups_per_hour',
       'free_bands', 'pro_bands', 'free_pool_reserve_pct', 'paid_daily_usd_cap',
-      'band_rules', 'quality_map', 'credit_rates', 'pro_included_credits', 'free_trial_credits']) {
+      'band_rules', 'quality_map', 'credit_rates', 'pro_included_credits', 'free_trial_credits',
+      // The account cap windows. Each is a ceiling (cap_<window>_tokens) and a
+      // switch (cap_<window>_on); switched off, the window is lifted entirely.
+      'cap_h5_tokens', 'cap_daily_tokens', 'cap_weekly_tokens', 'cap_monthly_tokens']) {
       if (body[key] === undefined) continue;
       await repo.setSetting(store, key, String(body[key]).trim());
     }
-    for (const key of ['hosted_mode', 'public_model_aliases', 'free_first', 'hedge_to_paid']) {
+    for (const key of ['hosted_mode', 'public_model_aliases', 'free_first', 'hedge_to_paid',
+      'cap_h5_on', 'cap_daily_on', 'cap_weekly_on', 'cap_monthly_on']) {
       if (body[key] === undefined) continue;
       await repo.setSetting(store, key, (body[key] === '1' || body[key] === true) ? '1' : '0');
     }
@@ -4110,7 +4172,9 @@ function catalogStats(cfg, settings) {
 // secret, replaced by whether one exists.
 function accessPayload(a) {
   const { paystack_secret, ...rest } = a;
-  return { ...rest, paystack_configured: !!paystack_secret };
+  // The cap windows, resolved the way enforcement resolves them, so the panel
+  // draws a switch that is on only when a ceiling is actually being applied.
+  return { ...rest, caps: tokenCaps(a), paystack_configured: !!paystack_secret };
 }
 
 // Who is asking. Cloudflare sets cf-connecting-ip; a reverse proxy in front of

@@ -649,7 +649,7 @@ in one cliff at midnight):
 | | Free | Pro |
 | --- | --- | --- |
 | Requests | 5,000 / 24h | none |
-| Tokens (in + out) | 500,000 / 24h | 30,000,000 / 30d |
+| Tokens (in + out) | 1,000,000 / 24h | 30,000,000 / 30d |
 | Burst per IP address | 100 / min | 100 / min |
 | Input per request | 32,000 | 32,000 |
 | Output per request | 8,192 — applied whether or not `max_tokens` was set | 8,192 |
@@ -664,7 +664,19 @@ list would otherwise eat the quota it needs to work.
 
 The per-key budget idea was deliberately not used: minting a key is instant, so
 a per-key allowance is resettable in about ten seconds. Keys are credentials,
-not allowances.
+not allowances. For the same reason an account gets **one key**: rename it, or
+rotate it to mint a new secret, or delete it and make another — adding a second
+key would be adding a second allowance. `keys_per_account` under
+**Settings → Access** raises the ceiling if you want more.
+
+**Account token caps** sit on top of the plan budget and apply to Free and Pro
+alike: four rolling windows — 5 hours, 24 hours, 7 days, 30 days — each with its
+own ceiling and its own switch. The 24-hour window ships at 1,000,000 tokens and
+the other three are lifted, which is the state a fresh install should be in.
+Unticking a window lifts it entirely rather than setting it to zero (the number
+is kept, so ticking it again restores it), and a window ticked on with `0` caps
+nothing. A refused request says which window ran out, and `/v1/quota` reports
+all four so a client can see the lifted ones too.
 
 **Pro** is prepaid days and never renews itself; buying again extends from
 whatever is left. Paystack (card and M-Pesa on one account) is wired up: paste
@@ -675,8 +687,10 @@ callback URL is verified server-side, and the signed webhook covers a buyer who
 closes the tab. An operator can also grant Pro by hand on the **Users** tab,
 which is how a bank transfer or a comp is handled.
 
-**Signups are open by default** (`public_signup`), because handing out keys is
-the point of this mode. Switch it off under Settings → Access and keys are
+**Signups are closed by default** (`public_signup = '0'`): a gateway that has
+just been installed has no catalog to sell yet and should not look like a shop.
+Open them under Settings → Access — handing out keys is the point of this
+mode. Switch it off under Settings → Access and keys are
 issued only from Connect, or per account on Users.
 
 ## Operating it

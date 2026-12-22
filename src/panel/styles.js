@@ -356,6 +356,23 @@ label.field { display:flex; flex-direction:column; gap:5px; font-size:12.5px; fo
 .hint { margin:0; font-size:12.5px; color:var(--text-muted); line-height:1.6; }
 .hint.tight { margin-top:9px; }
 
+/* ---------- account token caps (Settings -> Access) ----------
+   Four windows side by side, each a switch and a ceiling. A window that is
+   lifted keeps its card and its number but reads as inactive: it is off, not
+   deleted, so the operator can put it back without retyping the figure. */
+.capgrid { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:11px; }
+@media (max-width:1100px){ .capgrid { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+@media (max-width:560px){ .capgrid { grid-template-columns:1fr; } }
+.capcell { border:1px solid var(--border-strong); border-radius:var(--radius-lg); padding:12px 13px; background:var(--surface); transition:opacity var(--speed), border-color var(--speed), background var(--speed); }
+.capcell.off { background:var(--surface-sunken, transparent); border-style:dashed; opacity:.72; }
+.capcell.off:focus-within { opacity:1; }
+.caprow { display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12.5px; font-weight:600; color:var(--text); }
+.caprow input { width:auto; flex:0 0 auto; }
+.capname { letter-spacing:-.01em; }
+.capcell label.field { margin-top:10px; }
+.capcell label.field input { font-family:var(--mono); font-size:13px; }
+.capnow { font-size:11.5px; color:var(--text-faint); font-family:var(--mono); letter-spacing:.01em; }
+
 /* ---------- toolbar (search + filters) ---------- */
 .toolbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .search { display:flex; align-items:center; gap:9px; padding:0 12px; border:1px solid var(--border-strong); border-radius:8px; background:var(--surface); flex:1 1 260px; max-width:380px; }

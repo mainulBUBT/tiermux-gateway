@@ -6,3 +6,4 @@ node_modules/
 .DS_Store
 # wrangler --dry-run --outdir scratch; scripts/package.mjs removes it after building
 dist/build/
+/shots/

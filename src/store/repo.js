@@ -731,6 +731,24 @@ export async function listUserKeys(store, userId) {
   );
 }
 
+// A customer can rename their key without it becoming a different credential.
+export async function renameApiKey(store, id, name) {
+  invalidateHot(store, 'auth');
+  const r = await store.run('UPDATE api_keys SET name = ? WHERE id = ?', [String(name || '').slice(0, 80) || 'key', id]);
+  return r.changes > 0;
+}
+
+// Deleting an account's key removes the credential AND its ownership row: a
+// revoked key is kept (it is a record of what existed and the panel can still
+// see it), but a key the customer chose to delete should leave nothing behind
+// that a new key id could inherit.
+export async function deleteUserKey(store, id) {
+  invalidateHot(store, 'auth');
+  await store.run('DELETE FROM key_owners WHERE api_key_id = ?', [id]);
+  const r = await store.run('DELETE FROM api_keys WHERE id = ?', [id]);
+  return r.changes > 0;
+}
+
 // One query for the panel's user table rather than one per row.
 export async function keyCountsByUser(store) {
   const rows = await store.all(
@@ -779,6 +797,44 @@ export async function accountUsageWindow(store, userId, windowHours) {
     // coming back, which is what a 429's Retry-After should say.
     oldest: (row && row.oldest) || null
   };
+}
+
+// Several rolling windows in one round trip.
+//
+// Every account is checked against its cap windows (5h / 24h / 7d / 30d), and
+// every inference request runs that check: four separate scans of the same rows
+// would be four times the storage reads on the hot path for one answer.
+// Conditional aggregation keeps it to a single statement, and the widest window
+// is the only range the WHERE clause needs -- the narrower ones are filtered
+// inside it.
+export async function accountUsageWindows(store, userId, hoursList) {
+  const list = [...new Set((hoursList || []).map((h) => Math.round(Number(h) || 0)))].filter((h) => h > 0);
+  if (!list.length) return [];
+  const nowMs = clockNow();
+  const parts = [];
+  const params = [];
+  let widest = null;
+  list.forEach((hours, i) => {
+    const since = hourKey(nowMs - hours * 3600000);
+    if (!widest || since < widest) widest = since;
+    parts.push(`COALESCE(SUM(CASE WHEN hour >= ? THEN requests ELSE 0 END), 0) AS r${i}`);
+    parts.push(`COALESCE(SUM(CASE WHEN hour >= ? THEN prompt_tokens + completion_tokens ELSE 0 END), 0) AS t${i}`);
+    parts.push(`MIN(CASE WHEN hour >= ? THEN hour END) AS o${i}`);
+    params.push(since, since, since);
+  });
+  params.push(userId, widest);
+  const row = await store.first(
+    `SELECT ${parts.join(', ')} FROM account_usage WHERE user_id = ? AND hour >= ?`,
+    params
+  );
+  return list.map((hours, i) => ({
+    hours,
+    requests: (row && row['r' + i]) | 0,
+    tokens: (row && row['t' + i]) | 0,
+    // The bucket that leaves this window first: when the ceiling starts to
+    // lift, which is what a 429's Retry-After promises.
+    oldest: (row && row['o' + i]) || null
+  }));
 }
 
 export async function accountUsageByUser(store, windowHours) {

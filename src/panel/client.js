@@ -3645,6 +3645,7 @@ export const CLIENT = String.raw`
     var access = d.access || {};
     var active = users.filter(function (u) { return u.usage && u.usage.requests > 0; }).length;
     var paid = users.filter(function (u) { return u.plan === 'pro'; }).length;
+    var caps = (access.caps || []).filter(function (c) { return c.enabled; });
     var total = d.users_total || users.length;
 
     var h = pageHead('Users',
@@ -3663,6 +3664,9 @@ export const CLIENT = String.raw`
       kv('Signups', access.public_signup === '1'
         ? 'open — ' + esc(d.site ? d.site.origin : '') + '/signup issues a key to anyone who asks'
         : 'closed — keys are issued from Connect only') +
+      kv('Token caps', caps.length
+        ? caps.map(function (c) { return fmtTokens(c.limit) + ' / ' + esc(c.label); }).join(' · ') + ' — every account, whatever its plan'
+        : 'all lifted — no account-wide ceiling is being enforced') +
       kv('Payments', access.paystack_configured
         ? 'Paystack configured · ' + esc(access.pro_currency) + ' ' + fmt(access.pro_price_minor) + ' minor units per ' + fmt(access.pro_days) + ' days'
         : 'not configured — Pro is granted by hand below') +
@@ -3804,6 +3808,26 @@ export const CLIENT = String.raw`
         numField('keysPerAccount', 'Keys per account', a.keys_per_account) +
         '</div>' +
         '<p class="hint tight">A rolling window, not a calendar day: capacity comes back an hour at a time. The token budget is prompt and completion together, summed across every key on the account. The output ceiling applies whether or not the caller sets <code class="inline">max_tokens</code>.</p></div></div>';
+
+      // Account-level token caps: four windows, each with its own switch.
+      // This is the panel surface for the one number an operator is most often
+      // asked to change ("how much may one account spend"), and it is here --
+      // not buried in a plan -- because a cap applies to every account, free or
+      // Pro, and is lifted by unticking the window rather than setting it to 0.
+      var caps = a.caps || [];
+      h += '<div class="panel"><div class="panel-head"><h3>Token caps</h3><span class="eyebrow">per account · 5h / daily / weekly / monthly</span></div><div class="panel-pad" style="padding-top:0">';
+      h += '<div class="capgrid">' + caps.map(function (c) {
+        return '<div class="capcell' + (c.enabled ? '' : ' off') + '">' +
+          '<label class="caprow">' +
+          '<input type="checkbox" class="captoggle" id="capOn_' + esc(c.key) + '" data-cap="' + esc(c.key) + '" style="width:auto"' + (c.on ? ' checked' : '') + '>' +
+          '<span class="capname">' + esc(c.label) + '</span>' +
+          '</label>' +
+          '<label class="field" style="margin:0">Tokens<input id="capTok_' + esc(c.key) + '" value="' + esc(c.limit || '') + '" inputmode="numeric" placeholder="0 = no cap">' +
+          '<span class="capnow">' + (c.enabled ? 'on · ' + fmtTokens(c.limit) + ' per account' : 'lifted — not enforced') + '</span></label>' +
+          '</div>';
+      }).join('') + '</div>';
+      h += '<p class="hint tight" style="margin-top:12px"><strong>These are account caps, not plan budgets.</strong> Every account is measured against them whatever its plan, summed over every key it holds, and the request is refused with a <code class="inline">429</code> naming the window that ran out. Untick a window and it is <strong>lifted</strong>: it stops being enforced, counted or shown on the account page — the number you typed is kept, so ticking it again restores it. A window switched on with <code class="inline">0</code> caps nothing. All four are rolling windows ending now, so capacity returns an hour at a time rather than at midnight.</p></div>';
+      h += '</div>';
 
       h += '<div class="panel"><div class="panel-head"><h3>Pro plan</h3><span class="eyebrow">prepaid, no renewal</span></div><div class="panel-pad" style="padding-top:0">' +
         '<div class="row-form">' +
@@ -5100,10 +5124,35 @@ export const CLIENT = String.raw`
             return load();
           }));
     });
+    // Ticking or unticking a cap window redraws its cell at once: the operator
+    // is deciding whether a ceiling applies at all, and should see "lifted"
+    // appear under the number rather than only after a save.
+    function paintCap(cell) {
+      var box = cell.querySelector('.captoggle');
+      var field = cell.querySelector('.field input');
+      var now = cell.querySelector('.capnow');
+      var on = !!(box && box.checked);
+      var n = Number((field && field.value || '').replace(/[^0-9]/g, '')) || 0;
+      cell.classList.toggle('off', !on);
+      if (!now) return;
+      now.textContent = !on ? 'lifted — not enforced'
+        : n ? 'on · ' + fmtTokens(n) + ' per account'
+        : 'on · no ceiling typed, so nothing is capped';
+    }
+    ['change', 'input'].forEach(function (kind) {
+      document.addEventListener(kind, function (e) {
+        var cell = e.target.closest && e.target.closest('.capcell');
+        if (cell) paintCap(cell);
+      });
+    });
     on('btnSaveAccess', 'click', function () {
       var pub = document.getElementById('publicSignup');
       var hosted = document.getElementById('hostedMode');
       var aliases = document.getElementById('publicAliases');
+      function capOn(key) {
+        var el = document.getElementById('capOn_' + key);
+        return el && el.checked ? '1' : '0';
+      }
       run(document.getElementById('btnSaveAccess'),
         api('/panel/api/settings', { method: 'POST', body: {
           site_name: val('siteName'),
@@ -5120,6 +5169,13 @@ export const CLIENT = String.raw`
           pro_currency: val('proCurrency'),
           pro_days: val('proDays'),
           pro_tokens: val('proTokens'),
+          // Each cap window sends its own ceiling and its own switch: unticking
+          // the switch is what lifts a window, and the number is kept so
+          // ticking it again restores the old ceiling.
+          cap_h5_on: capOn('h5'), cap_h5_tokens: val('capTok_h5'),
+          cap_daily_on: capOn('daily'), cap_daily_tokens: val('capTok_daily'),
+          cap_weekly_on: capOn('weekly'), cap_weekly_tokens: val('capTok_weekly'),
+          cap_monthly_on: capOn('monthly'), cap_monthly_tokens: val('capTok_monthly'),
           paystack_secret: val('paystackSecret')
         } }).then(function () { toast('Access settings saved'); return load(); }));
     });

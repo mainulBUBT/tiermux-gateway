@@ -259,6 +259,67 @@ service that declares `rpm`/`rpd` carries a quota badge on its Services row
   create key → first inference, with **zero provider keys configured**.
 - 44 tests pass.
 
+## Prism-first site, one key, account token caps (2026-12-22)
+
+Three things a customer meets in their first five minutes: the front page, the
+account page, and the one key on it. All three were rewritten around the same
+idea -- `prism` is a *model*, and the pool behind it is the product.
+
+### Done and tested
+
+- **The front page sells one name.** The hero is a request (`"model": "prism"`),
+  a prism plate, and two lanes of model chips -- frontier and open-weight --
+  with beams the page draws between them at load and on resize. Everything below
+  explains the two families, the three bands, the four-step request path and the
+  four protocols. Vendor names appear only when `hosted_mode = '0'`; a hosted
+  install shows capability chips instead.
+- **The storefront is honest by default.** An install with no catalog or with
+  `public_signup = '0'` shows a private-gateway page (no counts, no signup CTA,
+  no vendor chips) instead of a shop with nothing on the shelves.
+- **One key per account, full CRUD.** `keys_per_account` defaults to 1.
+  `POST /account/keys/:id/rename` (trimmed to 40 chars), `.../rotate` (mints the
+  replacement *before* revoking the old one, so an account is never keyless for
+  an instant, and shows the new secret once through the flash cookie) and
+  `.../delete` (hard delete of the key and its ownership row). Creating a second
+  key while at the ceiling answers with the rotate hint rather than a bare error.
+- **Account token caps.** `ACCESS_DEFAULTS` carries four windows -- 5h, 24h,
+  7d, 30d -- each with an `on` switch and a ceiling (`cap_<window>_on`,
+  `cap_<window>_tokens`, 1,000,000 on the daily window by default, the rest
+  lifted). `tokenCaps()`/`activeCaps()` in `plans.js` are the single source of
+  truth for both the panel and the enforcement path.
+  - Caps are per account (summed over every key) and apply to Free and Pro
+    alike. A window switched off is **lifted**, not zeroed: the number is kept
+    so re-ticking restores it, and the account page and `/v1/quota` both say so.
+  - A window switched on with `0` caps nothing.
+  - Enforcement is one conditional-aggregation query
+    (`repo.accountUsageWindows`) for every window at once, so the hot path stays
+    a single storage read. `Retry-After` is the oldest bucket in the violated
+    window plus one hour -- capacity returns hourly, not at midnight.
+  - 429 message: `account token cap reached: 1M tokens in the last 24 hours`.
+- **Panel.** Settings → Access carries a four-cell "Token caps" grid (tick to
+  enforce, untick to lift, `0` = no cap, live status per cell); the Users tab
+  reports which caps are being enforced. Keys per account is editable there too.
+- **Docs and pricing** render the same constants: the pricing table shows each
+  window with `enforced`/`lifted`, and `/v1/quota` documents its `caps` array
+  (lifted windows report `enabled: false, limit: 0`).
+- **Tests:** `test/token-caps.test.js` (9 tests) covers on/off resolution, the
+  1M daily default, a violated cap naming its window, lifting a window, a 5-hour
+  window forgetting what a 30-day window remembers, the `caps` array in
+  `/v1/quota`, and the key CRUD (including that another account cannot touch a
+  key id it does not own). `test/accounts.test.js` now proves the budget is the
+  account's by raising the ceiling, issuing a second key and watching it inherit
+  the spent budget. 437 tests pass.
+
+### Verified by measurement, not by eye
+
+Layout was checked with headless Chrome by injecting a probe that reports
+bounding boxes and every element wider than the viewport, at 1440 / 768 / 390:
+no horizontal overflow on `/`, `/pricing`, `/models`, `/signup` or `/account`,
+three beams drawn on the hero, lanes stacking under 640. Two real bugs came out
+of it: a `pre` curl sample and the key card's flex rows each forced a grid column
+past a phone screen (`min-width: 0` on the grid items), and the docs tables
+scrolled the whole body sideways (each table now scrolls itself under 640).
+
 ---
 
 ## Bugs found while building, and fixed
