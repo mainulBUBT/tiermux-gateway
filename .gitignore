@@ -7,3 +7,6 @@ node_modules/
 # wrangler --dry-run --outdir scratch; scripts/package.mjs removes it after building
 dist/build/
 /shots/
+
+# WorkBuddy AI local tool state
+.workbuddy-ai/
