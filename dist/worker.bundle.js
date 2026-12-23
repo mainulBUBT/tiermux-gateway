@@ -3370,8 +3370,65 @@ CREATE INDEX IF NOT EXISTS credit_ledger_user ON credit_ledger (user_id, ts);
 CREATE INDEX IF NOT EXISTS credit_ledger_ref ON credit_ledger (ref);
 `;
 
+// src/store/migrations/0011_key_pool.js
+var key_pool_exports = {};
+__export(key_pool_exports, {
+  id: () => id11,
+  sql: () => sql11
+});
+var id11 = "0011_key_pool";
+var sql11 = `
+CREATE TABLE IF NOT EXISTS provider_keys_pool (
+  id             TEXT PRIMARY KEY,
+  provider_id    TEXT NOT NULL,
+  secret         TEXT NOT NULL,
+  fingerprint    TEXT NOT NULL DEFAULT '',
+  label          TEXT NOT NULL DEFAULT '',
+  off            INTEGER NOT NULL DEFAULT 0,
+  why            TEXT NOT NULL DEFAULT '',
+  auto           INTEGER NOT NULL DEFAULT 0,
+  retry_at       TEXT NOT NULL DEFAULT '',
+  tries          INTEGER NOT NULL DEFAULT 0,
+  account        TEXT NOT NULL DEFAULT '',
+  expires_at     TEXT NOT NULL DEFAULT '',
+  position       INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL,
+  last_used_at   TEXT,
+  request_count  INTEGER NOT NULL DEFAULT 0,
+  prompt_tokens  INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS provider_keys_pool_provider ON provider_keys_pool (provider_id, position, created_at);
+CREATE INDEX IF NOT EXISTS provider_keys_pool_fingerprint ON provider_keys_pool (provider_id, fingerprint);
+
+INSERT OR IGNORE INTO provider_keys_pool
+  (id, provider_id, secret, fingerprint, label, off, why, auto, retry_at, tries,
+   account, expires_at, position, created_at, updated_at)
+SELECT
+  'pk_' || lower(hex(randomblob(8))),
+  pk.provider_id,
+  CASE WHEN je.type = 'object' THEN COALESCE(json_extract(je.value, '$.v'), '') ELSE CAST(je.value AS TEXT) END,
+  '',
+  CASE WHEN je.type = 'object' THEN COALESCE(json_extract(je.value, '$.label'), '') ELSE '' END,
+  CASE WHEN je.type = 'object' AND COALESCE(json_extract(je.value, '$.off'), 0) THEN 1 ELSE 0 END,
+  CASE WHEN je.type = 'object' THEN COALESCE(json_extract(je.value, '$.why'), '') ELSE '' END,
+  CASE WHEN je.type = 'object' AND COALESCE(json_extract(je.value, '$.auto'), 0) THEN 1 ELSE 0 END,
+  CASE WHEN je.type = 'object' THEN COALESCE(json_extract(je.value, '$.retry_at'), '') ELSE '' END,
+  CASE WHEN je.type = 'object' THEN COALESCE(json_extract(je.value, '$.tries'), 0) ELSE 0 END,
+  CASE WHEN je.type = 'object' THEN COALESCE(json_extract(je.value, '$.account'), '') ELSE '' END,
+  CASE WHEN je.type = 'object' THEN COALESCE(json_extract(je.value, '$.expires_at'), '') ELSE '' END,
+  CAST(je.key AS INTEGER),
+  pk.updated_at,
+  pk.updated_at
+FROM provider_keys pk, json_each(pk.keys) je
+WHERE CASE WHEN json_valid(pk.keys) THEN json_type(pk.keys) END = 'array'
+  AND NOT EXISTS (SELECT 1 FROM provider_keys_pool p WHERE p.provider_id = pk.provider_id)
+  AND (CASE WHEN je.type = 'object' THEN COALESCE(json_extract(je.value, '$.v'), '') ELSE CAST(je.value AS TEXT) END) <> '';
+`;
+
 // src/store/migrations/index.js
-var MIGRATIONS = [init_exports, routing_state_exports, request_log_profile_exports, request_log_usage_exports, accounts_exports, request_log_throughput_exports, request_log_client_exports, quota_learned_exports, paid_spend_exports, credits_exports];
+var MIGRATIONS = [init_exports, routing_state_exports, request_log_profile_exports, request_log_usage_exports, accounts_exports, request_log_throughput_exports, request_log_client_exports, quota_learned_exports, paid_spend_exports, credits_exports, key_pool_exports];
 
 // src/store/interface.js
 var STORE_METHODS = ["all", "first", "run", "exec", "batch"];
@@ -3388,16 +3445,16 @@ __name(assertStore, "assertStore");
 // src/store/d1-store.js
 function createD1Store(db) {
   return assertStore({
-    async all(sql11, params = []) {
-      const r = await db.prepare(sql11).bind(...params).all();
+    async all(sql12, params = []) {
+      const r = await db.prepare(sql12).bind(...params).all();
       return r.results || [];
     },
-    async first(sql11, params = []) {
-      const r = await db.prepare(sql11).bind(...params).first();
+    async first(sql12, params = []) {
+      const r = await db.prepare(sql12).bind(...params).first();
       return r || null;
     },
-    async run(sql11, params = []) {
-      const r = await db.prepare(sql11).bind(...params).run();
+    async run(sql12, params = []) {
+      const r = await db.prepare(sql12).bind(...params).run();
       return { changes: r.meta && r.meta.changes || 0 };
     },
     async exec(sqlText) {
@@ -3465,6 +3522,29 @@ function alreadyApplied(e) {
   return /duplicate column name|already exists/i.test(msg);
 }
 __name(alreadyApplied, "alreadyApplied");
+
+// src/lib/keyfp.js
+function keyFingerprint(value) {
+  const s = String(value == null ? "" : value);
+  if (!s) return "keyless";
+  let a = 2166136261;
+  let b = (2654435769 ^ s.length) >>> 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    a = Math.imul(a ^ ch, 16777619) >>> 0;
+    b = Math.imul(b + ch, 2246822519) >>> 0;
+  }
+  return "k_" + a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0");
+}
+__name(keyFingerprint, "keyFingerprint");
+function newKeyId() {
+  const b = new Uint8Array(8);
+  crypto.getRandomValues(b);
+  let hex = "";
+  for (let i = 0; i < b.length; i++) hex += b[i].toString(16).padStart(2, "0");
+  return "pk_" + hex;
+}
+__name(newKeyId, "newKeyId");
 
 // src/store/repo.js
 var now = /* @__PURE__ */ __name(() => (/* @__PURE__ */ new Date()).toISOString(), "now");
@@ -3602,82 +3682,298 @@ function normalizePool(raw2) {
   return { keys, meta };
 }
 __name(normalizePool, "normalizePool");
-function poolEntries(keys, meta) {
-  const bare = !meta || !meta.some((m) => m && (m.label || m.off || m.account || m.expires_at));
-  if (bare) return keys.slice();
-  return keys.map((v, i) => {
-    const m = meta[i] || {};
-    const entry = { v, label: m.label || "", off: !!m.off, why: m.why || "" };
-    if (entry.off && m.auto) {
-      entry.auto = true;
-      entry.retry_at = m.retry_at || "";
-      entry.tries = m.tries | 0;
-    }
-    if (m.account) entry.account = m.account;
-    if (m.expires_at) entry.expires_at = m.expires_at;
-    return entry;
-  });
+function rowMeta(r) {
+  const off2 = !!r.off;
+  const m = {
+    label: String(r.label || "").trim().slice(0, 40),
+    off: off2,
+    why: off2 ? String(r.why || "").slice(0, 60) : "",
+    auto: off2 && !!r.auto,
+    retry_at: off2 && r.auto ? String(r.retry_at || "") : "",
+    tries: off2 && r.auto ? Math.max(0, r.tries | 0) : 0
+  };
+  if (r.account) m.account = String(r.account).slice(0, 60);
+  if (r.expires_at) m.expires_at = String(r.expires_at);
+  return m;
 }
-__name(poolEntries, "poolEntries");
+__name(rowMeta, "rowMeta");
+function keyColumns(secret, m) {
+  const meta = m || {};
+  const off2 = !!meta.off;
+  return {
+    secret: String(secret),
+    fingerprint: keyFingerprint(secret),
+    label: String(meta.label || "").trim().slice(0, 40),
+    off: off2 ? 1 : 0,
+    why: off2 ? String(meta.why || "").slice(0, 60) : "",
+    auto: off2 && meta.auto ? 1 : 0,
+    retry_at: off2 && meta.auto ? String(meta.retry_at || "") : "",
+    tries: off2 && meta.auto ? Math.max(0, meta.tries | 0) : 0,
+    account: String(meta.account || "").slice(0, 60),
+    expires_at: String(meta.expires_at || "")
+  };
+}
+__name(keyColumns, "keyColumns");
+var POOL_COLS = "id, provider_id, secret, fingerprint, label, off, why, auto, retry_at, tries, account, expires_at, position, created_at, updated_at, last_used_at, request_count, prompt_tokens, completion_tokens";
 async function listProviderKeys(store) {
   const h = hotOf(store);
   const nowMs = clockNow();
   if (!fresh(h.keys, nowMs)) {
     await once2(h, "keys", async () => {
-      const rows = await store.all("SELECT provider_id, keys, updated_at FROM provider_keys", []);
-      h.keys = {
-        at: clockNow(),
-        value: rows.map((r) => {
-          const pool = normalizePool(safeParse(r.keys, []));
-          return { provider_id: r.provider_id, keys: pool.keys, meta: pool.meta, updated_at: r.updated_at };
-        })
-      };
+      const rows = await store.all("SELECT " + POOL_COLS + " FROM provider_keys_pool ORDER BY provider_id, position, created_at, id", []);
+      const grouped = /* @__PURE__ */ new Map();
+      for (const r of rows) {
+        let p = grouped.get(r.provider_id);
+        if (!p) {
+          p = { provider_id: r.provider_id, keys: [], meta: [], ids: [], updated_at: r.updated_at };
+          grouped.set(r.provider_id, p);
+        }
+        p.keys.push(String(r.secret));
+        p.meta.push(rowMeta(r));
+        p.ids.push(String(r.id));
+        if (r.updated_at && (!p.updated_at || r.updated_at > p.updated_at)) p.updated_at = r.updated_at;
+      }
+      h.keys = { at: clockNow(), value: [...grouped.values()] };
     });
   }
-  return h.keys.value.map((r) => ({ ...r, keys: r.keys.slice(), meta: r.meta.map((m) => ({ ...m })) }));
+  return h.keys.value.map((r) => ({ ...r, keys: r.keys.slice(), meta: r.meta.map((m) => ({ ...m })), ids: r.ids.slice() }));
 }
 __name(listProviderKeys, "listProviderKeys");
+async function poolRows(store, providerId) {
+  return store.all("SELECT " + POOL_COLS + " FROM provider_keys_pool WHERE provider_id = ? ORDER BY position, created_at, id", [providerId]);
+}
+__name(poolRows, "poolRows");
 async function putProviderKeys(store, providerId, keys, meta) {
   invalidateHot(store, "keys");
   const pool = normalizePool(keys);
   const carried = meta && meta.length ? pool.keys.map((v, i) => ({ ...pool.meta[i], ...meta[i] || {} })) : pool.meta;
+  const existing = await poolRows(store, providerId);
   if (!pool.keys.length) {
-    await store.run("DELETE FROM provider_keys WHERE provider_id = ?", [providerId]);
-    return;
+    if (existing.length) await store.run("DELETE FROM provider_keys_pool WHERE provider_id = ?", [providerId]);
+    return [];
   }
-  await store.run(
-    `INSERT INTO provider_keys (provider_id, keys, updated_at) VALUES (?, ?, ?)
-     ON CONFLICT(provider_id) DO UPDATE SET keys = excluded.keys, updated_at = excluded.updated_at`,
-    [providerId, JSON.stringify(poolEntries(pool.keys, carried)), now()]
-  );
+  const bySecret = /* @__PURE__ */ new Map();
+  for (const r of existing) {
+    const list = bySecret.get(r.secret) || [];
+    list.push(r.id);
+    bySecret.set(r.secret, list);
+  }
+  const kept = /* @__PURE__ */ new Set();
+  const stmts = [];
+  const nowIso = now();
+  const ids = [];
+  for (let i = 0; i < pool.keys.length; i++) {
+    const cols = keyColumns(pool.keys[i], carried[i]);
+    const reusable = bySecret.get(cols.secret);
+    const id12 = reusable && reusable.length ? reusable.shift() : newKeyId();
+    ids.push(id12);
+    kept.add(id12);
+    if (existing.some((r) => r.id === id12)) {
+      stmts.push({
+        sql: `UPDATE provider_keys_pool SET secret = ?, fingerprint = ?, label = ?, off = ?, why = ?,
+                auto = ?, retry_at = ?, tries = ?, account = ?, expires_at = ?, position = ?, updated_at = ?
+              WHERE id = ?`,
+        params: [
+          cols.secret,
+          cols.fingerprint,
+          cols.label,
+          cols.off,
+          cols.why,
+          cols.auto,
+          cols.retry_at,
+          cols.tries,
+          cols.account,
+          cols.expires_at,
+          i,
+          nowIso,
+          id12
+        ]
+      });
+    } else {
+      stmts.push({
+        sql: `INSERT INTO provider_keys_pool
+                (id, provider_id, secret, fingerprint, label, off, why, auto, retry_at, tries,
+                 account, expires_at, position, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          id12,
+          providerId,
+          cols.secret,
+          cols.fingerprint,
+          cols.label,
+          cols.off,
+          cols.why,
+          cols.auto,
+          cols.retry_at,
+          cols.tries,
+          cols.account,
+          cols.expires_at,
+          i,
+          nowIso,
+          nowIso
+        ]
+      });
+    }
+  }
+  for (const r of existing) {
+    if (!kept.has(r.id)) stmts.push({ sql: "DELETE FROM provider_keys_pool WHERE id = ?", params: [r.id] });
+  }
+  await store.batch(stmts);
+  return ids;
 }
 __name(putProviderKeys, "putProviderKeys");
+async function addProviderKey(store, providerId, entry) {
+  invalidateHot(store, "keys");
+  const raw2 = typeof entry === "string" ? { value: entry } : entry || {};
+  const secret = String(raw2.value != null ? raw2.value : raw2.v != null ? raw2.v : raw2.secret || "").trim();
+  if (!secret) return null;
+  const existing = await poolRows(store, providerId);
+  const same = existing.find((r) => String(r.secret) === secret);
+  if (same) {
+    const patch = {};
+    if (raw2.label !== void 0) patch.label = raw2.label;
+    if (raw2.account !== void 0) patch.account = raw2.account;
+    if (raw2.expires_at !== void 0) patch.expires_at = raw2.expires_at;
+    const row = Object.keys(patch).length ? await updateProviderKey(store, providerId, same.id, patch) : same;
+    return { id: same.id, created: false, row: row || same };
+  }
+  const id12 = newKeyId();
+  const cols = keyColumns(secret, {
+    label: raw2.label,
+    off: raw2.off,
+    why: raw2.why,
+    auto: raw2.auto,
+    retry_at: raw2.retry_at,
+    tries: raw2.tries,
+    account: raw2.account,
+    expires_at: raw2.expires_at
+  });
+  const position = existing.reduce((max, r) => Math.max(max, Number(r.position) || 0), -1) + 1;
+  const nowIso = now();
+  await store.run(
+    `INSERT INTO provider_keys_pool
+       (id, provider_id, secret, fingerprint, label, off, why, auto, retry_at, tries,
+        account, expires_at, position, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id12,
+      providerId,
+      cols.secret,
+      cols.fingerprint,
+      cols.label,
+      cols.off,
+      cols.why,
+      cols.auto,
+      cols.retry_at,
+      cols.tries,
+      cols.account,
+      cols.expires_at,
+      position,
+      nowIso,
+      nowIso
+    ]
+  );
+  return { id: id12, created: true, row: { ...cols, id: id12, provider_id: providerId, position } };
+}
+__name(addProviderKey, "addProviderKey");
+async function updateProviderKey(store, providerId, keyId, patch = {}) {
+  invalidateHot(store, "keys");
+  const rows = await poolRows(store, providerId);
+  const cur = rows.find((r) => String(r.id) === String(keyId));
+  if (!cur) return null;
+  const next = {
+    secret: String(cur.secret),
+    label: String(cur.label || ""),
+    off: !!cur.off,
+    why: String(cur.why || ""),
+    auto: !!cur.auto,
+    retry_at: String(cur.retry_at || ""),
+    tries: Number(cur.tries) || 0,
+    account: String(cur.account || ""),
+    expires_at: String(cur.expires_at || "")
+  };
+  if (patch.secret !== void 0) {
+    const s = String(patch.secret).trim();
+    if (s) next.secret = s;
+  }
+  if (patch.label !== void 0) next.label = String(patch.label || "").trim().slice(0, 40);
+  if (patch.account !== void 0) next.account = String(patch.account || "").slice(0, 60);
+  if (patch.expires_at !== void 0) next.expires_at = String(patch.expires_at || "");
+  if (patch.off === true) {
+    next.off = true;
+    if (patch.why !== void 0) next.why = String(patch.why || "").slice(0, 60);
+    next.auto = patch.auto === void 0 ? false : !!patch.auto;
+    next.tries = next.auto ? Math.max(0, patch.tries === void 0 ? next.tries : patch.tries | 0) : 0;
+    next.retry_at = next.auto ? String(patch.retry_at === void 0 ? next.retry_at : patch.retry_at || "") : "";
+  } else if (patch.off === false || patch.enable === true) {
+    next.off = false;
+    next.why = "";
+    next.auto = false;
+    next.retry_at = "";
+    next.tries = 0;
+  } else if (patch.auto !== void 0 || patch.retry_at !== void 0 || patch.tries !== void 0) {
+    if (next.off && next.auto) {
+      if (patch.tries !== void 0) next.tries = Math.max(0, patch.tries | 0);
+      if (patch.retry_at !== void 0) next.retry_at = String(patch.retry_at || "");
+    }
+  }
+  const fp = keyFingerprint(next.secret);
+  await store.run(
+    `UPDATE provider_keys_pool SET secret = ?, fingerprint = ?, label = ?, off = ?, why = ?,
+       auto = ?, retry_at = ?, tries = ?, account = ?, expires_at = ?, updated_at = ?
+     WHERE id = ? AND provider_id = ?`,
+    [
+      next.secret,
+      fp,
+      next.label.slice(0, 40),
+      next.off ? 1 : 0,
+      next.off ? next.why : "",
+      next.off && next.auto ? 1 : 0,
+      next.off && next.auto ? next.retry_at : "",
+      next.off && next.auto ? next.tries : 0,
+      next.account,
+      next.expires_at,
+      now(),
+      String(keyId),
+      providerId
+    ]
+  );
+  return { ...next, id: String(keyId), provider_id: providerId, fingerprint: fp };
+}
+__name(updateProviderKey, "updateProviderKey");
+async function deleteProviderKey(store, providerId, keyId) {
+  invalidateHot(store, "keys");
+  const r = await store.run("DELETE FROM provider_keys_pool WHERE id = ? AND provider_id = ?", [String(keyId), providerId]);
+  return r.changes > 0;
+}
+__name(deleteProviderKey, "deleteProviderKey");
 async function setKeyFlags(store, providerId, flags) {
   invalidateHot(store, "keys");
-  const rows = await store.all("SELECT keys FROM provider_keys WHERE provider_id = ?", [providerId]);
+  const rows = await poolRows(store, providerId);
   if (!rows.length) return;
-  const pool = normalizePool(safeParse(rows[0].keys, []));
-  let changed = false;
+  const byId = new Map(rows.map((r) => [String(r.id), r]));
+  const stmts = [];
+  const nowIso = now();
   for (const f of flags) {
-    const i = f.index | 0;
-    if (i < 0 || i >= pool.keys.length) continue;
-    const m = pool.meta[i];
-    const next = {
-      off: !!f.off,
-      why: f.off ? String(f.why || "").slice(0, 60) : "",
-      auto: !!f.off && (f.auto === void 0 ? m.auto : !!f.auto),
-      tries: 0,
-      retry_at: ""
-    };
-    if (next.auto) {
-      next.tries = f.tries === void 0 ? m.tries : Math.max(0, f.tries | 0);
-      next.retry_at = f.retry_at === void 0 ? m.retry_at : String(f.retry_at || "");
-    }
-    for (const key of Object.keys(next)) if (m[key] !== next[key]) changed = true;
-    Object.assign(m, next);
+    const row = f && f.id != null ? byId.get(String(f.id)) : rows[f && f.index | 0];
+    if (!row) continue;
+    const curOff = !!row.off;
+    const nextOff = !!f.off;
+    const curAuto = curOff && !!row.auto;
+    const curTries = curAuto ? Math.max(0, row.tries | 0) : 0;
+    const curRetry = curAuto ? String(row.retry_at || "") : "";
+    const nextWhy = nextOff ? String(f.why === void 0 ? row.why || "" : f.why).slice(0, 60) : "";
+    const nextAuto = nextOff && (f.auto === void 0 ? curAuto : !!f.auto);
+    const nextTries = nextAuto ? f.tries === void 0 ? curTries : Math.max(0, f.tries | 0) : 0;
+    const nextRetry = nextAuto ? f.retry_at === void 0 ? curRetry : String(f.retry_at || "") : "";
+    const changed = curOff !== nextOff || String(row.why || "") !== nextWhy || curAuto !== nextAuto || curTries !== nextTries || curRetry !== nextRetry;
+    if (!changed) continue;
+    stmts.push({
+      sql: `UPDATE provider_keys_pool SET off = ?, why = ?, auto = ?, retry_at = ?, tries = ?, updated_at = ? WHERE id = ?`,
+      params: [nextOff ? 1 : 0, nextWhy, nextAuto ? 1 : 0, nextRetry, nextTries, nowIso, String(row.id)]
+    });
   }
-  if (!changed && !flags.some((f) => f.off)) return;
-  await putProviderKeys(store, providerId, pool.keys, pool.meta);
+  if (stmts.length) await store.batch(stmts);
 }
 __name(setKeyFlags, "setKeyFlags");
 async function getAdmin(store) {
@@ -3759,19 +4055,19 @@ async function findApiKeyByHash(store, hash) {
   return row;
 }
 __name(findApiKeyByHash, "findApiKeyByHash");
-async function revokeApiKey(store, id11) {
+async function revokeApiKey(store, id12) {
   invalidateHot(store, "auth");
-  const r = await store.run("UPDATE api_keys SET revoked = 1 WHERE id = ?", [id11]);
+  const r = await store.run("UPDATE api_keys SET revoked = 1 WHERE id = ?", [id12]);
   return r.changes > 0;
 }
 __name(revokeApiKey, "revokeApiKey");
-async function deleteApiKey(store, id11) {
+async function deleteApiKey(store, id12) {
   invalidateHot(store, "auth");
-  const r = await store.run("DELETE FROM api_keys WHERE id = ?", [id11]);
+  const r = await store.run("DELETE FROM api_keys WHERE id = ?", [id12]);
   return r.changes > 0;
 }
 __name(deleteApiKey, "deleteApiKey");
-async function recordApiKeyUsage(store, id11, promptTokens, completionTokens) {
+async function recordApiKeyUsage(store, id12, promptTokens, completionTokens) {
   await store.run(
     `UPDATE api_keys SET
        request_count = request_count + 1,
@@ -3779,7 +4075,7 @@ async function recordApiKeyUsage(store, id11, promptTokens, completionTokens) {
        completion_tokens = completion_tokens + ?,
        last_used_at = ?
      WHERE id = ?`,
-    [promptTokens | 0, completionTokens | 0, now(), id11]
+    [promptTokens | 0, completionTokens | 0, now(), id12]
   );
 }
 __name(recordApiKeyUsage, "recordApiKeyUsage");
@@ -4048,8 +4344,8 @@ async function createUser(store, u) {
   );
 }
 __name(createUser, "createUser");
-async function getUserById(store, id11) {
-  return store.first("SELECT * FROM users WHERE id = ?", [id11]);
+async function getUserById(store, id12) {
+  return store.first("SELECT * FROM users WHERE id = ?", [id12]);
 }
 __name(getUserById, "getUserById");
 async function getUserByEmail(store, email) {
@@ -4065,16 +4361,16 @@ async function countUsers(store) {
   return (row && row.n) | 0;
 }
 __name(countUsers, "countUsers");
-async function updateUserPlan(store, id11, plan, expiresAt) {
-  await store.run("UPDATE users SET plan = ?, plan_expires_at = ? WHERE id = ?", [plan, expiresAt || null, id11]);
+async function updateUserPlan(store, id12, plan, expiresAt) {
+  await store.run("UPDATE users SET plan = ?, plan_expires_at = ? WHERE id = ?", [plan, expiresAt || null, id12]);
 }
 __name(updateUserPlan, "updateUserPlan");
-async function updateUserStatus(store, id11, status) {
-  await store.run("UPDATE users SET status = ? WHERE id = ?", [status, id11]);
+async function updateUserStatus(store, id12, status) {
+  await store.run("UPDATE users SET status = ? WHERE id = ?", [status, id12]);
 }
 __name(updateUserStatus, "updateUserStatus");
-async function touchUserLogin(store, id11) {
-  await store.run("UPDATE users SET last_login_at = ? WHERE id = ?", [now(), id11]);
+async function touchUserLogin(store, id12) {
+  await store.run("UPDATE users SET last_login_at = ? WHERE id = ?", [now(), id12]);
 }
 __name(touchUserLogin, "touchUserLogin");
 async function setKeyOwner(store, apiKeyId, userId) {
@@ -4108,16 +4404,16 @@ async function listUserKeys(store, userId) {
   );
 }
 __name(listUserKeys, "listUserKeys");
-async function renameApiKey(store, id11, name) {
+async function renameApiKey(store, id12, name) {
   invalidateHot(store, "auth");
-  const r = await store.run("UPDATE api_keys SET name = ? WHERE id = ?", [String(name || "").slice(0, 80) || "key", id11]);
+  const r = await store.run("UPDATE api_keys SET name = ? WHERE id = ?", [String(name || "").slice(0, 80) || "key", id12]);
   return r.changes > 0;
 }
 __name(renameApiKey, "renameApiKey");
-async function deleteUserKey(store, id11) {
+async function deleteUserKey(store, id12) {
   invalidateHot(store, "auth");
-  await store.run("DELETE FROM key_owners WHERE api_key_id = ?", [id11]);
-  const r = await store.run("DELETE FROM api_keys WHERE id = ?", [id11]);
+  await store.run("DELETE FROM key_owners WHERE api_key_id = ?", [id12]);
+  const r = await store.run("DELETE FROM api_keys WHERE id = ?", [id12]);
   return r.changes > 0;
 }
 __name(deleteUserKey, "deleteUserKey");
@@ -4223,11 +4519,11 @@ async function getOrderByReference(store, reference) {
   return store.first("SELECT * FROM orders WHERE reference = ?", [reference]);
 }
 __name(getOrderByReference, "getOrderByReference");
-async function markOrderPaid(store, id11, reference) {
+async function markOrderPaid(store, id12, reference) {
   const r = await store.run(
     `UPDATE orders SET status = 'paid', paid_at = ?, reference = CASE WHEN ? = '' THEN reference ELSE ? END
       WHERE id = ? AND status != 'paid'`,
-    [now(), reference || "", reference || "", id11]
+    [now(), reference || "", reference || "", id12]
   );
   return r.changes > 0;
 }
@@ -4553,8 +4849,8 @@ function normalizeModelKey(modelId) {
   return key;
 }
 __name(normalizeModelKey, "normalizeModelKey");
-function modelKeyOf(id11, stripPath) {
-  let s = id11;
+function modelKeyOf(id12, stripPath) {
+  let s = id12;
   if (!s) return "";
   if (stripPath && s.indexOf("/") !== -1) s = s.slice(s.lastIndexOf("/") + 1);
   s = s.replace(/^@+/, "").replace(/:/g, "-");
@@ -4591,8 +4887,13 @@ var ACCESS_DEFAULTS = {
   // Per IP address, across every account that address uses. Stops one machine
   // from crowding the endpoint without punishing shared offices.
   burst_rpm: 100,
-  max_input_tokens: 32e3,
-  max_output_tokens: 8192,
+  // Per-request ceilings for every plan (the operator can change both in
+  // Settings -> Access; 0 lifts the check). 128k input covers a full repo or a
+  // long agent transcript, 32k output leaves room for a long answer instead of
+  // clamping at 8k. Still a cap, not the model's window: a single request must
+  // not be able to drain a provider's whole daily quota.
+  max_input_tokens: 128e3,
+  max_output_tokens: 32e3,
   // ONE key per account. A key is the account's credential, not an allowance:
   // a second one changes nothing a quota can see (usage is summed per account),
   // and the CRUD a customer actually needs -- rotate, rename, revoke -- works on
@@ -5053,6 +5354,40 @@ function keyState(providerId, index) {
   return k;
 }
 __name(keyState, "keyState");
+var providerKeyIds = /* @__PURE__ */ new Map();
+function setProviderKeyIds(providerId, ids) {
+  if (Array.isArray(ids) && ids.length) providerKeyIds.set(providerId, ids.slice());
+  else providerKeyIds.delete(providerId);
+}
+__name(setProviderKeyIds, "setProviderKeyIds");
+function providerKeyIdsOf(providerId) {
+  return providerKeyIds.get(providerId) || null;
+}
+__name(providerKeyIdsOf, "providerKeyIdsOf");
+function pruneKeyRefs(providerId, ids) {
+  const p = providers.get(providerId);
+  if (!p || !p.keys.size) return;
+  const keep = new Set(ids);
+  let changed = false;
+  for (const ref2 of [...p.keys.keys()]) {
+    if (typeof ref2 === "number") {
+      p.keys.delete(ref2);
+      changed = true;
+      continue;
+    }
+    if (!keep.has(ref2)) {
+      p.keys.delete(ref2);
+      changed = true;
+    }
+  }
+  const total = Array.isArray(ids) ? ids.length : 0;
+  if (p.pointer >= total) {
+    p.pointer = 0;
+    changed = true;
+  }
+  if (changed) dirty = true;
+}
+__name(pruneKeyRefs, "pruneKeyRefs");
 function forgetPositions(providerId) {
   const p = providers.get(providerId);
   if (!p || !p.keys.size) return;
@@ -5063,7 +5398,8 @@ function forgetPositions(providerId) {
 __name(forgetPositions, "forgetPositions");
 var pendingDisables = /* @__PURE__ */ new Map();
 function notePendingDisable(providerId, index, reason) {
-  pendingDisables.set(providerId + "|" + index, { provider_id: providerId, index, reason });
+  const entry = typeof index === "string" ? { provider_id: providerId, id: index, reason } : { provider_id: providerId, index, reason };
+  pendingDisables.set(providerId + "|" + index, entry);
 }
 __name(notePendingDisable, "notePendingDisable");
 function drainPendingDisables() {
@@ -5111,8 +5447,16 @@ function usableKeyCount(providerId, keyCount2) {
   const total = Math.max(0, keyCount2 | 0);
   const p = providers.get(providerId);
   if (!p) return total;
+  const ids = providerKeyIds.get(providerId);
   let off2 = 0;
-  for (const [index, k] of p.keys) if (k.disabled && index < total) off2++;
+  if (ids && ids.length === total) {
+    for (const id12 of ids) {
+      const k = p.keys.get(id12);
+      if (k && k.disabled) off2++;
+    }
+  } else {
+    for (const [index, k] of p.keys) if (typeof index === "number" && k.disabled && index < total) off2++;
+  }
   return Math.max(0, total - off2);
 }
 __name(usableKeyCount, "usableKeyCount");
@@ -5120,9 +5464,17 @@ function readyKeyCount(providerId, keyCount2, nowMs = clockNow()) {
   const total = usableKeyCount(providerId, keyCount2);
   const p = providers.get(providerId);
   if (!p) return total;
+  const ids = providerKeyIds.get(providerId);
   let parked = 0;
-  for (const [index, k] of p.keys) {
-    if (index < total && !k.disabled && k.cooldownUntil && nowMs < k.cooldownUntil) parked++;
+  if (ids && ids.length === Math.max(0, keyCount2 | 0)) {
+    for (const id12 of ids) {
+      const k = p.keys.get(id12);
+      if (k && !k.disabled && k.cooldownUntil && nowMs < k.cooldownUntil) parked++;
+    }
+  } else {
+    for (const [index, k] of p.keys) {
+      if (typeof index === "number" && index < total && !k.disabled && k.cooldownUntil && nowMs < k.cooldownUntil) parked++;
+    }
   }
   return Math.max(0, total - parked);
 }
@@ -5534,7 +5886,7 @@ function noteRequest(providerId, modelId, keyIndex = null, nowMs = clockNow()) {
   if (!Array.isArray(m.recent)) m.recent = [];
   m.recent.push(nowMs);
   if (m.recent.length > 16) m.recent.splice(0, m.recent.length - 16);
-  if (keyIndex != null && keyIndex >= 0) {
+  if (keyIndex != null && (typeof keyIndex === "string" || keyIndex >= 0)) {
     const k = keyState(providerId, keyIndex);
     rollKeyWindows(k, nowMs);
     k.minuteCount++;
@@ -5654,8 +6006,16 @@ function snapshot() {
       last_error: s.lastError || null,
       tool_fail_count: toolFails,
       tool_demoted_until: toolUntil ? new Date(toolUntil).toISOString() : null,
-      keys: [...s.keys.entries()].map(([index, k]) => ({
-        key_index: index,
+      keys: [...s.keys.entries()].map(([ref2, k]) => ({
+        // `key_index` stays the credential's CURRENT position so the panel's
+        // per-chip matching and the existing tests keep working; `key_id` is
+        // the stable handle the state is actually keyed by.
+        key_index: typeof ref2 === "number" ? ref2 : (() => {
+          const ids = providerKeyIds.get(s.provider_id);
+          const at = ids ? ids.indexOf(ref2) : -1;
+          return at === -1 ? null : at;
+        })(),
+        key_id: typeof ref2 === "string" ? ref2 : null,
         fail_count: k.failCount,
         dead: !!k.dead,
         dead_count: k.deadCount,
@@ -5705,8 +6065,8 @@ function serialize() {
       lastError: s.lastError,
       pointer: s.pointer,
       keys: [...s.keys.entries()].map(([i, k]) => [i, k.cooldownUntil, k.failCount, k.dead ? 1 : 0, k.deadCount, k.disabled ? 1 : 0, k.lastBadAt, k.minuteAt, k.minuteCount, k.dayAt, k.dayCount]),
-      models: [...s.models.entries()].map(([id11, m]) => [
-        id11,
+      models: [...s.models.entries()].map(([id12, m]) => [
+        id12,
         m.failCount,
         m.cooldownUntil,
         m.samples,
@@ -5741,7 +6101,8 @@ function hydrate(rows) {
     s.pointer = r.pointer | 0;
     for (const k of Array.isArray(r.keys) ? r.keys : []) {
       if (!Array.isArray(k)) continue;
-      const ks = keyState(r.provider_id, k[0] | 0);
+      const ref2 = typeof k[0] === "string" ? k[0] : k[0] | 0;
+      const ks = keyState(r.provider_id, ref2);
       ks.cooldownUntil = Number(k[1]) || 0;
       ks.failCount = k[2] | 0;
       ks.dead = !!k[3];
@@ -5779,6 +6140,7 @@ function resetState() {
   learnedQuota.clear();
   learnedDirty.clear();
   providerKeyHashes.clear();
+  providerKeyIds.clear();
   resetAffinity();
   pendingDisables.clear();
   dirty = true;
@@ -5844,6 +6206,15 @@ function isUtilityTier(tier) {
   return tier === "small" || tier === "unknown";
 }
 __name(isUtilityTier, "isUtilityTier");
+var ROUTER_MODEL_RE = /^(?:openrouter\/free|kilo-auto\/free|orcarouter\/free|auto:free|auto)$/i;
+var ROUTER_NAME_RE = /\b(?:auto router|free models router)\b/i;
+function isMetaRouter(model) {
+  if (!model) return false;
+  if (ROUTER_MODEL_RE.test(String(model.model_id || "").trim())) return true;
+  return ROUTER_NAME_RE.test(String(model.display_name || ""));
+}
+__name(isMetaRouter, "isMetaRouter");
+var ROUTER_PENALTY = 60;
 var AUTO_RE = /^(?:tiermux\/|openrouter\/|gateway\/)?prism(?::([a-z]+))?$/;
 var PROFILES = {
   balanced: { free: 20, tools: 4, recommended: 10, reasoningWanted: 8, reasoningUnwanted: 3, latency: 4, throughput: 0, health: 15, tier: 18, price: 4, context: 10, headroom: 8, freeOnly: false },
@@ -5965,6 +6336,7 @@ function scoreCandidate(c, opts, weights) {
   score -= w.failure * failureShadow(pid2, m.model_id);
   score -= w.rate * rateLimitShadow(pid2, m.model_id);
   if (w.tier) score += w.tier * (TIER_SCORE[tierOf(m)] || 0);
+  if (isMetaRouter(m)) score -= ROUTER_PENALTY;
   if (isFreeModel(m)) score += w.free;
   else if (w.price) score -= Math.min(w.price, Math.log2(1 + (Number(m.input_price) || 0) + (Number(m.output_price) || 0)));
   if (m.tools) score += w.tools;
@@ -6014,7 +6386,8 @@ function rankAuto(index, opts = {}, profile3 = "balanced", { stable = false } = 
     if (plain.length) pool = plain;
   }
   if (tierOnly) {
-    const servable = pool.filter((c) => canServeNow(c, o));
+    const direct = pool.filter((c) => !isMetaRouter(c.model));
+    const servable = direct.filter((c) => canServeNow(c, o));
     if (!servable.length) return [];
     pool = servable;
   }
@@ -6198,6 +6571,14 @@ function resolve(index, requested, opts = {}) {
         if (ranked.length) break;
       }
       if (!ranked.length && !strict) ranked = rankAuto(index, opts, profile3);
+      else if (bare && !strict) {
+        const seen = new Set(ranked);
+        for (const c of rankAuto(index, opts, profile3)) {
+          if (seen.has(c)) continue;
+          seen.add(c);
+          ranked.push(c);
+        }
+      }
     } else {
       ranked = rankAuto(index, opts, profile3);
     }
@@ -6634,14 +7015,14 @@ function applyBandMapping(providers2, settings) {
 }
 __name(applyBandMapping, "applyBandMapping");
 function suggestBand(model) {
-  const id11 = String(model && (model.model_id || model.key) || "").toLowerCase();
-  if (/\b(?:mini|flash|haiku|nano|lite|tiny)\b|(?:^|[-_.])(?:[1-9]b|[1-9]\.\d+b)(?:$|[-_.])/.test(id11)) {
+  const id12 = String(model && (model.model_id || model.key) || "").toLowerCase();
+  if (/\b(?:mini|flash|haiku|nano|lite|tiny)\b|(?:^|[-_.])(?:[1-9]b|[1-9]\.\d+b)(?:$|[-_.])/.test(id12)) {
     return { band: "small", confidence: "high", reason: "name reads small" };
   }
-  if (/\b(?:opus|pro|max|ultra|large|reasoner)\b|(?:^|[-_.])(?:70b|72b|405b|235b|480b)(?:$|[-_.])/.test(id11)) {
+  if (/\b(?:opus|pro|max|ultra|large|reasoner)\b|(?:^|[-_.])(?:70b|72b|405b|235b|480b)(?:$|[-_.])/.test(id12)) {
     return { band: "strong", confidence: "high", reason: "name reads strong" };
   }
-  if (/\b(?:frontier|o1|o3|o4)\b/.test(id11)) return { band: "frontier", confidence: "low", reason: "name hints at a frontier model" };
+  if (/\b(?:frontier|o1|o3|o4)\b/.test(id12)) return { band: "frontier", confidence: "low", reason: "name hints at a frontier model" };
   return { band: "mid", confidence: "low", reason: "no clear signal in the name" };
 }
 __name(suggestBand, "suggestBand");
@@ -6653,21 +7034,9 @@ function suggestBandFor(provider, model, qualityMap = {}) {
 __name(suggestBandFor, "suggestBandFor");
 
 // src/keypool.js
-function keyFingerprint(value) {
-  const s = String(value == null ? "" : value);
-  if (!s) return "keyless";
-  let a = 2166136261;
-  let b = (2654435769 ^ s.length) >>> 0;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s.charCodeAt(i);
-    a = Math.imul(a ^ ch, 16777619) >>> 0;
-    b = Math.imul(b + ch, 2246822519) >>> 0;
-  }
-  return "k_" + a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0");
-}
-__name(keyFingerprint, "keyFingerprint");
 var UNMETERED_DAILY2 = 200;
 var poolFingerprint = /* @__PURE__ */ new Map();
+var poolProviders = /* @__PURE__ */ new Set();
 function fingerprintOf(keys) {
   let h = 0;
   for (const k of keys) {
@@ -6680,19 +7049,39 @@ function fingerprintOf(keys) {
 __name(fingerprintOf, "fingerprintOf");
 function applyKeyPools(rows) {
   const providerKeys = /* @__PURE__ */ new Map();
+  const present = /* @__PURE__ */ new Set();
   for (const row of rows || []) {
-    providerKeys.set(row.provider_id, row.keys);
-    setProviderKeyHashes(row.provider_id, (row.keys || []).map(keyFingerprint));
-    const fp = fingerprintOf(row.keys || []);
-    if (poolFingerprint.get(row.provider_id) !== fp) {
-      if (poolFingerprint.has(row.provider_id)) forgetPositions(row.provider_id);
-      poolFingerprint.set(row.provider_id, fp);
+    const keys = row.keys || [];
+    present.add(row.provider_id);
+    poolProviders.add(row.provider_id);
+    providerKeys.set(row.provider_id, keys);
+    setProviderKeyHashes(row.provider_id, keys.map(keyFingerprint));
+    const ids = Array.isArray(row.ids) && row.ids.length === keys.length && row.ids.every((id12) => typeof id12 === "string" && id12) ? row.ids : null;
+    if (ids) {
+      setProviderKeyIds(row.provider_id, ids);
+      pruneKeyRefs(row.provider_id, ids);
+      poolFingerprint.delete(row.provider_id);
+    } else {
+      setProviderKeyIds(row.provider_id, []);
+      const fp = fingerprintOf(keys);
+      if (poolFingerprint.get(row.provider_id) !== fp) {
+        if (poolFingerprint.has(row.provider_id)) forgetPositions(row.provider_id);
+        poolFingerprint.set(row.provider_id, fp);
+      }
     }
     const meta = row.meta || [];
-    for (let i = 0; i < row.keys.length; i++) {
+    for (let i = 0; i < keys.length; i++) {
+      const ref2 = ids ? ids[i] : i;
       const off2 = !!(meta[i] && meta[i].off);
-      if (off2 !== isKeyDisabled(row.provider_id, i)) setKeyDisabled(row.provider_id, i, off2);
+      if (off2 !== isKeyDisabled(row.provider_id, ref2)) setKeyDisabled(row.provider_id, ref2, off2);
     }
+  }
+  for (const pid2 of [...poolProviders]) {
+    if (present.has(pid2)) continue;
+    poolProviders.delete(pid2);
+    setProviderKeyIds(pid2, []);
+    pruneKeyRefs(pid2, []);
+    poolFingerprint.delete(pid2);
   }
   return providerKeys;
 }
@@ -6707,40 +7096,46 @@ function keyUsageShare(providerId, index, limits, nowMs) {
 __name(keyUsageShare, "keyUsageShare");
 function pickKey(providerId, keys, nowMs = clockNow(), strategy = "round_robin", limits = null) {
   const pool = Array.isArray(keys) ? keys : [];
-  if (!pool.length) return { index: 0, value: "" };
+  if (!pool.length) return { index: 0, ref: 0, value: "" };
   const modelKey = limits && (limits.key || limits.model_id) || "*";
+  const ids = providerKeyIdsOf(providerId);
+  const refOf = /* @__PURE__ */ __name((i) => ids && ids.length === pool.length ? ids[i] : i, "refOf");
   const s = providerState(providerId);
   const live = [];
   for (let hop = 0; hop < pool.length; hop++) {
     const index = (s.pointer + hop) % pool.length;
-    const k = keyState(providerId, index);
+    const ref2 = refOf(index);
+    const k = keyState(providerId, ref2);
     if (k.disabled) continue;
     if (k.cooldownUntil && nowMs < k.cooldownUntil) continue;
-    if (keyQuotaSpent(providerId, index, limits, nowMs)) continue;
+    if (keyQuotaSpent(providerId, ref2, limits, nowMs)) continue;
     if (keyLearnedSpent(providerId, keyFingerprint(pool[index]), modelKey, nowMs)) continue;
     live.push(index);
   }
   if (live.length) {
     let index;
-    if (strategy === "least_used" && live.length > 1) {
+    if (strategy === "shuffle" && live.length > 1) {
+      index = live[Math.floor(Math.random() * live.length)];
+    } else if (strategy === "least_used" && live.length > 1) {
       index = live.reduce((best2, i) => {
-        const a = keyUsageShare(providerId, i, limits, nowMs);
-        const b = keyUsageShare(providerId, best2, limits, nowMs);
+        const a = keyUsageShare(providerId, refOf(i), limits, nowMs);
+        const b = keyUsageShare(providerId, refOf(best2), limits, nowMs);
         return a < b ? i : best2;
       }, live[0]);
     } else {
       index = live[0];
     }
     s.pointer = (index + 1) % pool.length;
-    return { index, value: pool[index] };
+    return { index, ref: refOf(index), value: pool[index] };
   }
   let best = -1;
   let bestAt = Infinity;
   for (let i = 0; i < pool.length; i++) {
-    const k = keyState(providerId, i);
+    const ref2 = refOf(i);
+    const k = keyState(providerId, ref2);
     if (k.disabled) continue;
     const at = Math.max(
-      keyReadyAt(providerId, i, limits, nowMs) || (k.cooldownUntil || 0),
+      keyReadyAt(providerId, ref2, limits, nowMs) || (k.cooldownUntil || 0),
       keyLearnedReadyAt(providerId, keyFingerprint(pool[i]), modelKey, nowMs)
     );
     if (at < bestAt) {
@@ -6748,8 +7143,8 @@ function pickKey(providerId, keys, nowMs = clockNow(), strategy = "round_robin",
       best = i;
     }
   }
-  if (best === -1) return { index: -1, value: "", none: true };
-  return { index: best, value: pool[best], exhausted: true, readyAt: bestAt };
+  if (best === -1) return { index: -1, ref: -1, value: "", none: true };
+  return { index: best, ref: refOf(best), value: pool[best], exhausted: true, readyAt: bestAt };
 }
 __name(pickKey, "pickKey");
 
@@ -6948,9 +7343,9 @@ function readCookie(request, name) {
 __name(readCookie, "readCookie");
 async function issueApiKey(store, name, limits = {}) {
   const raw2 = generateApiKey();
-  const id11 = "key_" + randomHex(8);
+  const id12 = "key_" + randomHex(8);
   await insertApiKey(store, {
-    id: id11,
+    id: id12,
     name: String(name || "Unnamed key").slice(0, 80),
     key_hash: await hashApiKey(raw2),
     // Last four characters only -- enough to tell two keys apart in the list,
@@ -6959,7 +7354,7 @@ async function issueApiKey(store, name, limits = {}) {
     rate_limit_rpm: limits.rpm | 0,
     rate_limit_rpd: limits.rpd | 0
   });
-  return { id: id11, key: raw2 };
+  return { id: id12, key: raw2 };
 }
 __name(issueApiKey, "issueApiKey");
 function readBearer(request) {
@@ -6992,8 +7387,27 @@ var HttpError = class extends Error {
 // src/providers/openai.js
 var FIRST_BYTE_TIMEOUT_MS = 6e4;
 var NON_STREAM_TIMEOUT_MS = 3e5;
+var OPENCODE_CLIENT_VERSION = "2.6.7";
+var OPENCODE_CLIENT_UA = `opencode/latest/${OPENCODE_CLIENT_VERSION}/cli`;
+function clientIdentityHeaders(baseUrl) {
+  let host;
+  try {
+    host = new URL(String(baseUrl)).hostname.toLowerCase();
+  } catch {
+    return {};
+  }
+  if (host === "opencode.ai" || host.endsWith(".opencode.ai")) {
+    return { "user-agent": OPENCODE_CLIENT_UA, "x-opencode-client": "cli" };
+  }
+  return {};
+}
+__name(clientIdentityHeaders, "clientIdentityHeaders");
 async function callUpstream({ baseUrl, apiKey, body, signal, path = "/chat/completions" }) {
-  const headers = { "content-type": "application/json", accept: body.stream ? "text/event-stream" : "application/json" };
+  const headers = {
+    "content-type": "application/json",
+    accept: body.stream ? "text/event-stream" : "application/json",
+    ...clientIdentityHeaders(baseUrl)
+  };
   if (apiKey) headers.authorization = "Bearer " + apiKey;
   return fetch(String(baseUrl).replace(/\/+$/, "") + path, {
     method: "POST",
@@ -7174,10 +7588,14 @@ function normalizeUsage(usage, { includeCost = true } = {}) {
   return out;
 }
 __name(normalizeUsage, "normalizeUsage");
+var CHUNK_FIELDS = ["id", "object", "created", "model", "choices", "usage", "error"];
 function normalizeChatChunk(chunk, opts = {}) {
   if (!chunk || typeof chunk !== "object") return chunk;
-  const out = { ...chunk };
-  delete out.provider;
+  const out = {};
+  for (const k of CHUNK_FIELDS) {
+    if (chunk[k] !== void 0) out[k] = chunk[k];
+  }
+  if (chunk.system_fingerprint) out.system_fingerprint = chunk.system_fingerprint;
   if (out.usage) out.usage = normalizeUsage(out.usage, opts);
   if (Array.isArray(out.choices)) {
     out.choices = out.choices.map((ch) => {
@@ -7392,14 +7810,14 @@ function toOpenAIJson(anth, requestedModel) {
 }
 __name(toOpenAIJson, "toOpenAIJson");
 function toOpenAIChunkStream(rawBody) {
-  const id11 = "chatcmpl-anthropic-" + Math.random().toString(36).slice(2, 12);
+  const id12 = "chatcmpl-anthropic-" + Math.random().toString(36).slice(2, 12);
   let model = "";
   let inputTokens = 0;
   let outputTokens = 0;
   const toolBlocks = /* @__PURE__ */ new Map();
   const frame = /* @__PURE__ */ __name((obj) => encoder.encode("data: " + JSON.stringify(obj) + "\n\n"), "frame");
   const chunk = /* @__PURE__ */ __name((delta, extra = {}) => ({
-    id: id11,
+    id: id12,
     object: "chat.completion.chunk",
     created: Math.floor(clockNow() / 1e3),
     model,
@@ -7995,10 +8413,10 @@ function toOpenAIChunkStream2(raw2, modelId) {
   return new ReadableStream({
     async start(controller) {
       const reader = raw2.getReader();
-      const id11 = "chatcmpl-kiro-" + uuid().slice(0, 8);
+      const id12 = "chatcmpl-kiro-" + uuid().slice(0, 8);
       const created = Math.floor(clockNow() / 1e3);
       const frame = /* @__PURE__ */ __name((delta, finish) => {
-        const chunk = { id: id11, object: "chat.completion.chunk", created, model: modelId, choices: [{ index: 0, delta, finish_reason: finish || null }] };
+        const chunk = { id: id12, object: "chat.completion.chunk", created, model: modelId, choices: [{ index: 0, delta, finish_reason: finish || null }] };
         controller.enqueue(encoder3.encode("data: " + JSON.stringify(chunk) + "\n\n"));
       }, "frame");
       try {
@@ -8553,10 +8971,10 @@ function toOpenAIChunkStream3(raw2, modelId) {
   return new ReadableStream({
     async start(controller) {
       const reader = raw2.getReader();
-      const id11 = "chatcmpl-qoder-" + uuid2().slice(0, 8);
+      const id12 = "chatcmpl-qoder-" + uuid2().slice(0, 8);
       const created = Math.floor(clockNow() / 1e3);
       const frame = /* @__PURE__ */ __name((delta, finish) => {
-        const chunk = { id: id11, object: "chat.completion.chunk", created, model: modelId, choices: [{ index: 0, delta, finish_reason: finish || null }] };
+        const chunk = { id: id12, object: "chat.completion.chunk", created, model: modelId, choices: [{ index: 0, delta, finish_reason: finish || null }] };
         controller.enqueue(encoder3.encode("data: " + JSON.stringify(chunk) + "\n\n"));
       }, "frame");
       const close = /* @__PURE__ */ __name((finish) => {
@@ -8620,7 +9038,7 @@ function setTokenPersister(fn) {
 }
 __name(setTokenPersister, "setTokenPersister");
 function cacheKey(providerId, keyIndex) {
-  return String(providerId) + "\0" + (keyIndex | 0);
+  return String(providerId) + "\0" + String(keyIndex);
 }
 __name(cacheKey, "cacheKey");
 function fingerprint(token) {
@@ -8653,7 +9071,7 @@ async function ensureAccountAccess({ providerId, keyIndex, token, refresh }) {
       entry.expiresMs = res.expiresMs || clockNow() + 55 * 60 * 1e3;
       if (persister && String(res.token) !== String(token)) {
         const stored = JSON.stringify(res.token);
-        await persister(providerId, keyIndex | 0, stored, entry.expiresMs, res.account || "");
+        await persister(providerId, keyIndex, stored, entry.expiresMs, res.account || "");
         entry.fp = fingerprint(stored);
       }
       return entry.access;
@@ -8847,9 +9265,9 @@ function randomId() {
   return Math.random().toString(36).slice(2, 14) + Math.random().toString(36).slice(2, 8);
 }
 __name(randomId, "randomId");
-function envelope(req, model, id11) {
+function envelope(req, model, id12) {
   return {
-    id: id11,
+    id: id12,
     object: "response",
     created_at: Math.floor(clockNow() / 1e3),
     status: "in_progress",
@@ -9137,7 +9555,7 @@ function finalizeOpenAIStream(source2, { forwardUsage = true, onEnd = null, mode
           if (choice.finish_reason) sawFinish = true;
           const usageOnly = chunk && chunk.usage && Array.isArray(chunk.choices) && chunk.choices.length === 0;
           if (usageOnly && !forwardUsage) continue;
-          if (model && chunk && chunk.model === model.from) {
+          if (model && chunk && chunk.model !== model.to) {
             chunk.model = model.to;
             rewritten = true;
           }
@@ -9990,7 +10408,14 @@ async function attemptOne(shared, entry, signal) {
     attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: "no provider key configured" });
     return refused;
   }
-  const picked = pickKey(providerId, keys, clockNow(), o.keyRotation === "least_used" ? "least_used" : "round_robin", cand.model);
+  const picked = pickKey(
+    providerId,
+    keys,
+    clockNow(),
+    o.keyRotation === "least_used" || o.keyRotation === "shuffle" ? o.keyRotation : "round_robin",
+    cand.model
+  );
+  const keyRef = picked.ref !== void 0 ? picked.ref : picked.index;
   if (picked.none) {
     attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: "every key for this service is switched off" });
     return refused;
@@ -10011,14 +10436,14 @@ async function attemptOne(shared, entry, signal) {
   let body = nativeReq ? nativeReq : native ? toAnthropicRequest(o.buildBody(modelId), modelId) : reshape(o.buildBody(modelId), repair, o.stream);
   const started = clockNow();
   const startedAt = new Date(started).toISOString();
-  noteRequest(providerId, modelId, picked.index);
+  noteRequest(providerId, modelId, keyRef);
   const cancelled = /* @__PURE__ */ __name(() => signal.aborted, "cancelled");
   const aborted = { done: false, aborted: true };
   const send2 = /* @__PURE__ */ __name(async (sig) => {
     if (acct) {
       const { access, token } = await ensureAccountAccess({
         providerId,
-        keyIndex: picked.index,
+        keyIndex: keyRef,
         token: picked.value,
         refresh: /* @__PURE__ */ __name((t) => acct.refreshAccount(t), "refresh")
       });
@@ -10062,30 +10487,30 @@ async function attemptOne(shared, entry, signal) {
         noUsageOption.add(providerId + "|" + modelId);
       } catch (err2) {
         if (cancelled()) return aborted;
-        recordFailure(providerId, picked.index, "transport", err2.message, { modelId });
+        recordFailure(providerId, keyRef, "transport", err2.message, { modelId });
         attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "transport: " + err2.message, latency_ms: clockNow() - started });
         return refused;
       }
     } else {
-      recordFailure(providerId, picked.index, "transport", err.message, { modelId });
+      recordFailure(providerId, keyRef, "transport", err.message, { modelId });
       attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "transport: " + err.message, latency_ms: clockNow() - started });
       return refused;
     }
   }
   if (res.status >= 300 && res.status < 400) {
     await discardBody(res);
-    recordFailure(providerId, picked.index, VERDICT.SERVER, "upstream redirected", { modelId });
+    recordFailure(providerId, keyRef, VERDICT.SERVER, "upstream redirected", { modelId });
     attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "upstream redirected (" + res.status + ")", latency_ms: clockNow() - started });
     return refused;
   }
   let kind = classify(res.status);
   if (acct && (res.status === 401 || res.status === 403)) {
-    invalidateAccountToken(providerId, picked.index);
+    invalidateAccountToken(providerId, keyRef);
     try {
       const remint = await withTimeout(async (sig2) => {
         const { access, token } = await ensureAccountAccess({
           providerId,
-          keyIndex: picked.index,
+          keyIndex: keyRef,
           token: picked.value,
           refresh: /* @__PURE__ */ __name((t) => acct.refreshAccount(t), "refresh")
         });
@@ -10144,7 +10569,7 @@ async function attemptOne(shared, entry, signal) {
         );
       } catch (err) {
         if (cancelled()) return aborted;
-        recordFailure(providerId, picked.index, "transport", err.message, { modelId });
+        recordFailure(providerId, keyRef, "transport", err.message, { modelId });
         attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "transport: " + err.message, latency_ms: clockNow() - started });
         res = null;
         break;
@@ -10162,24 +10587,24 @@ async function attemptOne(shared, entry, signal) {
       return refused;
     }
     if (modelNotSupported(callerText)) {
-      recordFailure(providerId, picked.index, VERDICT.UNAVAILABLE, "model not supported (HTTP " + res.status + ")", { modelId, status: res.status });
+      recordFailure(providerId, keyRef, VERDICT.UNAVAILABLE, "model not supported (HTTP " + res.status + ")", { modelId, status: res.status });
       attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: res.status, reason: "provider does not support this model (HTTP " + res.status + ") \u2014 failing over", latency_ms: clockNow() - started });
       return refused;
     }
     if (o.hasToolHistory || o.routeOpts && o.routeOpts.needTools) {
-      recordFailure(providerId, picked.index, VERDICT.UNAVAILABLE, "tool request rejected (HTTP " + res.status + ")", { modelId, status: res.status });
+      recordFailure(providerId, keyRef, VERDICT.UNAVAILABLE, "tool request rejected (HTTP " + res.status + ")", { modelId, status: res.status });
       recordToolFailure(providerId, modelId);
       attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: "provider rejected the tool request (HTTP " + res.status + ") \u2014 failing over", latency_ms: clockNow() - started });
       return refused;
     }
-    recordFailure(providerId, picked.index, kind, "HTTP " + res.status, { modelId });
+    recordFailure(providerId, keyRef, kind, "HTTP " + res.status, { modelId });
     throw new UpstreamError(res.status, callerText == null ? "" : callerText, res.headers.get("content-type"));
   }
   if (kind !== VERDICT.OK) {
     const hint = kind === VERDICT.RATE_LIMIT ? await rateLimitHint(res) : await discardBody(res);
-    recordFailure(providerId, picked.index, kind, "HTTP " + res.status, Object.assign({ modelId, status: res.status }, hint));
+    recordFailure(providerId, keyRef, kind, "HTTP " + res.status, Object.assign({ modelId, status: res.status }, hint));
     if (kind === VERDICT.RATE_LIMIT) {
-      const park = keyCooldownUntil(providerId, picked.index);
+      const park = keyCooldownUntil(providerId, keyRef);
       learn({
         remaining_requests: 0,
         remaining_tokens: seen.remaining_tokens !== void 0 ? seen.remaining_tokens : 0,
@@ -10202,7 +10627,7 @@ async function attemptOne(shared, entry, signal) {
       status: res.status,
       // When this refusal was a 429, when the credential that earned it comes
       // off the bench: the chain's back-pressure answer is built from these.
-      cooldownUntil: kind === VERDICT.RATE_LIMIT ? keyCooldownUntil(providerId, picked.index) : 0,
+      cooldownUntil: kind === VERDICT.RATE_LIMIT ? keyCooldownUntil(providerId, keyRef) : 0,
       keyHop: nextKeyHop(kind, cand.provider, keys, hop)
     };
   }
@@ -10212,11 +10637,11 @@ async function attemptOne(shared, entry, signal) {
       json = acct ? acct.toOpenAIJson(await res.text(), modelId) : await res.json();
     } catch (_) {
       if (cancelled()) return aborted;
-      recordFailure(providerId, picked.index, VERDICT.SERVER, "malformed JSON", { modelId });
+      recordFailure(providerId, keyRef, VERDICT.SERVER, "malformed JSON", { modelId });
       attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason: "upstream returned malformed JSON", latency_ms: clockNow() - started });
       return refused;
     }
-    recordSuccess(providerId, picked.index, { modelId, latencyMs: clockNow() - started });
+    recordSuccess(providerId, keyRef, { modelId, latencyMs: clockNow() - started });
     if (native && !nativeReq) {
       json = toOpenAIJson(json, modelId);
     }
@@ -10254,7 +10679,7 @@ async function attemptOne(shared, entry, signal) {
     }
     if (cancelled()) return aborted;
     const reason = peek.error ? "stream failed before first token: " + peek.error.message : "stream ended with no content";
-    recordFailure(providerId, picked.index, VERDICT.SERVER, reason, { modelId });
+    recordFailure(providerId, keyRef, VERDICT.SERVER, reason, { modelId });
     if (o.hasToolHistory) recordToolFailure(providerId, modelId);
     attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason, latency_ms: clockNow() - started });
     return refused;
@@ -10266,7 +10691,7 @@ async function attemptOne(shared, entry, signal) {
     }
     return aborted;
   }
-  recordSuccess(providerId, picked.index, { modelId, latencyMs: clockNow() - started });
+  recordSuccess(providerId, keyRef, { modelId, latencyMs: clockNow() - started });
   if (o.hasToolHistory) recordToolSuccess(providerId, modelId);
   const raw2 = replayable(peek.buffered, peek.reader);
   return {
@@ -11003,15 +11428,15 @@ function normalizeCustomProvider(raw2, strict = false) {
   }
   if (!models.length) return fail("list at least one model id");
   const routed = new Set(models.map((m) => m.model_id));
-  const declined = normalizeDeclined(raw2.declined).filter((id11) => !routed.has(id11));
+  const declined = normalizeDeclined(raw2.declined).filter((id12) => !routed.has(id12));
   return { provider_id, display_name, base_url, keyless, api, tier, rpm, rpd, models, declined, custom: true };
 }
 __name(normalizeCustomProvider, "normalizeCustomProvider");
 function normalizeDeclined(raw2) {
   const list = Array.isArray(raw2) ? raw2 : typeof raw2 === "string" ? splitModelIds(raw2) : [];
   const out = [];
-  for (const id11 of list) {
-    const model_id = String(id11 || "").trim();
+  for (const id12 of list) {
+    const model_id = String(id12 || "").trim();
     if (!model_id || model_id.length > 200 || /\s/.test(model_id) || out.indexOf(model_id) !== -1) continue;
     out.push(model_id);
     if (out.length >= MAX_DECLINED_MODELS) break;
@@ -11036,9 +11461,9 @@ function parseCustomModels(settings) {
   for (const raw2 of list) {
     const m = normalizeCustomModel(raw2);
     if (!m) continue;
-    const id11 = m.provider_id + "\0" + m.model_id;
-    if (seen.has(id11)) continue;
-    seen.add(id11);
+    const id12 = m.provider_id + "\0" + m.model_id;
+    if (seen.has(id12)) continue;
+    seen.add(id12);
     out.push(m);
   }
   return out;
@@ -11303,7 +11728,7 @@ function sendPing(provider, apiKey, modelId, signal) {
 }
 __name(sendPing, "sendPing");
 function dueProviders(nowMs = clockNow()) {
-  return snapshot().filter((h) => h.circuit === CIRCUIT.OPEN || h.circuit === CIRCUIT.HALF_OPEN).map((h) => h.provider_id).filter((id11) => circuitAllows(id11, nowMs));
+  return snapshot().filter((h) => h.circuit === CIRCUIT.OPEN || h.circuit === CIRCUIT.HALF_OPEN).map((h) => h.provider_id).filter((id12) => circuitAllows(id12, nowMs));
 }
 __name(dueProviders, "dueProviders");
 async function probeOpenCircuits(store) {
@@ -11328,6 +11753,7 @@ async function probeOpenCircuits(store) {
       continue;
     }
     const picked = pickKey(providerId, pool);
+    const keyRef = picked.ref !== void 0 ? picked.ref : picked.index;
     if (picked.none) {
       results.push({ provider_id: providerId, skipped: "every key switched off" });
       continue;
@@ -11347,14 +11773,14 @@ async function probeOpenCircuits(store) {
       } catch (_) {
       }
       if (kind === VERDICT.OK) {
-        recordSuccess(providerId, picked.index, { modelId: model.model_id, latencyMs: clockNow() - started });
+        recordSuccess(providerId, keyRef, { modelId: model.model_id, latencyMs: clockNow() - started });
         results.push({ provider_id: providerId, model_id: model.model_id, ok: true, status: res.status });
       } else {
-        recordFailure(providerId, picked.index, kind, "probe: HTTP " + res.status, { modelId: model.model_id });
+        recordFailure(providerId, keyRef, kind, "probe: HTTP " + res.status, { modelId: model.model_id });
         results.push({ provider_id: providerId, model_id: model.model_id, ok: false, status: res.status, kind });
       }
     } catch (err) {
-      recordFailure(providerId, picked.index, "transport", "probe: " + (err && err.message), { modelId: model.model_id });
+      recordFailure(providerId, keyRef, "transport", "probe: " + (err && err.message), { modelId: model.model_id });
       results.push({ provider_id: providerId, model_id: model.model_id, ok: false, kind: "transport" });
     } finally {
       clearTimeout(timer);
@@ -11414,6 +11840,7 @@ async function recheckSidelinedPairs(store, { nowMs = clockNow() } = {}) {
       continue;
     }
     const picked = pickKey(providerId, pool);
+    const keyRef = picked.ref !== void 0 ? picked.ref : picked.index;
     if (picked.none) {
       results.push(Object.assign({}, item, { skipped: "every key switched off" }));
       continue;
@@ -11437,7 +11864,7 @@ async function recheckSidelinedPairs(store, { nowMs = clockNow() } = {}) {
       clearTimeout(timer);
     }
     if (kind === VERDICT.OK) {
-      recordSuccess(providerId, picked.index, { modelId: item.model_id, latencyMs: clockNow() - started });
+      recordSuccess(providerId, keyRef, { modelId: item.model_id, latencyMs: clockNow() - started });
       results.push(Object.assign({}, item, { ok: true, status, unbenched: true }));
       continue;
     }
@@ -11445,7 +11872,7 @@ async function recheckSidelinedPairs(store, { nowMs = clockNow() } = {}) {
       results.push(Object.assign({}, item, { ok: false, kind }));
       continue;
     }
-    recordFailure(providerId, picked.index, kind, "pair probe: HTTP " + status, { modelId: item.model_id, status, nowMs: clockNow() });
+    recordFailure(providerId, keyRef, kind, "pair probe: HTTP " + status, { modelId: item.model_id, status, nowMs: clockNow() });
     results.push(Object.assign({}, item, { ok: false, kind, status, still_benched: true }));
   }
   return results;
@@ -11464,7 +11891,7 @@ function dueSwitchedOffKeys(keyRows, nowMs = clockNow()) {
     (row.meta || []).forEach((m, i) => {
       if (!m || !m.off || !m.auto) return;
       if (m.retry_at && Date.parse(m.retry_at) > nowMs) return;
-      due.push({ row, index: i, meta: m });
+      due.push({ row, index: i, keyId: row.ids && row.ids[i] || null, meta: m });
     });
   }
   return due;
@@ -11478,8 +11905,10 @@ async function recheckSwitchedOffKeys(store, { nowMs = clockNow() } = {}) {
   const cfg = await probeConfig(store);
   if (!cfg) return results;
   applyKeyPools(keyRows);
-  for (const { row, index, meta } of due.slice(0, RECHECKS_PER_RUN)) {
+  for (const { row, index, keyId, meta } of due.slice(0, RECHECKS_PER_RUN)) {
     const providerId = row.provider_id;
+    const ref2 = keyId || index;
+    const flagTarget = keyId ? { id: keyId } : { index };
     const provider = cfg.providers.find((p) => p.provider_id === providerId);
     if (!provider) {
       results.push({ provider_id: providerId, key_index: index, skipped: "provider not in catalog" });
@@ -11511,22 +11940,22 @@ async function recheckSwitchedOffKeys(store, { nowMs = clockNow() } = {}) {
     if (kind === VERDICT.BAD_KEY) {
       const tries = (meta.tries | 0) + 1;
       const retryAt = nextRecheckAt(tries, nowMs);
-      await setKeyFlags(store, providerId, [{ index, off: true, why: meta.why, auto: true, tries, retry_at: retryAt }]).catch(() => {
+      await setKeyFlags(store, providerId, [{ ...flagTarget, off: true, why: meta.why, auto: true, tries, retry_at: retryAt }]).catch(() => {
       });
       results.push({ provider_id: providerId, key_index: index, ok: false, status, still_off: true, tries, next_check: retryAt });
       continue;
     }
     if (kind === "transport" || kind === VERDICT.SERVER || kind === VERDICT.TRANSIENT) {
       const retryAt = nextRecheckAt(0, nowMs);
-      await setKeyFlags(store, providerId, [{ index, off: true, why: meta.why, auto: true, tries: meta.tries | 0, retry_at: retryAt }]).catch(() => {
+      await setKeyFlags(store, providerId, [{ ...flagTarget, off: true, why: meta.why, auto: true, tries: meta.tries | 0, retry_at: retryAt }]).catch(() => {
       });
       results.push({ provider_id: providerId, key_index: index, ok: false, status, kind, still_off: true, next_check: retryAt });
       continue;
     }
-    await setKeyFlags(store, providerId, [{ index, off: false }]).catch(() => {
+    await setKeyFlags(store, providerId, [{ ...flagTarget, off: false }]).catch(() => {
     });
-    setKeyDisabled(providerId, index, false);
-    if (kind === VERDICT.OK) recordSuccess(providerId, index, { modelId: model.model_id, latencyMs: clockNow() - started });
+    setKeyDisabled(providerId, ref2, false);
+    if (kind === VERDICT.OK) recordSuccess(providerId, ref2, { modelId: model.model_id, latencyMs: clockNow() - started });
     results.push({ provider_id: providerId, key_index: index, ok: true, status, switched_on: true });
   }
   return results;
@@ -11676,10 +12105,10 @@ function createWalletAuthorizer({ store, userId, access, promptTokens = 0, maxOu
       const usd2 = estimateUsd(cand.model, promptTokens, maxOutputTokens);
       const capRes = await reservePaidSpend(store, { dayUtc, usd: usd2, cap, at: iso(at) });
       if (!capRes.ok) return { ok: false, reason: "cap" };
-      const id11 = requestId + ":" + ++seq;
+      const id12 = requestId + ":" + ++seq;
       const hold = await reserveCredits(store, {
         userId,
-        requestId: id11,
+        requestId: id12,
         amount: credits,
         at: iso(at),
         expiresAt: iso(at + holdMs),
@@ -11689,7 +12118,7 @@ function createWalletAuthorizer({ store, userId, access, promptTokens = 0, maxOu
         await releasePaidSpend(store, { dayUtc, reserved: usd2, at: iso(at) });
         return { ok: false, reason: "wallet" };
       }
-      return { ok: true, requestId: id11, amount: credits, usd: usd2, dayUtc, band, model: cand.model };
+      return { ok: true, requestId: id12, amount: credits, usd: usd2, dayUtc, band, model: cand.model };
     },
     async settle(token, usage, failed) {
       if (!token || !token.requestId) return;
@@ -11758,7 +12187,7 @@ function buildKnownSnapshot(list) {
       skippedProviders++;
       continue;
     }
-    const id11 = String(p.provider_id);
+    const id12 = String(p.provider_id);
     const models = {};
     for (const m of Array.isArray(p.models) ? p.models : []) {
       if (!m || typeof m !== "object" || !m.model_id) continue;
@@ -11791,7 +12220,7 @@ function buildKnownSnapshot(list) {
       skippedProviders++;
       continue;
     }
-    providers2[id11] = { name: String(p.display_name || id11).slice(0, 60), api: String(p.base_url), models };
+    providers2[id12] = { name: String(p.display_name || id12).slice(0, 60), api: String(p.base_url), models };
   }
   return { providers: providers2, skippedDisabled, skippedProviders };
 }
@@ -11861,16 +12290,16 @@ function sameModelPairs(modelId) {
   if (!key) return [];
   const out = [];
   for (const [providerId, p] of Object.entries(PROVIDERS)) {
-    for (const [id11, m] of Object.entries(p && p.models || {})) {
-      if (normalizeModelKey(id11) !== key) continue;
+    for (const [id12, m] of Object.entries(p && p.models || {})) {
+      if (normalizeModelKey(id12) !== key) continue;
       const input = Number.isFinite(m.i) ? m.i : void 0;
       const output = Number.isFinite(m.o) ? m.o : void 0;
       out.push({
         provider_id: providerId,
         provider_name: p && p.name || providerId,
-        model_id: id11,
-        pair: providerId + "/" + id11,
-        display_name: m.n || id11,
+        model_id: id12,
+        pair: providerId + "/" + id12,
+        display_name: m.n || id12,
         ...input !== void 0 && output !== void 0 ? { free: input === 0 && output === 0, input_price: input, output_price: output } : {},
         ...Number.isFinite(m.c) && m.c > 0 ? { context_window: m.c } : {},
         ...m.t ? { tools: true } : {},
@@ -11885,8 +12314,8 @@ __name(sameModelPairs, "sameModelPairs");
 function sameModelPairsFor(ids) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
-  for (const id11 of Array.isArray(ids) ? ids : []) {
-    for (const row of sameModelPairs(id11)) {
+  for (const id12 of Array.isArray(ids) ? ids : []) {
+    for (const row of sameModelPairs(id12)) {
       if (seen.has(row.pair)) continue;
       seen.add(row.pair);
       out.push(row);
@@ -12141,41 +12570,63 @@ a:hover { color:var(--accent-hover); text-decoration:underline; }
    their own control. An interactive element nested inside another is invalid
    HTML and browsers reflow it unpredictably -- which is exactly what made the
    previous version of this page render wrong. */
-.svc-meta .mini { height:26px; padding:0 9px; font-size:11.5px; }
 .svc-group { display:flex; align-items:center; gap:8px; margin:18px 2px 9px; }
 .svc-group:first-child { margin-top:0; }
 .svc-group .eyebrow { color:var(--text-faint); }
 .svc-group .tally { margin-left:auto; font-family:var(--mono); font-size:11px; color:var(--text-faint); }
-.svc { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-lg); box-shadow:var(--shadow-sm); margin-bottom:9px; overflow:hidden; }
+.svc { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-lg); box-shadow:var(--shadow-sm); margin-bottom:8px; overflow:hidden; transition:border-color var(--speed); }
+.svc:hover { border-color:var(--border-strong); }
 .svc.open { border-color:var(--accent-border); }
 .svc.off { opacity:.6; }
-.svc-head { display:flex; align-items:center; gap:13px; padding:13px 16px; }
+.svc-head { display:flex; align-items:center; gap:12px; padding:12px 16px 10px 12px; }
 .svc-caret { width:26px; height:26px; flex:0 0 auto; display:flex; align-items:center; justify-content:center; border:none; background:transparent; border-radius:var(--radius-sm); cursor:pointer; color:var(--text-faint); padding:0; }
 .svc-caret:hover { background:var(--surface-hover); color:var(--text); }
 .svc-caret:focus-visible { outline:none; box-shadow:var(--ring); }
 .svc-caret svg { width:12px; height:12px; transition:transform var(--speed); }
 .svc.open .svc-caret svg { transform:rotate(90deg); }
-.avatar { width:34px; height:34px; flex:0 0 auto; border-radius:9px; background:var(--accent-soft); color:var(--accent-text); display:flex; align-items:center; justify-content:center; font-size:12.5px; font-weight:700; letter-spacing:.02em; text-transform:uppercase; }
+.avatar { width:36px; height:36px; flex:0 0 auto; border-radius:10px; background:var(--accent-soft); color:var(--accent-text); display:flex; align-items:center; justify-content:center; font-size:12.5px; font-weight:700; letter-spacing:.02em; text-transform:uppercase; }
 .avatar.ok { background:var(--ok-soft); color:var(--ok); }
 .avatar.warn { background:var(--warn-soft); color:var(--warn); }
 .avatar.bad { background:var(--danger-soft); color:var(--danger-text); }
 .svc-id { flex:1 1 auto; min-width:0; cursor:pointer; }
-.svc-name { font-size:14.5px; font-weight:500; letter-spacing:-.01em; }
+.svc-name { font-size:14.5px; font-weight:600; letter-spacing:-.01em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 /* Provider names outside the Services tab open that service's key pool \u2014 styled
    to read as plain text (they sit inside table rows) but behave as buttons. */
 .svc-link { border:none; background:transparent; padding:0; font:inherit; font-size:inherit; letter-spacing:inherit; color:inherit; cursor:pointer; text-align:left; }
 .svc-link:hover { text-decoration:underline; text-underline-offset:3px; }
 .svc-link:focus-visible { outline:none; box-shadow:var(--ring); border-radius:4px; }
 .svc-url { margin-top:1px; font-family:var(--mono); font-size:11.5px; color:var(--text-faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.svc-meta { display:flex; align-items:center; gap:11px; flex:0 0 auto; }
-.svc-count { font-family:var(--mono); font-size:11.5px; color:var(--text-muted); }
-.quota-badge { display:inline-flex; align-items:center; padding:3px 8px; border:1px solid var(--border); border-radius:999px;
-  background:var(--surface-2); color:var(--text-muted); font:11px var(--mono); white-space:nowrap; }
+/* Right cluster of the header: state and the switch, nothing else. Actions
+   moved to the strip so a long name or a long error never squeezes them. */
+.svc-right { display:flex; align-items:center; gap:13px; flex:0 0 auto; }
+.quota-badge { display:inline-flex; align-items:center; padding:2px 8px; border:1px solid var(--border); border-radius:999px;
+  background:var(--surface); color:var(--text-muted); font:10.5px var(--mono); white-space:nowrap; }
 .quota-badge.warn { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 35%, transparent); background:var(--warn-soft); }
 .quota-badge.bad { color:var(--danger-text); border-color:color-mix(in srgb, var(--danger) 35%, transparent); background:var(--danger-soft); }
 .svc-state { display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--text-muted); white-space:nowrap; }
+.svc-state.ok { color:var(--text-muted); }
 .svc-state.warn { color:var(--warn); }
 .svc-state.bad { color:var(--danger-text); }
+/* Facts strip: one quiet line under the header, aligned with the service
+   name. Carries the counts, quota badge, last error and the row's actions. */
+.svc-strip { display:flex; align-items:center; justify-content:space-between; gap:6px 14px; flex-wrap:wrap;
+  padding:7px 14px 7px 86px; border-top:1px solid var(--hairline); background:var(--surface-2); }
+.svc-facts { display:flex; align-items:center; flex-wrap:wrap; gap:4px 0; min-width:0; font-size:12px; color:var(--text-muted); }
+.svc-fact { display:inline-flex; align-items:baseline; gap:4px; white-space:nowrap; }
+.svc-fact + .svc-fact::before { content:"\xB7"; margin:0 8px; color:var(--text-faint); }
+.svc-fact b { font-family:var(--mono); font-size:11.5px; font-weight:600; color:var(--text); }
+.svc-fact.warn { color:var(--warn); }
+.svc-fact.bad { color:var(--danger-text); }
+.svc-fact.bad b { color:var(--danger-text); }
+.svc-err { margin-left:10px; max-width:38ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font-family:var(--mono); font-size:11px; color:var(--warn); }
+.svc-actions { display:flex; align-items:center; gap:2px; margin-left:auto; flex:0 0 auto; }
+.svc-act { display:inline-flex; align-items:center; gap:5px; height:26px; padding:0 8px; border:1px solid transparent; border-radius:var(--radius-sm);
+  background:transparent; color:var(--text-muted); font:inherit; font-size:12px; font-weight:500; cursor:pointer; white-space:nowrap;
+  transition:background var(--speed), color var(--speed), border-color var(--speed); }
+.svc-act svg { width:13px; height:13px; flex:0 0 auto; }
+.svc-act:hover { background:var(--surface-hover); color:var(--text); border-color:var(--border); }
+.svc-act.del:hover { color:var(--danger-text); background:var(--danger-soft); border-color:transparent; }
 .svc-body { border-top:1px solid var(--hairline); padding:16px; display:flex; flex-direction:column; gap:18px; }
 .divider { width:1px; height:16px; background:var(--border); flex:0 0 auto; }
 
@@ -12506,11 +12957,15 @@ dialog.custom-dialog label.field { margin-bottom:0; }
   .row > * { display:flex; align-items:baseline; justify-content:space-between; gap:12px; min-width:0; overflow-wrap:anywhere; }
   .row > *::before { content:attr(data-label); font-size:11.5px; color:var(--text-muted); font-family:var(--font); flex:0 0 auto; }
   .row > .mark { display:none; }
-  /* The header is a tight flex row; letting it wrap drops the key pool and
-     the switch to a second line instead of off the right edge. */
-  .svc-head { flex-wrap:wrap; }
-  .svc-meta { flex-wrap:wrap; gap:8px; }
+  /* The header is a tight flex row; letting it wrap drops the state and the
+     switch to a second line instead of off the right edge. The facts strip
+     loses its name indent so it keeps the full width on a phone. */
+  .svc-head { flex-wrap:wrap; gap:10px; padding:11px 12px 9px 8px; }
+  .svc-right { gap:10px; margin-left:auto; }
+  .svc-strip { padding-left:14px; }
+  .svc-actions { margin-left:0; }
   .svc-url { white-space:normal; word-break:break-all; }
+  .svc-err { max-width:100%; white-space:normal; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation-duration:.01ms !important; transition-duration:.01ms !important; } }
 
@@ -13301,6 +13756,9 @@ var CLIENT = String.raw`
     bolt: '<path d="M7 2.5 3.5 10h3.6L6 15.5 12.5 7.5H9L10.2 2.5Z"/>',
     down: '<path d="M9 2v12.5"/><path d="m3.8 10 5.2 5.2L14.2 10"/>',
     send: '<path d="M2.5 9 15.5 3 12 15.5 9 10.2 2.5 9Z"/>',
+    refresh: '<path d="M14.6 6.4A6.2 6.2 0 1 0 15.2 9"/><path d="M15.4 3.2v3.3h-3.3"/>',
+    edit: '<path d="M11.5 3.4a1.9 1.9 0 0 1 2.7 2.7L6 14.3 3 15.2l.9-3 7.6-8.8Z"/>',
+    trash: '<path d="M3 5h12"/><path d="M7 5V3.4h4V5"/><path d="M4.6 5l.7 9.6a1 1 0 0 0 1 .9h5.4a1 1 0 0 0 1-.9L13.4 5"/>',
     settings: '<line x1="2" y1="5" x2="16" y2="5"/><circle cx="6" cy="5" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="9" x2="16" y2="9"/><circle cx="12" cy="9" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="13" x2="16" y2="13"/><circle cx="8" cy="13" r="1.6" fill="currentColor" stroke="none"/>'
   };
   function svg(name, size, extra) {
@@ -13467,7 +13925,8 @@ var CLIENT = String.raw`
           '<span class="mono muted" data-label="Calls">' + (p.calls == null ? '—' : fmt(p.calls)) + '</span>' +
           '<span class="mono muted" data-label="Success">' + (rate == null ? '—' : rate + '%') + '</span>' +
           '<span class="' + (st.tone === 'bad' ? 'faint' : 'muted') + '" data-label="State" style="font-size:12.5px' +
-          (st.tone === 'bad' ? ';color:var(--danger-text)' : st.tone === 'warn' ? ';color:var(--warn)' : '') + '">' + esc(st.text) + '</span></div>';
+          (st.tone === 'bad' ? ';color:var(--danger-text)' : st.tone === 'warn' ? ';color:var(--warn)' : '') + '">' + esc(st.text) +
+          (st.detail ? ' <span class="faint">· ' + esc(st.detail) + '</span>' : '') + '</span></div>';
       });
       h += '</div>';
       if (list.length > 12) {
@@ -13633,16 +14092,16 @@ var CLIENT = String.raw`
   // closed circuit is not proof the upstream accepts us -- the last refusal and
   // the keys it parked are the evidence, so they are shown here too.
   function serviceState(p) {
-    if (!p.enabled) return { tone: '', text: 'Paused — switched off here' };
+    if (!p.enabled) return { tone: '', text: 'Switched off', detail: '' };
     if (p.circuit === 'OPEN') {
-      return { tone: 'bad', text: 'Circuit open' + (p.cooldown_until ? ' · retry ' + relTime(p.cooldown_until) : '') + (p.last_error ? ' · ' + p.last_error : '') };
+      return { tone: 'bad', text: 'Circuit open', detail: (p.cooldown_until ? 'retry ' + relTime(p.cooldown_until) : '') + (p.last_error ? (p.cooldown_until ? ' · ' : '') + p.last_error : '') };
     }
-    if (p.circuit === 'HALF-OPEN') return { tone: 'warn', text: 'Recovering' };
-    if (!p.keyless && !p.key_count) return { tone: 'warn', text: 'No key yet' };
+    if (p.circuit === 'HALF-OPEN') return { tone: 'warn', text: 'Recovering', detail: p.last_error || '' };
+    if (!p.keyless && !p.key_count) return { tone: 'warn', text: 'No key yet', detail: '' };
     var parked = (p.keys || []).filter(function (k) { return k.parked_until; }).length;
-    if (parked) return { tone: 'warn', text: parked + ' key' + (parked === 1 ? '' : 's') + ' parked' + (p.last_error ? ' · ' + p.last_error : '') };
-    if (p.last_error) return { tone: 'warn', text: 'Last error: ' + p.last_error };
-    return { tone: 'ok', text: 'Working' };
+    if (parked) return { tone: 'warn', text: parked + ' key' + (parked === 1 ? '' : 's') + ' parked', detail: p.last_error || '' };
+    if (p.last_error) return { tone: 'warn', text: 'Degraded', detail: 'Last error: ' + p.last_error };
+    return { tone: 'ok', text: 'Working', detail: '' };
   }
 
   // Declared quota spend for a service, from the same per-key counters the
@@ -13765,50 +14224,68 @@ var CLIENT = String.raw`
     if (grouped) {
       h += '<div class="svc-group"><span class="eyebrow">Services</span>' +
         '<span class="tally">' + list.length + '</span></div>' +
-        '<p class="hint tight" style="margin:-2px 2px 10px">Required: base URL and at least one model id. ' +
-        'The API key is optional only for a keyless endpoint. <strong>Refresh</strong>, Edit and Remove sit on your own services; ' +
-        'catalog rows are read-only, and adding a service with the same id overrides one.</p>';
+        '<p class="hint tight" style="margin:-2px 2px 10px">Each card is one service: status and the on/off switch on the right, ' +
+        'its facts underneath. <strong>Refresh</strong>, <strong>Edit</strong> and <strong>Remove</strong> belong to services you added; ' +
+        'catalog rows are read-only, and adding one with the same id overrides it.</p>';
     }
     ordered.forEach(function (p) {
       var open = !!state.openSvc[p.provider_id];
       var st = serviceState(p);
       h += '<div class="svc' + (open ? ' open' : '') + (p.enabled ? '' : ' off') + '">';
 
-      // Header row is a plain div. The caret and the switch are each their own
-      // <button> -- an interactive element inside another is invalid HTML and
-      // browsers reflow it unpredictably.
-      var offNow = (p.keys || []).filter(function (k) { return k.off; }).length;
+      // Card layout: identity + status on the header line, facts and actions on
+      // a strip below. The old single line tried to carry the name, URL, model
+      // count, quota badge, three buttons, the state and the switch at once --
+      // with two keys and a long error it simply ran into the name.
+      // The header row is a plain div. The caret and the switch are each their
+      // own <button> -- an interactive element inside another is invalid HTML
+      // and browsers reflow it unpredictably.
+      var keys = p.keys || [];
+      var offNow = keys.filter(function (k) { return k.off; }).length;
+      var qb = quotaBadge(p);
+      var facts = '<span class="svc-fact"><b>' + p.model_count + '</b> model' + (p.model_count === 1 ? '' : 's') + '</span>' +
+        (p.free_count ? '<span class="svc-fact"><b>' + p.free_count + '</b> free</span>' : '') +
+        (p.keyless ? '<span class="svc-fact">open · no key</span>'
+          : keys.length
+            ? '<span class="svc-fact' + (offNow === keys.length ? ' bad' : offNow ? ' warn' : '') + '">' +
+              '<b>' + keys.length + '</b> key' + (keys.length === 1 ? '' : 's') + (offNow ? ' · ' + offNow + ' off' : '') + '</span>'
+            : '<span class="svc-fact warn">no key yet</span>') +
+        // A service with a quota badge already shows its declared rate there;
+        // repeating "N/min per key" beside it reads as two different limits.
+        (!qb && (p.rpm || p.rpd) ? '<span class="svc-fact">' + [p.rpm ? p.rpm + '/min' : '', p.rpd ? p.rpd + '/day' : ''].filter(Boolean).join(' ') + ' per key</span>' : '');
+
       h += '<div class="svc-head">' +
         '<button class="svc-caret" data-svc="' + esc(p.provider_id) + '" aria-expanded="' + open + '" ' +
         'aria-label="' + (open ? 'Collapse ' : 'Expand ') + esc(p.display_name) + '">' + svg('caret', 12) + '</button>' +
         '<span class="avatar ' + st.tone + '">' + esc(initials(p.display_name)) + '</span>' +
         '<div class="svc-id" data-svc-open="' + esc(p.provider_id) + '">' +
-        // No per-row "yours" badge: only your own rows carry Edit and Remove,
-        // which says it once and in the place it can be acted on.
         '<div class="svc-name">' + esc(p.display_name) + '</div>' +
         '<div class="svc-url">' + esc(p.base_url) + '</div></div>' +
-        '<div class="svc-meta">' +
-        '<span class="svc-count">' + p.model_count + ' models' + (p.free_count ? ' · ' + p.free_count + ' free' : '') +
-        (p.rpm || p.rpd ? ' · ' + [p.rpm ? p.rpm + '/min' : '', p.rpd ? p.rpd + '/day' : ''].filter(Boolean).join(' ') + ' per key' : '') +
-        (offNow ? ' · <span class="keyoff">' + offNow + ' key' + (offNow === 1 ? '' : 's') + ' off</span>' : '') + '</span>' +
-        quotaBadge(p) +
-        // Refetch sits on the row, not behind the caret: a provider that adds
-        // or renames a model is the one thing that silently stops working
-        // here, and the fix should not need the row opened first. An account
-        // service has no /models endpoint, so there is nothing to re-read.
-        (p.custom && p.api !== 'kiro' && p.api !== 'qoder' ? '<button class="secondary mini" data-refresh-custom="' + esc(p.provider_id) + '" title="Re-read this endpoint\'s model list with the stored key">Refresh</button>' : '') +
-        (p.custom ? '<button class="secondary mini" data-edit-custom="' + esc(p.provider_id) + '">Edit</button>' : '') +
-        (p.custom ? '<button class="secondary mini" data-del-custom="' + esc(p.provider_id) + '">Remove</button>' : '') +
-        '<span class="divider"></span>' +
-        '<span class="svc-state ' + st.tone + '"><span class="mark ' + st.tone + '"></span>' + esc(st.text) + '</span>' +
+        '<div class="svc-right">' +
+        '<span class="svc-state ' + st.tone + '"' + (st.detail ? ' title="' + esc(st.detail) + '"' : '') + '><span class="mark ' + st.tone + '"></span>' + esc(st.text) + '</span>' +
         '<button class="switch" role="switch" aria-checked="' + (p.enabled ? 'true' : 'false') + '" ' +
         'data-toggle-svc="' + esc(p.provider_id) + '" aria-label="' + (p.enabled ? 'Switch off ' : 'Switch on ') + esc(p.display_name) + '"></button>' +
         '</div></div>';
 
+      h += '<div class="svc-strip"><div class="svc-facts">' + facts + qb +
+        (st.detail ? '<span class="svc-err" title="' + esc(st.detail) + '">' + esc(st.detail) + '</span>' : '') + '</div>' +
+        (p.custom ? '<div class="svc-actions">' +
+          // Refetch sits on the card, not behind the caret: a provider that adds
+          // or renames a model is the one thing that silently stops working
+          // here, and the fix should not need the row opened first. An account
+          // service has no /models endpoint, so there is nothing to re-read.
+          (p.api !== 'kiro' && p.api !== 'qoder' ? '<button class="svc-act" data-refresh-custom="' + esc(p.provider_id) + '" title="Re-read this endpoint\'s model list with the stored key">' + svg('refresh', 13) + 'Refresh</button>' : '') +
+          '<button class="svc-act" data-edit-custom="' + esc(p.provider_id) + '" title="Edit this service">' + svg('edit', 13) + 'Edit</button>' +
+          '<button class="svc-act del" data-del-custom="' + esc(p.provider_id) + '" title="Remove this service">' + svg('trash', 13) + 'Remove</button>' +
+          '</div>' : '') +
+        '</div>';
+
       if (open) {
         h += '<div class="svc-body">';
         var offCount = (p.keys || []).filter(function (k) { return k.off; }).length;
-        h += '<div><div class="eyebrow" style="margin-bottom:10px">Key pool — rotated round-robin' +
+        var rot = (state.data.settings && state.data.settings.key_rotation) || 'round_robin';
+        var rotLabel = rot === 'least_used' ? 'least used first' : rot === 'shuffle' ? 'shuffled' : 'round robin';
+        h += '<div><div class="eyebrow" style="margin-bottom:10px">Key pool — rotated ' + rotLabel +
           (offCount ? ' · <span class="keyoff">' + offCount + ' switched off</span>' : '') + '</div>';
         if (p.keyless) {
           h += '<p class="hint">This service needs no key — it is open.</p>';
@@ -16817,8 +17294,9 @@ var CLIENT = String.raw`
         '<div class="row-form">' +
         '<label class="field">Hedge after (ms)<input id="hedgeAfterMs" value="' + esc(d.settings.hedge_after_ms || '') + '" placeholder="auto" inputmode="numeric"></label>' +
         '<label class="field">Key rotation<select id="keyRotation">' +
-        '<option value="round_robin"' + (d.settings.key_rotation !== 'least_used' ? ' selected' : '') + '>round robin</option>' +
+        '<option value="round_robin"' + (d.settings.key_rotation !== 'least_used' && d.settings.key_rotation !== 'shuffle' ? ' selected' : '') + '>round robin</option>' +
         '<option value="least_used"' + (d.settings.key_rotation === 'least_used' ? ' selected' : '') + '>least used first</option>' +
+        '<option value="shuffle"' + (d.settings.key_rotation === 'shuffle' ? ' selected' : '') + '>shuffle</option>' +
         '</select></label></div>' +
         '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;margin-top:14px">' +
         '<input type="checkbox" id="ownModelsOnly" style="width:auto"' + (d.settings.own_models_only ? ' checked' : '') + '> Own models only</label>' +
@@ -16831,7 +17309,7 @@ var CLIENT = String.raw`
         '<p class="hint tight"><strong>Prism serves My models only</strong> removes the catalog safety net from <code class="inline">prism</code>: every prism request resolves through the band tags under <strong>My models</strong>, and when no tagged model can answer right now the request fails with a 404 instead of being served by a catalog model you never mapped.</p>' +
         '<p class="hint tight"><strong>Hide upstream names from customers</strong> keeps the upstream to yourself: the answer, the headers, the model list and every streamed chunk carry the model name the caller asked for, and no provider, no real model id and no hop count. The request log, the Activity tab and the health table still record the pair that answered — for you.</p>' +
         '<p class="hint tight">When the first service has been silent this long, the next one is asked in parallel and whichever answers first is served; the other is cancelled. Empty adapts to each pair (3× its usual time to first byte, 1.5–8 s, 4 s when unknown); <code class="inline">0</code> switches hedging off.</p>' +
-        '<p class="hint tight"><strong>Key rotation</strong> decides which of a service\'s keys takes the next request. Round robin walks the pool in order. <strong>Least used first</strong> hands each request to the key that has spent the smallest share of its day.</p></div></div>';
+        '<p class="hint tight"><strong>Key rotation</strong> decides which of a service\'s keys takes the next request. Round robin walks the pool in order. <strong>Least used first</strong> hands each request to the key that has spent the smallest share of its day. <strong>Shuffle</strong> picks a random live key each time, so no caller is tied to one account.</p></div></div>';
     }
 
     if (st === 'access') {
@@ -17369,7 +17847,7 @@ var CLIENT = String.raw`
         var apply = function () {
           var keys = currentKeys(id).map(function (k, i) {
             if (i !== idx) return k;
-            return off ? { value: k.value, label: k.label, off: true } : { value: k.value, label: k.label, enable: true };
+            return off ? { value: k.value, label: k.label, id: k.id, off: true } : { value: k.value, label: k.label, id: k.id, enable: true };
           });
           run(b, saveKeys(id, keys).then(function () { toast(off ? 'Key switched off' : 'Key switched on'); }));
         };
@@ -17388,7 +17866,7 @@ var CLIENT = String.raw`
         var label = el.value.trim().slice(0, 40);
         el.value = label;
         var keys = currentKeys(id).map(function (k, i) {
-          return i === idx ? { value: k.value, label: label } : k;
+          return i === idx ? { value: k.value, label: label, id: k.id } : k;
         });
         run(null, saveKeys(id, keys).then(function () { toast(label ? 'Named "' + label + '"' : 'Name cleared'); }));
       });
@@ -18293,7 +18771,10 @@ var CLIENT = String.raw`
   // neighbour.
   function currentKeys(id) {
     var p = (state.data.providers || []).filter(function (x) { return x.provider_id === id; })[0];
-    return p ? p.keys.map(function (k) { return { value: k.masked, label: k.label || '' }; }) : [];
+    // The stable key id rides along so the server resolves each entry to the
+    // exact credential it came from -- two keys sharing a last-four mask are
+    // no longer ambiguous on save.
+    return p ? p.keys.map(function (k) { return { value: k.masked, label: k.label || '', id: k.id || null }; }) : [];
   }
   function saveKeys(id, keys) {
     return api('/panel/api/provider-keys', { method: 'POST', body: { provider_id: id, keys: keys } })
@@ -20037,21 +20518,21 @@ async function signup(store, { email, password, name, ip }, secure = true) {
     throw new HttpError(409, "an account with this email already exists \u2014 sign in instead");
   }
   const salt = randomHex(32);
-  const id11 = "usr_" + randomHex(8);
+  const id12 = "usr_" + randomHex(8);
   await createUser(store, {
-    id: id11,
+    id: id12,
     email: normalized,
     name: String(name || "").trim().slice(0, 60),
     password_hash: await hashPassword(password),
     session_salt: salt,
     plan: "free"
   });
-  const key = await createKey(store, id11, "default", access);
-  const user = await getUserById(store, id11);
+  const key = await createKey(store, id12, "default", access);
+  const user = await getUserById(store, id12);
   return {
     user,
     key,
-    cookie: userCookie(await signSession({ uid: id11, exp: clockNow() + USER_SESSION_TTL_MS }, salt), secure),
+    cookie: userCookie(await signSession({ uid: id12, exp: clockNow() + USER_SESSION_TTL_MS }, salt), secure),
     flashCookie: flashCookie(key.key, secure)
   };
 }
@@ -20267,10 +20748,10 @@ async function startCheckout(store, access, user, origin) {
   const days = access.pro_days | 0;
   const amount = access.pro_price_minor | 0;
   const currency = String(access.pro_currency || "USD").toUpperCase();
-  const id11 = "ord_" + randomHex(8);
+  const id12 = "ord_" + randomHex(8);
   const reference = "tmx_" + randomHex(8);
   await insertOrder(store, {
-    id: id11,
+    id: id12,
     user_id: user.id,
     plan: "pro",
     days,
@@ -20292,7 +20773,7 @@ async function startCheckout(store, access, user, origin) {
         currency,
         reference,
         callback_url: callbackUrl,
-        metadata: { user_id: user.id, order_id: id11, plan: "pro", days }
+        metadata: { user_id: user.id, order_id: id12, plan: "pro", days }
       })
     });
     json = await res.json().catch(() => ({}));
@@ -20302,7 +20783,7 @@ async function startCheckout(store, access, user, origin) {
   } catch (err) {
     throw new HttpError(502, "the payment provider could not start the checkout: " + err.message, "billing_error");
   }
-  return { url: json.data.authorization_url, reference, orderId: id11, amount, currency, days };
+  return { url: json.data.authorization_url, reference, orderId: id12, amount, currency, days };
 }
 __name(startCheckout, "startCheckout");
 async function verifyReference(access, reference) {
@@ -20437,15 +20918,18 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     }
     return catalogReady;
   }, "ensureCatalog");
-  setTokenPersister(async (providerId, keyIndex, tokenJson, expiresMs, account) => {
+  setTokenPersister(async (providerId, keyRef, tokenJson, expiresMs, account) => {
     const store = createStore();
     const rows = await listProviderKeys(store);
     const row = rows.find((r) => r.provider_id === providerId);
-    if (!row || keyIndex < 0 || keyIndex >= row.keys.length) return;
-    row.keys[keyIndex] = tokenJson;
-    const meta = row.meta.map((m) => ({ ...m }));
-    meta[keyIndex] = { ...meta[keyIndex], expires_at: new Date(expiresMs).toISOString(), ...account ? { account: String(account).slice(0, 60) } : {} };
-    await putProviderKeys(store, providerId, row.keys, meta);
+    if (!row) return;
+    let at = typeof keyRef === "string" ? (row.ids || []).indexOf(keyRef) : keyRef | 0;
+    if (at < 0 || at >= row.keys.length) return;
+    await updateProviderKey(store, providerId, row.ids[at], {
+      secret: tokenJson,
+      expires_at: new Date(expiresMs).toISOString(),
+      ...account ? { account: String(account).slice(0, 60) } : {}
+    });
   });
   app2.use("*", async (c, next) => {
     if (typeof deferTo === "function") c.set("deferTo", deferTo);
@@ -20704,7 +21188,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     if (!body.model) throw new HttpError(400, "model is required", "invalid_request");
     if (body.input == null) throw new HttpError(400, "input is required", "invalid_request");
     assertHostedModel(apiKey, body.model);
-    const { index, providerKeys, hide } = await context2(store);
+    const { index, providerKeys, hide, keyRotation } = await context2(store);
     const hostedKey = isHostedCustomer(apiKey);
     const shown = shownModel(apiKey, body.model, hide);
     let resolved;
@@ -20729,7 +21213,8 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
         attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: "no provider key configured" });
         continue;
       }
-      const picked = pickKey(providerId, keys, clockNow(), "round_robin", cand.model);
+      const picked = pickKey(providerId, keys, clockNow(), keyRotation || "round_robin", cand.model);
+      const keyRef = picked.ref !== void 0 ? picked.ref : picked.index;
       if (picked.none) {
         attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: "every key for this service is switched off" });
         continue;
@@ -20755,18 +21240,18 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
           clearTimeout(timer);
         }
       } catch (err2) {
-        recordFailure(providerId, picked.index, "transport", err2.message, { modelId });
+        recordFailure(providerId, keyRef, "transport", err2.message, { modelId });
         attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, reason: "transport: " + err2.message, latency_ms: clockNow() - started });
         continue;
       }
       const kind = classify(res.status);
       if (kind === VERDICT.CALLER) {
         const text = await res.text();
-        recordFailure(providerId, picked.index, kind, "HTTP " + res.status, { modelId });
+        recordFailure(providerId, keyRef, kind, "HTTP " + res.status, { modelId });
         throw new UpstreamError(res.status, text, res.headers.get("content-type"));
       }
       if (kind !== VERDICT.OK) {
-        recordFailure(providerId, picked.index, kind, "HTTP " + res.status, { modelId });
+        recordFailure(providerId, keyRef, kind, "HTTP " + res.status, { modelId });
         attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, status: res.status, reason: "HTTP " + res.status, latency_ms: clockNow() - started });
         if (nextKeyHop(kind, cand.provider, keys, hop)) queue.splice(qi + 1, 0, { cand, hop: hop + 1 });
         await discardBody(res);
@@ -20776,11 +21261,11 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
       try {
         json = await res.json();
       } catch (_) {
-        recordFailure(providerId, picked.index, VERDICT.SERVER, "malformed JSON", { modelId });
+        recordFailure(providerId, keyRef, VERDICT.SERVER, "malformed JSON", { modelId });
         attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, status: 200, reason: "upstream returned malformed JSON", latency_ms: clockNow() - started });
         continue;
       }
-      recordSuccess(providerId, picked.index, { modelId, latencyMs: clockNow() - started });
+      recordSuccess(providerId, keyRef, { modelId, latencyMs: clockNow() - started });
       const result = { via: resolved.via, meta: { provider_id: providerId, model_id: modelId, key_index: picked.index, attempt: attempts.length + 1, latency_ms: clockNow() - started, status: 200 } };
       if (json && json.usage) accountUsage(c, store, apiKey, { prompt_tokens: json.usage.prompt_tokens, completion_tokens: 0 });
       result.meta.model = cand.model;
@@ -21414,7 +21899,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
       settings: {
         fallback_alias: settings.fallback_alias || "",
         hedge_after_ms: settings.hedge_after_ms || "",
-        key_rotation: settings.key_rotation === "least_used" ? "least_used" : "round_robin",
+        key_rotation: ["least_used", "shuffle"].includes(settings.key_rotation) ? settings.key_rotation : "round_robin",
         own_models_only: settings.own_models_only === "1",
         prism_own_only: settings.prism_own_only === "1",
         // A caller sees the name it asked for and nothing about the provider
@@ -21772,7 +22257,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
       await setSetting(
         store,
         "key_rotation",
-        body.key_rotation === "least_used" ? "least_used" : "round_robin"
+        ["least_used", "shuffle"].includes(body.key_rotation) ? body.key_rotation : "round_robin"
       );
     }
     if (body.hide_upstream !== void 0) {
@@ -22176,20 +22661,20 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
   });
   app2.delete("/panel/api/custom-providers/:id", async (c) => {
     const store = c.get("store");
-    const id11 = decodeURIComponent(c.req.param("id"));
+    const id12 = decodeURIComponent(c.req.param("id"));
     const settings = await getSettings(store);
     const list = parseCustomProviders(settings);
-    const kept = list.filter((p) => p.provider_id !== id11);
-    if (kept.length === list.length) return c.json({ error: "no custom service named " + id11 }, 404);
+    const kept = list.filter((p) => p.provider_id !== id12);
+    if (kept.length === list.length) return c.json({ error: "no custom service named " + id12 }, 404);
     await setSetting(store, "custom_providers", JSON.stringify(kept.map(storedCustom)));
-    await putProviderKeys(store, id11, []);
+    await putProviderKeys(store, id12, []);
     const customModels = parseCustomModels(settings);
-    const keptModels = customModels.filter((m) => m.provider_id !== id11);
+    const keptModels = customModels.filter((m) => m.provider_id !== id12);
     if (keptModels.length !== customModels.length) {
       await setSetting(store, "custom_models", JSON.stringify(keptModels));
     }
     const off2 = disabledSet(settings);
-    if (off2.delete(id11)) await setSetting(store, "disabled_providers", JSON.stringify([...off2]));
+    if (off2.delete(id12)) await setSetting(store, "disabled_providers", JSON.stringify([...off2]));
     bump("catalog");
     bump("providers");
     return c.json({ ok: true });
@@ -22210,10 +22695,10 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
       let added = 0;
       const list2 = parseCustomModels(settings);
       const said = body.models && typeof body.models === "object" && !Array.isArray(body.models) ? body.models : {};
-      for (const id11 of wanted) {
-        if (list2.some((m) => m.provider_id === provider.provider_id && m.model_id === id11)) continue;
+      for (const id12 of wanted) {
+        if (list2.some((m) => m.provider_id === provider.provider_id && m.model_id === id12)) continue;
         if (list2.length >= MAX_CUSTOM_MODELS) break;
-        list2.push({ provider_id: provider.provider_id, ...pickedModelRow(provider, id11, said[id11]) });
+        list2.push({ provider_id: provider.provider_id, ...pickedModelRow(provider, id12, said[id12]) });
         added++;
       }
       if (added) {
@@ -22303,7 +22788,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
   });
   app2.post("/panel/api/custom-providers/:id/refresh", async (c) => {
     const store = c.get("store");
-    const id11 = String(c.req.param("id"));
+    const id12 = String(c.req.param("id"));
     const settings = await getSettings(store);
     let rows;
     try {
@@ -22312,14 +22797,14 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
       rows = [];
     }
     if (!Array.isArray(rows)) rows = [];
-    const idx = rows.findIndex((r) => r && r.provider_id === id11);
+    const idx = rows.findIndex((r) => r && r.provider_id === id12);
     if (idx === -1) return c.json({ error: "that service was not added here" }, 404);
     const row = rows[idx];
     if (row.api === "kiro" || row.api === "qoder") {
       const ids = (Array.isArray(row.models) ? row.models : []).map((m) => typeof m === "string" ? m : m.model_id);
       return c.json({ ok: true, models: ids, added: 0, held: 0, fixed: true });
     }
-    const pool = (await listProviderKeys(store)).find((r) => r.provider_id === id11);
+    const pool = (await listProviderKeys(store)).find((r) => r.provider_id === id12);
     const key = pool ? (pool.keys || []).find((v, i) => !((pool.meta || [])[i] || {}).off) || "" : "";
     if (!row.keyless && !key) return c.json({ error: "this service has no usable key yet \u2014 add one first" }, 400);
     let found;
@@ -22363,6 +22848,51 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     bump("providers");
     return c.json({ ok: true });
   });
+  app2.post("/panel/api/provider-keys/add", async (c) => {
+    const store = c.get("store");
+    const body = await c.req.json().catch(() => ({}));
+    const providerId = String(body.provider_id || "").trim();
+    const value = String(body.key != null ? body.key : body.value || "").trim();
+    if (!providerId) return c.json({ error: "provider_id is required" }, 400);
+    if (!value) return c.json({ error: "key is required" }, 400);
+    const added = await addProviderKey(store, providerId, {
+      value,
+      label: body.label,
+      account: body.account,
+      expires_at: body.expires_at
+    });
+    if (!added) return c.json({ error: "key is required" }, 400);
+    bump("providers");
+    return c.json({ ok: true, id: added.id, created: added.created });
+  });
+  app2.post("/panel/api/provider-keys/update", async (c) => {
+    const store = c.get("store");
+    const body = await c.req.json().catch(() => ({}));
+    const providerId = String(body.provider_id || "").trim();
+    const id12 = String(body.id || "").trim();
+    if (!providerId || !id12) return c.json({ error: "provider_id and id are required" }, 400);
+    const patch = {};
+    for (const f of ["label", "account", "expires_at", "why", "retry_at", "tries", "auto"]) {
+      if (body[f] !== void 0) patch[f] = body[f];
+    }
+    if (body.off === true) patch.off = true;
+    else if (body.off === false || body.enable === true) patch.off = false;
+    const row = await updateProviderKey(store, providerId, id12, patch);
+    if (!row) return c.json({ error: "no key with that id on this service" }, 404);
+    bump("providers");
+    return c.json({ ok: true, id: row.id });
+  });
+  app2.post("/panel/api/provider-keys/delete", async (c) => {
+    const store = c.get("store");
+    const body = await c.req.json().catch(() => ({}));
+    const providerId = String(body.provider_id || "").trim();
+    const id12 = String(body.id || "").trim();
+    if (!providerId || !id12) return c.json({ error: "provider_id and id are required" }, 400);
+    const ok = await deleteProviderKey(store, providerId, id12);
+    if (!ok) return c.json({ error: "no key with that id on this service" }, 404);
+    bump("providers");
+    return c.json({ ok: true });
+  });
   app2.post("/panel/api/keys", async (c) => {
     const store = c.get("store");
     const body = await c.req.json();
@@ -22384,16 +22914,16 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
   });
   app2.post("/panel/api/users/:id/plan", async (c) => {
     const store = c.get("store");
-    const id11 = c.req.param("id");
+    const id12 = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
-    if (!await getUserById(store, id11)) return c.json({ error: "no such user" }, 404);
+    if (!await getUserById(store, id12)) return c.json({ error: "no such user" }, 404);
     const access = accessSettings(await getSettings(store));
     if (String(body.plan || "") === "pro") {
       const days = Math.min(3650, Math.max(1, Number(body.days) || access.pro_days));
-      const expires = await extendPlan(store, id11, days);
+      const expires = await extendPlan(store, id12, days);
       await insertOrder(store, {
         id: "ord_grant_" + clockNow() + "_" + Math.random().toString(36).slice(2, 8),
-        user_id: id11,
+        user_id: id12,
         plan: "pro",
         days,
         amount_minor: 0,
@@ -22405,20 +22935,20 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
       bump("users");
       return c.json({ ok: true, plan: "pro", expires_at: expires, days });
     }
-    await updateUserPlan(store, id11, "free", null);
+    await updateUserPlan(store, id12, "free", null);
     bump("users");
     return c.json({ ok: true, plan: "free" });
   });
   app2.post("/panel/api/users/:id/credits", async (c) => {
     const store = c.get("store");
-    const id11 = c.req.param("id");
+    const id12 = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
-    if (!await getUserById(store, id11)) return c.json({ error: "no such user" }, 404);
+    if (!await getUserById(store, id12)) return c.json({ error: "no such user" }, 404);
     const amount = Math.round(Number(body.amount));
     if (!Number.isFinite(amount) || amount <= 0 || amount > 1e8) return c.json({ error: "amount must be a positive whole number of credits" }, 400);
     const key = String(body.idempotency_key || "").trim().slice(0, 120) || null;
     const out = await grantCredits(store, {
-      userId: id11,
+      userId: id12,
       amount,
       kind: "grant",
       ref: "admin",
@@ -22431,21 +22961,21 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
   });
   app2.post("/panel/api/users/:id/status", async (c) => {
     const store = c.get("store");
-    const id11 = c.req.param("id");
+    const id12 = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
-    if (!await getUserById(store, id11)) return c.json({ error: "no such user" }, 404);
+    if (!await getUserById(store, id12)) return c.json({ error: "no such user" }, 404);
     const status = String(body.status || "") === "blocked" ? "blocked" : "active";
-    await updateUserStatus(store, id11, status);
+    await updateUserStatus(store, id12, status);
     bump("users");
     return c.json({ ok: true, status });
   });
   app2.post("/panel/api/users/:id/keys", async (c) => {
     const store = c.get("store");
-    const id11 = c.req.param("id");
+    const id12 = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
-    if (!await getUserById(store, id11)) return c.json({ error: "no such user" }, 404);
+    if (!await getUserById(store, id12)) return c.json({ error: "no such user" }, 404);
     try {
-      const issued = await createKey(store, id11, body.name || "operator-issued");
+      const issued = await createKey(store, id12, body.name || "operator-issued");
       bump("keys");
       return c.json(issued);
     } catch (err) {
@@ -22510,14 +23040,14 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
   });
   app2.post("/panel/api/providers/:id/toggle", async (c) => {
     const store = c.get("store");
-    const id11 = c.req.param("id");
+    const id12 = c.req.param("id");
     const settings = await getSettings(store);
     const off2 = disabledSet(settings);
-    if (off2.has(id11)) off2.delete(id11);
-    else off2.add(id11);
+    if (off2.has(id12)) off2.delete(id12);
+    else off2.add(id12);
     await setSetting(store, "disabled_providers", JSON.stringify([...off2]));
     bump("providers");
-    return c.json({ ok: true, enabled: !off2.has(id11) });
+    return c.json({ ok: true, enabled: !off2.has(id12) });
   });
   app2.post("/panel/api/models/toggle", async (c) => {
     const store = c.get("store");
@@ -22652,6 +23182,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
       "config",
       "settings",
       "provider_keys",
+      "provider_keys_pool",
       "admin",
       "api_keys",
       "users",
@@ -22947,7 +23478,7 @@ async function context2(store) {
     hedge: settings.hedge_after_ms || "",
     // How a provider's key pool rotates: round_robin (the pointer's order) or
     // least_used (smallest share of its day first). See keypool.js.
-    keyRotation: settings.key_rotation === "least_used" ? "least_used" : "round_robin",
+    keyRotation: ["least_used", "shuffle"].includes(settings.key_rotation) ? settings.key_rotation : "round_robin",
     // Keep the upstream to ourselves: the caller is answered under the name it
     // asked for, with no provider, no real model id and no hop count. An
     // install that never set it behaves exactly as before.
@@ -23091,10 +23622,10 @@ function mergedAliases(cfg, settings) {
     seen.add(a.alias);
     out.push(a);
     if (a.source !== "local" || !a.ids) continue;
-    for (const id11 of modelIdsIn(a.match)) {
-      if (seen.has(id11)) continue;
-      seen.add(id11);
-      out.push({ alias: id11, match: a.match, strategy: a.strategy, ids: false, order_rank: 0, source: "mapped-id", weights: a.weights, bands: a.bands || [] });
+    for (const id12 of modelIdsIn(a.match)) {
+      if (seen.has(id12)) continue;
+      seen.add(id12);
+      out.push({ alias: id12, match: a.match, strategy: a.strategy, ids: false, order_rank: 0, source: "mapped-id", weights: a.weights, bands: a.bands || [] });
     }
   }
   return out;
@@ -23106,8 +23637,8 @@ function modelIdsIn(match2) {
     const p = part.trim();
     const at = p.indexOf("/");
     if (at === -1) continue;
-    const id11 = p.slice(at + 1).trim();
-    if (id11 && out.indexOf(id11) === -1) out.push(id11);
+    const id12 = p.slice(at + 1).trim();
+    if (id12 && out.indexOf(id12) === -1) out.push(id12);
   }
   return out;
 }
@@ -23415,7 +23946,7 @@ async function persistSwitchedOffKeys(store, switched) {
   const byProvider = /* @__PURE__ */ new Map();
   for (const s of switched) {
     if (!byProvider.has(s.provider_id)) byProvider.set(s.provider_id, []);
-    byProvider.get(s.provider_id).push({ index: s.index, off: true, why: s.reason, auto: true, tries: 0, retry_at: nextRecheckAt(0) });
+    byProvider.get(s.provider_id).push({ ...s.id ? { id: s.id } : { index: s.index }, off: true, why: s.reason, auto: true, tries: 0, retry_at: nextRecheckAt(0) });
   }
   for (const [providerId, flags] of byProvider) {
     await setKeyFlags(store, providerId, flags).catch(() => {
@@ -23551,7 +24082,7 @@ async function refreshDueTokens(store) {
       const expires = meta.expires_at ? Date.parse(meta.expires_at) : 0;
       if (expires && expires - clockNow() > 10 * 60 * 1e3) continue;
       try {
-        await ensureAccountAccess({ providerId: p.provider_id, keyIndex: i, token: row.keys[i], refresh: /* @__PURE__ */ __name((t) => up.refreshAccount(t), "refresh") });
+        await ensureAccountAccess({ providerId: p.provider_id, keyIndex: row.ids && row.ids[i] || i, token: row.keys[i], refresh: /* @__PURE__ */ __name((t) => up.refreshAccount(t), "refresh") });
         refreshed++;
       } catch (_) {
       }
@@ -23734,9 +24265,11 @@ function keyChips(entry, health) {
   const nowMs = clockNow();
   return entry.keys.map((value, i) => {
     const m = meta[i] || {};
-    const k = seen.get(i);
+    const id12 = (entry.ids || [])[i] || null;
+    const k = id12 && (health && health.keys || []).find((x) => x.key_id === id12) || seen.get(i);
     return {
       index: i,
+      id: id12,
       masked: maskKey(value),
       label: m.label || "",
       // Account services: the login identity and the session expiry, so the
@@ -23759,10 +24292,21 @@ __name(keyChips, "keyChips");
 function resolvePool(incoming, stored) {
   const pool = (stored && stored.keys || []).slice();
   const meta = (stored && stored.meta || []).slice().map((m) => ({ ...m }));
+  const ids = (stored && stored.ids || []).slice();
   const out = [];
   for (const raw2 of incoming || []) {
     const entry = typeof raw2 === "string" ? { value: raw2 } : raw2 || {};
     const value = String(entry.value || "").trim();
+    if (entry.id) {
+      const byId = ids.indexOf(String(entry.id));
+      if (byId !== -1) {
+        const [value_2] = pool.splice(byId, 1);
+        const [meta_2] = meta.splice(byId, 1);
+        ids.splice(byId, 1);
+        out.push(applyPoolSwitch(entry, value_2, meta_2));
+        continue;
+      }
+    }
     if (!value) continue;
     if (value[0] !== MASK_PREFIX) {
       out.push({ v: value, label: entry.label, off: !!entry.off, ...entry.account ? { account: entry.account } : {} });
@@ -23773,26 +24317,31 @@ function resolvePool(incoming, stored) {
     if (at === -1) continue;
     const [value_] = pool.splice(at, 1);
     const [meta_] = meta.splice(at, 1);
-    let off2 = !!(meta_ && meta_.off);
-    if (entry.off === true) off2 = true;
-    else if (entry.enable === true) off2 = false;
-    const auto = off2 && entry.off !== true && !!(meta_ && meta_.auto);
-    out.push({
-      v: value_,
-      label: entry.label === void 0 ? meta_ && meta_.label || "" : entry.label,
-      off: off2,
-      why: meta_ && meta_.why || "",
-      auto,
-      retry_at: auto ? meta_ && meta_.retry_at || "" : "",
-      tries: auto ? (meta_ && meta_.tries) | 0 : 0,
-      // The rotation's identity and expiry survive a masked round-trip.
-      account: meta_ && meta_.account || "",
-      expires_at: meta_ && meta_.expires_at || ""
-    });
+    if (ids.length) ids.splice(at, 1);
+    out.push(applyPoolSwitch(entry, value_, meta_));
   }
   return out;
 }
 __name(resolvePool, "resolvePool");
+function applyPoolSwitch(entry, value_, meta_) {
+  let off2 = !!(meta_ && meta_.off);
+  if (entry.off === true) off2 = true;
+  else if (entry.enable === true || entry.off === false) off2 = false;
+  const auto = off2 && entry.off !== true && !!(meta_ && meta_.auto);
+  return {
+    v: value_,
+    label: entry.label === void 0 ? meta_ && meta_.label || "" : entry.label,
+    off: off2,
+    why: meta_ && meta_.why || "",
+    auto,
+    retry_at: auto ? meta_ && meta_.retry_at || "" : "",
+    tries: auto ? (meta_ && meta_.tries) | 0 : 0,
+    // The rotation's identity and expiry survive a masked round-trip.
+    account: meta_ && meta_.account || "",
+    expires_at: meta_ && meta_.expires_at || ""
+  };
+}
+__name(applyPoolSwitch, "applyPoolSwitch");
 function hasImageContent(messages) {
   for (const m of messages || []) {
     if (!Array.isArray(m.content)) continue;
