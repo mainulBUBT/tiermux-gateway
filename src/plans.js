@@ -26,8 +26,13 @@ export const ACCESS_DEFAULTS = {
   // Per IP address, across every account that address uses. Stops one machine
   // from crowding the endpoint without punishing shared offices.
   burst_rpm: 100,
-  max_input_tokens: 32000,
-  max_output_tokens: 8192,
+  // Per-request ceilings for every plan (the operator can change both in
+  // Settings -> Access; 0 lifts the check). 128k input covers a full repo or a
+  // long agent transcript, 32k output leaves room for a long answer instead of
+  // clamping at 8k. Still a cap, not the model's window: a single request must
+  // not be able to drain a provider's whole daily quota.
+  max_input_tokens: 128000,
+  max_output_tokens: 32000,
   // ONE key per account. A key is the account's credential, not an allowance:
   // a second one changes nothing a quota can see (usage is summed per account),
   // and the CRUD a customer actually needs -- rotate, rename, revoke -- works on

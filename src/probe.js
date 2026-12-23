@@ -84,6 +84,7 @@ export async function probeOpenCircuits(store) {
     // (recheckSwitchedOffKeys) -- so do not spend the HALF-OPEN slot pretending
     // we can ask it.
     const picked = pickKey(providerId, pool);
+    const keyRef = picked.ref !== undefined ? picked.ref : picked.index;
     if (picked.none) { results.push({ provider_id: providerId, skipped: 'every key switched off' }); continue; }
     if (!claimAttempt(providerId)) { results.push({ provider_id: providerId, skipped: 'probe in flight' }); continue; }
     const ac = new AbortController();
@@ -96,14 +97,14 @@ export async function probeOpenCircuits(store) {
       // body was never consumed.
       try { await res.text(); } catch (_) {}
       if (kind === VERDICT.OK) {
-        recordSuccess(providerId, picked.index, { modelId: model.model_id, latencyMs: clockNow() - started });
+        recordSuccess(providerId, keyRef, { modelId: model.model_id, latencyMs: clockNow() - started });
         results.push({ provider_id: providerId, model_id: model.model_id, ok: true, status: res.status });
       } else {
-        recordFailure(providerId, picked.index, kind, 'probe: HTTP ' + res.status, { modelId: model.model_id });
+        recordFailure(providerId, keyRef, kind, 'probe: HTTP ' + res.status, { modelId: model.model_id });
         results.push({ provider_id: providerId, model_id: model.model_id, ok: false, status: res.status, kind });
       }
     } catch (err) {
-      recordFailure(providerId, picked.index, 'transport', 'probe: ' + (err && err.message), { modelId: model.model_id });
+      recordFailure(providerId, keyRef, 'transport', 'probe: ' + (err && err.message), { modelId: model.model_id });
       results.push({ provider_id: providerId, model_id: model.model_id, ok: false, kind: 'transport' });
     } finally {
       clearTimeout(timer);
@@ -205,6 +206,7 @@ export async function recheckSidelinedPairs(store, { nowMs = clockNow() } = {}) 
     const pool = pools.get(providerId) || [];
     if (!pool.length && !provider.keyless) { results.push(Object.assign({}, item, { skipped: 'no key' })); continue; }
     const picked = pickKey(providerId, pool);
+    const keyRef = picked.ref !== undefined ? picked.ref : picked.index;
     if (picked.none) { results.push(Object.assign({}, item, { skipped: 'every key switched off' })); continue; }
 
     const ac = new AbortController();
@@ -226,7 +228,7 @@ export async function recheckSidelinedPairs(store, { nowMs = clockNow() } = {}) 
     if (kind === VERDICT.OK) {
       // The pair serves again: recordSuccess clears its bench, and the
       // provider's circuit gets what it has always got from a success.
-      recordSuccess(providerId, picked.index, { modelId: item.model_id, latencyMs: clockNow() - started });
+      recordSuccess(providerId, keyRef, { modelId: item.model_id, latencyMs: clockNow() - started });
       results.push(Object.assign({}, item, { ok: true, status, unbenched: true }));
       continue;
     }
@@ -240,7 +242,7 @@ export async function recheckSidelinedPairs(store, { nowMs = clockNow() } = {}) 
     // would: a refusal re-benches (with the doubling), a 429 parks the key
     // and leaves the bench to its own clock, a dead key is disabled on its
     // own strikes. Nothing here invents a second accounting.
-    recordFailure(providerId, picked.index, kind, 'pair probe: HTTP ' + status, { modelId: item.model_id, status, nowMs: clockNow() });
+    recordFailure(providerId, keyRef, kind, 'pair probe: HTTP ' + status, { modelId: item.model_id, status, nowMs: clockNow() });
     results.push(Object.assign({}, item, { ok: false, kind, status, still_benched: true }));
   }
   return results;
@@ -271,7 +273,7 @@ export function dueSwitchedOffKeys(keyRows, nowMs = clockNow()) {
     (row.meta || []).forEach((m, i) => {
       if (!m || !m.off || !m.auto) return;
       if (m.retry_at && Date.parse(m.retry_at) > nowMs) return;
-      due.push({ row, index: i, meta: m });
+      due.push({ row, index: i, keyId: (row.ids && row.ids[i]) || null, meta: m });
     });
   }
   return due;
@@ -287,8 +289,12 @@ export async function recheckSwitchedOffKeys(store, { nowMs = clockNow() } = {})
   if (!cfg) return results;
   applyKeyPools(keyRows);
 
-  for (const { row, index, meta } of due.slice(0, RECHECKS_PER_RUN)) {
+  for (const { row, index, keyId, meta } of due.slice(0, RECHECKS_PER_RUN)) {
     const providerId = row.provider_id;
+    // Address the credential by its stable id when the pool carries one, so
+    // the recheck cannot land on a different key if the pool is edited mid-run.
+    const ref = keyId || index;
+    const flagTarget = keyId ? { id: keyId } : { index };
     const provider = cfg.providers.find((p) => p.provider_id === providerId);
     if (!provider) { results.push({ provider_id: providerId, key_index: index, skipped: 'provider not in catalog' }); continue; }
     const model = cheapestModel(provider);
@@ -314,7 +320,7 @@ export async function recheckSwitchedOffKeys(store, { nowMs = clockNow() } = {})
       // Still refused. Ask again later, and later still each time.
       const tries = (meta.tries | 0) + 1;
       const retryAt = nextRecheckAt(tries, nowMs);
-      await repo.setKeyFlags(store, providerId, [{ index, off: true, why: meta.why, auto: true, tries, retry_at: retryAt }]).catch(() => {});
+      await repo.setKeyFlags(store, providerId, [{ ...flagTarget, off: true, why: meta.why, auto: true, tries, retry_at: retryAt }]).catch(() => {});
       results.push({ provider_id: providerId, key_index: index, ok: false, status, still_off: true, tries, next_check: retryAt });
       continue;
     }
@@ -323,7 +329,7 @@ export async function recheckSwitchedOffKeys(store, { nowMs = clockNow() } = {})
       // credential. Same rung of the backoff, an hour from now, rather than
       // every five minutes for as long as the provider is down.
       const retryAt = nextRecheckAt(0, nowMs);
-      await repo.setKeyFlags(store, providerId, [{ index, off: true, why: meta.why, auto: true, tries: meta.tries | 0, retry_at: retryAt }]).catch(() => {});
+      await repo.setKeyFlags(store, providerId, [{ ...flagTarget, off: true, why: meta.why, auto: true, tries: meta.tries | 0, retry_at: retryAt }]).catch(() => {});
       results.push({ provider_id: providerId, key_index: index, ok: false, status, kind, still_off: true, next_check: retryAt });
       continue;
     }
@@ -331,9 +337,9 @@ export async function recheckSwitchedOffKeys(store, { nowMs = clockNow() } = {})
     // or the request rather than the credential -- means the service knows this
     // key again. Back in the pool, in storage first so every isolate sees it,
     // then here so this one does not wait for the next request to notice.
-    await repo.setKeyFlags(store, providerId, [{ index, off: false }]).catch(() => {});
-    setKeyDisabled(providerId, index, false);
-    if (kind === VERDICT.OK) recordSuccess(providerId, index, { modelId: model.model_id, latencyMs: clockNow() - started });
+    await repo.setKeyFlags(store, providerId, [{ ...flagTarget, off: false }]).catch(() => {});
+    setKeyDisabled(providerId, ref, false);
+    if (kind === VERDICT.OK) recordSuccess(providerId, ref, { modelId: model.model_id, latencyMs: clockNow() - started });
     results.push({ provider_id: providerId, key_index: index, ok: true, status, switched_on: true });
   }
   return results;

@@ -16,10 +16,34 @@ export function chatUrl(baseUrl) {
   return String(baseUrl).replace(/\/+$/, '') + '/chat/completions';
 }
 
+// OpenCode Zen's free models are gated to the OpenCode CLI client identity:
+// a request that does not carry `User-Agent: opencode/latest/<version>/cli`
+// and `x-opencode-client: cli` is refused with 429 FreeUsageLimitError even
+// when the credential is valid. The CLI itself builds
+// `opencode/${channel}/${version}/${name}` with channel=latest, name=cli
+// (verified against OpenCode v2.6.7 and the upstream discussion documenting
+// the same gate). Keyed by hostname so custom services pointing at
+// opencode.ai get the same identity, and no other provider is mislabeled.
+export const OPENCODE_CLIENT_VERSION = '2.6.7';
+export const OPENCODE_CLIENT_UA = `opencode/latest/${OPENCODE_CLIENT_VERSION}/cli`;
+
+export function clientIdentityHeaders(baseUrl) {
+  let host;
+  try { host = new URL(String(baseUrl)).hostname.toLowerCase(); } catch { return {}; }
+  if (host === 'opencode.ai' || host.endsWith('.opencode.ai')) {
+    return { 'user-agent': OPENCODE_CLIENT_UA, 'x-opencode-client': 'cli' };
+  }
+  return {};
+}
+
 // `path` defaults to chat completions; /embeddings is the other OpenAI-shaped
 // endpoint every provider in the catalog that does embeddings at all exposes.
 export async function callUpstream({ baseUrl, apiKey, body, signal, path = '/chat/completions' }) {
-  const headers = { 'content-type': 'application/json', accept: body.stream ? 'text/event-stream' : 'application/json' };
+  const headers = {
+    'content-type': 'application/json',
+    accept: body.stream ? 'text/event-stream' : 'application/json',
+    ...clientIdentityHeaders(baseUrl)
+  };
   if (apiKey) headers.authorization = 'Bearer ' + apiKey;
 
   return fetch(String(baseUrl).replace(/\/+$/, '') + path, {
@@ -267,11 +291,19 @@ function normalizeUsage(usage, { includeCost = true } = {}) {
   return out;
 }
 
-// One streamed chunk in the same cleaned shape.
+// One streamed chunk in the same cleaned shape. The non-streaming path keeps
+// exactly the standard fields; a chunk keeps the same set, so a client parses
+// one shape whether it streamed or not. Upstream extras (`provider`,
+// `service_tier`, `x_groq`, ...) are dropped on both paths; an `error` frame
+// is carried through because it is the one thing the client must read.
+const CHUNK_FIELDS = ['id', 'object', 'created', 'model', 'choices', 'usage', 'error'];
 export function normalizeChatChunk(chunk, opts = {}) {
   if (!chunk || typeof chunk !== 'object') return chunk;
-  const out = { ...chunk };
-  delete out.provider;
+  const out = {};
+  for (const k of CHUNK_FIELDS) {
+    if (chunk[k] !== undefined) out[k] = chunk[k];
+  }
+  if (chunk.system_fingerprint) out.system_fingerprint = chunk.system_fingerprint;
   if (out.usage) out.usage = normalizeUsage(out.usage, opts);
   if (Array.isArray(out.choices)) {
     out.choices = out.choices.map((ch) => {

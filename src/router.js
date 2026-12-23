@@ -109,6 +109,27 @@ function isUtilityTier(tier) {
   return tier === 'small' || tier === 'unknown';
 }
 
+// A meta-router row is not a model: the upstream picks whichever free model it
+// likes per request, so the row's catalog band describes the router, not the
+// answer. The catalog ships several ("OpenRouter Free Models Router", "Auto
+// Router") and some of them carry a band tag as if they were models. What a
+// caller receives from one is a lottery -- a 1.7B model burning hundreds of
+// reasoning tokens on a five-word reply one minute, a 550B model the next --
+// so they are treated as a last resort: never a band's model, and ranked
+// behind direct models of the same band, while staying in the chain as a
+// fallback when every direct model is spent.
+const ROUTER_MODEL_RE = /^(?:openrouter\/free|kilo-auto\/free|orcarouter\/free|auto:free|auto)$/i;
+const ROUTER_NAME_RE = /\b(?:auto router|free models router)\b/i;
+export function isMetaRouter(model) {
+  if (!model) return false;
+  if (ROUTER_MODEL_RE.test(String(model.model_id || '').trim())) return true;
+  return ROUTER_NAME_RE.test(String(model.display_name || ''));
+}
+// Strong enough to put a router behind a direct model of any band (the whole
+// tier weight spans at most ~40 across profiles), small enough that a router
+// still beats an unreachable candidate and remains a usable last resort.
+const ROUTER_PENALTY = 60;
+
 /* ---------- auto and its profiles ---------- */
 
 // `prism` means "you pick". It is the one dynamic name a client is ever
@@ -363,6 +384,9 @@ export function scoreCandidate(c, opts, weights) {
   // decides auto:quality, matters for a coding loop, and barely registers for
   // auto:fast, where the point is the first token, not the best answer.
   if (w.tier) score += w.tier * (TIER_SCORE[tierOf(m)] || 0);
+  // A meta-router's band tag is a claim about the router, not the answer: it
+  // sits behind every direct model in the chain (see isMetaRouter).
+  if (isMetaRouter(m)) score -= ROUTER_PENALTY;
 
   if (isFreeModel(m)) score += w.free;
   else if (w.price) score -= Math.min(w.price, Math.log2(1 + (Number(m.input_price) || 0) + (Number(m.output_price) || 0)));
@@ -495,7 +519,12 @@ export function rankAuto(index, opts = {}, profile = 'balanced', { stable = fals
   // to the configured fallback instead, and `x-tiermux-tier` on the answer still
   // reports which band actually served.
   if (tierOnly) {
-    const servable = pool.filter((c) => canServeNow(c, o));
+    // A band is about models, not routers: a meta-router row that carries a
+    // band tag is dropped here (see isMetaRouter). A band with nothing direct
+    // left is empty, and resolve() falls back to the whole pool, where direct
+    // models lead and the router waits at the back as a last resort.
+    const direct = pool.filter((c) => !isMetaRouter(c.model));
+    const servable = direct.filter((c) => canServeNow(c, o));
     if (!servable.length) return [];
     pool = servable;
   }
@@ -811,6 +840,19 @@ export function resolve(index, requested, opts = {}) {
       // could answer from the whole pool -- but only when the caller is not
       // plan-gated. For a strict account, an empty allowed range is the answer.
       if (!ranked.length && !strict) ranked = rankAuto(index, opts, profile);
+      else if (bare && !strict) {
+        // The inferred band is a preference about spending, not a cage: the
+        // whole pool follows it as a failover tail, so a thin band -- or the
+        // one model in it having a bad minute -- degrades to the next best
+        // direct model instead of ending the request at the band's edge. An
+        // explicit spelling (`prism:small`, `prism:low`) keeps its hard filter.
+        const seen = new Set(ranked);
+        for (const c of rankAuto(index, opts, profile)) {
+          if (seen.has(c)) continue;
+          seen.add(c);
+          ranked.push(c);
+        }
+      }
     } else {
       ranked = rankAuto(index, opts, profile);
     }

@@ -665,7 +665,12 @@ async function attemptOne(shared, entry, signal) {
   // The pool's rotation strategy and the pair's own per-key rpm/rpd travel
   // with the request: least_used needs the counters, and the quota skip needs
   // to know what "spent" means for THIS model's credential.
-  const picked = pickKey(providerId, keys, clockNow(), o.keyRotation === 'least_used' ? 'least_used' : 'round_robin', cand.model);
+  const picked = pickKey(providerId, keys, clockNow(),
+    o.keyRotation === 'least_used' || o.keyRotation === 'shuffle' ? o.keyRotation : 'round_robin', cand.model);
+  // State is addressed by the credential's stable ref (its row id when the
+  // pool has ids, else its position). Logs and headers keep the numeric
+  // position so the Activity tab reads the same as before.
+  const keyRef = picked.ref !== undefined ? picked.ref : picked.index;
   // Checked before the circuit is claimed: a pool that is switched off by
   // decision is not a probe candidate, and taking the HALF-OPEN slot to then
   // skip the attempt would lock every other request out of a provider this one
@@ -715,7 +720,7 @@ async function attemptOne(shared, entry, signal) {
       : reshape(o.buildBody(modelId), repair, o.stream));
   const started = clockNow();
   const startedAt = new Date(started).toISOString();
-  noteRequest(providerId, modelId, picked.index);
+  noteRequest(providerId, modelId, keyRef);
   const cancelled = () => signal.aborted;
   const aborted = { done: false, aborted: true };
 
@@ -726,7 +731,7 @@ async function attemptOne(shared, entry, signal) {
       // rotated refresh token reaches the pool through the registered
       // persister, so the stored row stays the live credential.
       const { access, token } = await ensureAccountAccess({
-        providerId, keyIndex: picked.index, token: picked.value,
+        providerId, keyIndex: keyRef, token: picked.value,
         refresh: (t) => acct.refreshAccount(t)
       });
       return acct.callUpstream({
@@ -774,7 +779,7 @@ async function attemptOne(shared, entry, signal) {
         noUsageOption.add(providerId + '|' + modelId);
       } catch (err2) {
         if (cancelled()) return aborted;
-        recordFailure(providerId, picked.index, 'transport', err2.message, { modelId });
+        recordFailure(providerId, keyRef, 'transport', err2.message, { modelId });
         attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'transport: ' + err2.message, latency_ms: clockNow() - started });
         return refused;
       }
@@ -782,7 +787,7 @@ async function attemptOne(shared, entry, signal) {
       // Nothing was written to the wire yet, so switching providers cannot
       // produce a duplicate generation. This is the one class of failure where
       // an unconditional retry is unambiguously safe.
-      recordFailure(providerId, picked.index, 'transport', err.message, { modelId });
+      recordFailure(providerId, keyRef, 'transport', err.message, { modelId });
       attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'transport: ' + err.message, latency_ms: clockNow() - started });
       return refused;
     }
@@ -792,7 +797,7 @@ async function attemptOne(shared, entry, signal) {
   // silently carrying the installer's provider key to another host.
   if (res.status >= 300 && res.status < 400) {
     await discardBody(res);
-    recordFailure(providerId, picked.index, VERDICT.SERVER, 'upstream redirected', { modelId });
+    recordFailure(providerId, keyRef, VERDICT.SERVER, 'upstream redirected', { modelId });
     attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'upstream redirected (' + res.status + ')', latency_ms: clockNow() - started });
     return refused;
   }
@@ -804,11 +809,11 @@ async function attemptOne(shared, entry, signal) {
   // minutes because one bearer expired serves nobody -- the reference
   // gateways do exactly this refresh-and-retry on 403.
   if (acct && (res.status === 401 || res.status === 403)) {
-    invalidateAccountToken(providerId, picked.index);
+    invalidateAccountToken(providerId, keyRef);
     try {
       const remint = await withTimeout(async (sig2) => {
         const { access, token } = await ensureAccountAccess({
-          providerId, keyIndex: picked.index, token: picked.value,
+          providerId, keyIndex: keyRef, token: picked.value,
           refresh: (t) => acct.refreshAccount(t)
         });
         return acct.callUpstream({
@@ -883,7 +888,7 @@ async function attemptOne(shared, entry, signal) {
         );
       } catch (err) {
         if (cancelled()) return aborted;
-        recordFailure(providerId, picked.index, 'transport', err.message, { modelId });
+        recordFailure(providerId, keyRef, 'transport', err.message, { modelId });
         attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'transport: ' + err.message, latency_ms: clockNow() - started });
         res = null;
         break;
@@ -923,17 +928,17 @@ async function attemptOne(shared, entry, signal) {
       return refused;
     }
     if (modelNotSupported(callerText)) {
-      recordFailure(providerId, picked.index, VERDICT.UNAVAILABLE, 'model not supported (HTTP ' + res.status + ')', { modelId, status: res.status });
+      recordFailure(providerId, keyRef, VERDICT.UNAVAILABLE, 'model not supported (HTTP ' + res.status + ')', { modelId, status: res.status });
       attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: res.status, reason: 'provider does not support this model (HTTP ' + res.status + ') — failing over', latency_ms: clockNow() - started });
       return refused;
     }
     if (o.hasToolHistory || (o.routeOpts && o.routeOpts.needTools)) {
-      recordFailure(providerId, picked.index, VERDICT.UNAVAILABLE, 'tool request rejected (HTTP ' + res.status + ')', { modelId, status: res.status });
+      recordFailure(providerId, keyRef, VERDICT.UNAVAILABLE, 'tool request rejected (HTTP ' + res.status + ')', { modelId, status: res.status });
       recordToolFailure(providerId, modelId);
       attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, reason: 'provider rejected the tool request (HTTP ' + res.status + ') — failing over', latency_ms: clockNow() - started });
       return refused;
     }
-    recordFailure(providerId, picked.index, kind, 'HTTP ' + res.status, { modelId });
+    recordFailure(providerId, keyRef, kind, 'HTTP ' + res.status, { modelId });
     throw new UpstreamError(res.status, callerText == null ? '' : callerText, res.headers.get('content-type'));
   }
 
@@ -945,11 +950,11 @@ async function attemptOne(shared, entry, signal) {
     // budget is gone rather than the minute's. Both change how long the key
     // is parked; reading the body for it is cheap and the body is small.
     const hint = kind === VERDICT.RATE_LIMIT ? await rateLimitHint(res) : await discardBody(res);
-    recordFailure(providerId, picked.index, kind, 'HTTP ' + res.status, Object.assign({ modelId, status: res.status }, hint));
+    recordFailure(providerId, keyRef, kind, 'HTTP ' + res.status, Object.assign({ modelId, status: res.status }, hint));
     if (kind === VERDICT.RATE_LIMIT) {
       // The credential is spent for this window: remember that with the reset
       // the provider just told us (or the park we computed from it).
-      const park = keyCooldownUntil(providerId, picked.index);
+      const park = keyCooldownUntil(providerId, keyRef);
       learn({
         remaining_requests: 0,
         remaining_tokens: seen.remaining_tokens !== undefined ? seen.remaining_tokens : 0,
@@ -968,7 +973,7 @@ async function attemptOne(shared, entry, signal) {
       done: false, status: res.status,
       // When this refusal was a 429, when the credential that earned it comes
       // off the bench: the chain's back-pressure answer is built from these.
-      cooldownUntil: kind === VERDICT.RATE_LIMIT ? keyCooldownUntil(providerId, picked.index) : 0,
+      cooldownUntil: kind === VERDICT.RATE_LIMIT ? keyCooldownUntil(providerId, keyRef) : 0,
       keyHop: nextKeyHop(kind, cand.provider, keys, hop)
     };
   }
@@ -983,11 +988,11 @@ async function attemptOne(shared, entry, signal) {
       json = acct ? acct.toOpenAIJson(await res.text(), modelId) : await res.json();
     } catch (_) {
       if (cancelled()) return aborted;
-      recordFailure(providerId, picked.index, VERDICT.SERVER, 'malformed JSON', { modelId });
+      recordFailure(providerId, keyRef, VERDICT.SERVER, 'malformed JSON', { modelId });
       attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason: 'upstream returned malformed JSON', latency_ms: clockNow() - started });
       return refused;
     }
-    recordSuccess(providerId, picked.index, { modelId, latencyMs: clockNow() - started });
+    recordSuccess(providerId, keyRef, { modelId, latencyMs: clockNow() - started });
     if (native && !nativeReq) {
       // Translated mode hands the rest of the gateway the shape it already
       // trades in; a thinking block arrives as reasoning_content.
@@ -1033,7 +1038,7 @@ async function attemptOne(shared, entry, signal) {
     try { await peek.reader.cancel(); } catch (_) {}
     if (cancelled()) return aborted;
     const reason = peek.error ? 'stream failed before first token: ' + peek.error.message : 'stream ended with no content';
-    recordFailure(providerId, picked.index, VERDICT.SERVER, reason, { modelId });
+    recordFailure(providerId, keyRef, VERDICT.SERVER, reason, { modelId });
     // An empty stream on a tool round-trip is the other signature of a
     // provider that cannot carry an agent loop (seen live from a keyless
     // proxy). Remember it against this pair, or `auto` keeps landing there first.
@@ -1051,7 +1056,7 @@ async function attemptOne(shared, entry, signal) {
 
   // Time to first meaningful byte, which is what a caller waiting on a
   // stream actually feels, and what `auto:fast` ranks on.
-  recordSuccess(providerId, picked.index, { modelId, latencyMs: clockNow() - started });
+  recordSuccess(providerId, keyRef, { modelId, latencyMs: clockNow() - started });
   if (o.hasToolHistory) recordToolSuccess(providerId, modelId);
   const raw = replayable(peek.buffered, peek.reader);
   return {

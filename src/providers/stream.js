@@ -167,8 +167,11 @@ export function finalizeOpenAIStream(source, { forwardUsage = true, onEnd = null
           // know which model behind the name answered (Settings → hide the
           // upstream), the announcement is rewritten in place -- re-serialised
           // only for the chunks that carry it, so the rest of the stream is
-          // still relayed byte for byte.
-          if (model && chunk && chunk.model === model.from) {
+          // still relayed byte for byte. The match is by presence, not by the
+          // id we asked for: a meta-router answers under its own pick
+          // (`liquid/lfm-3-1.7b:free` for a request to `openrouter/free`), and
+          // an equality check against the requested id let that name through.
+          if (model && chunk && chunk.model !== model.to) {
             chunk.model = model.to;
             rewritten = true;
           }

@@ -259,41 +259,63 @@ a:hover { color:var(--accent-hover); text-decoration:underline; }
    their own control. An interactive element nested inside another is invalid
    HTML and browsers reflow it unpredictably -- which is exactly what made the
    previous version of this page render wrong. */
-.svc-meta .mini { height:26px; padding:0 9px; font-size:11.5px; }
 .svc-group { display:flex; align-items:center; gap:8px; margin:18px 2px 9px; }
 .svc-group:first-child { margin-top:0; }
 .svc-group .eyebrow { color:var(--text-faint); }
 .svc-group .tally { margin-left:auto; font-family:var(--mono); font-size:11px; color:var(--text-faint); }
-.svc { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-lg); box-shadow:var(--shadow-sm); margin-bottom:9px; overflow:hidden; }
+.svc { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-lg); box-shadow:var(--shadow-sm); margin-bottom:8px; overflow:hidden; transition:border-color var(--speed); }
+.svc:hover { border-color:var(--border-strong); }
 .svc.open { border-color:var(--accent-border); }
 .svc.off { opacity:.6; }
-.svc-head { display:flex; align-items:center; gap:13px; padding:13px 16px; }
+.svc-head { display:flex; align-items:center; gap:12px; padding:12px 16px 10px 12px; }
 .svc-caret { width:26px; height:26px; flex:0 0 auto; display:flex; align-items:center; justify-content:center; border:none; background:transparent; border-radius:var(--radius-sm); cursor:pointer; color:var(--text-faint); padding:0; }
 .svc-caret:hover { background:var(--surface-hover); color:var(--text); }
 .svc-caret:focus-visible { outline:none; box-shadow:var(--ring); }
 .svc-caret svg { width:12px; height:12px; transition:transform var(--speed); }
 .svc.open .svc-caret svg { transform:rotate(90deg); }
-.avatar { width:34px; height:34px; flex:0 0 auto; border-radius:9px; background:var(--accent-soft); color:var(--accent-text); display:flex; align-items:center; justify-content:center; font-size:12.5px; font-weight:700; letter-spacing:.02em; text-transform:uppercase; }
+.avatar { width:36px; height:36px; flex:0 0 auto; border-radius:10px; background:var(--accent-soft); color:var(--accent-text); display:flex; align-items:center; justify-content:center; font-size:12.5px; font-weight:700; letter-spacing:.02em; text-transform:uppercase; }
 .avatar.ok { background:var(--ok-soft); color:var(--ok); }
 .avatar.warn { background:var(--warn-soft); color:var(--warn); }
 .avatar.bad { background:var(--danger-soft); color:var(--danger-text); }
 .svc-id { flex:1 1 auto; min-width:0; cursor:pointer; }
-.svc-name { font-size:14.5px; font-weight:500; letter-spacing:-.01em; }
+.svc-name { font-size:14.5px; font-weight:600; letter-spacing:-.01em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 /* Provider names outside the Services tab open that service's key pool — styled
    to read as plain text (they sit inside table rows) but behave as buttons. */
 .svc-link { border:none; background:transparent; padding:0; font:inherit; font-size:inherit; letter-spacing:inherit; color:inherit; cursor:pointer; text-align:left; }
 .svc-link:hover { text-decoration:underline; text-underline-offset:3px; }
 .svc-link:focus-visible { outline:none; box-shadow:var(--ring); border-radius:4px; }
 .svc-url { margin-top:1px; font-family:var(--mono); font-size:11.5px; color:var(--text-faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.svc-meta { display:flex; align-items:center; gap:11px; flex:0 0 auto; }
-.svc-count { font-family:var(--mono); font-size:11.5px; color:var(--text-muted); }
-.quota-badge { display:inline-flex; align-items:center; padding:3px 8px; border:1px solid var(--border); border-radius:999px;
-  background:var(--surface-2); color:var(--text-muted); font:11px var(--mono); white-space:nowrap; }
+/* Right cluster of the header: state and the switch, nothing else. Actions
+   moved to the strip so a long name or a long error never squeezes them. */
+.svc-right { display:flex; align-items:center; gap:13px; flex:0 0 auto; }
+.quota-badge { display:inline-flex; align-items:center; padding:2px 8px; border:1px solid var(--border); border-radius:999px;
+  background:var(--surface); color:var(--text-muted); font:10.5px var(--mono); white-space:nowrap; }
 .quota-badge.warn { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 35%, transparent); background:var(--warn-soft); }
 .quota-badge.bad { color:var(--danger-text); border-color:color-mix(in srgb, var(--danger) 35%, transparent); background:var(--danger-soft); }
 .svc-state { display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--text-muted); white-space:nowrap; }
+.svc-state.ok { color:var(--text-muted); }
 .svc-state.warn { color:var(--warn); }
 .svc-state.bad { color:var(--danger-text); }
+/* Facts strip: one quiet line under the header, aligned with the service
+   name. Carries the counts, quota badge, last error and the row's actions. */
+.svc-strip { display:flex; align-items:center; justify-content:space-between; gap:6px 14px; flex-wrap:wrap;
+  padding:7px 14px 7px 86px; border-top:1px solid var(--hairline); background:var(--surface-2); }
+.svc-facts { display:flex; align-items:center; flex-wrap:wrap; gap:4px 0; min-width:0; font-size:12px; color:var(--text-muted); }
+.svc-fact { display:inline-flex; align-items:baseline; gap:4px; white-space:nowrap; }
+.svc-fact + .svc-fact::before { content:"·"; margin:0 8px; color:var(--text-faint); }
+.svc-fact b { font-family:var(--mono); font-size:11.5px; font-weight:600; color:var(--text); }
+.svc-fact.warn { color:var(--warn); }
+.svc-fact.bad { color:var(--danger-text); }
+.svc-fact.bad b { color:var(--danger-text); }
+.svc-err { margin-left:10px; max-width:38ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font-family:var(--mono); font-size:11px; color:var(--warn); }
+.svc-actions { display:flex; align-items:center; gap:2px; margin-left:auto; flex:0 0 auto; }
+.svc-act { display:inline-flex; align-items:center; gap:5px; height:26px; padding:0 8px; border:1px solid transparent; border-radius:var(--radius-sm);
+  background:transparent; color:var(--text-muted); font:inherit; font-size:12px; font-weight:500; cursor:pointer; white-space:nowrap;
+  transition:background var(--speed), color var(--speed), border-color var(--speed); }
+.svc-act svg { width:13px; height:13px; flex:0 0 auto; }
+.svc-act:hover { background:var(--surface-hover); color:var(--text); border-color:var(--border); }
+.svc-act.del:hover { color:var(--danger-text); background:var(--danger-soft); border-color:transparent; }
 .svc-body { border-top:1px solid var(--hairline); padding:16px; display:flex; flex-direction:column; gap:18px; }
 .divider { width:1px; height:16px; background:var(--border); flex:0 0 auto; }
 
@@ -624,11 +646,15 @@ dialog.custom-dialog label.field { margin-bottom:0; }
   .row > * { display:flex; align-items:baseline; justify-content:space-between; gap:12px; min-width:0; overflow-wrap:anywhere; }
   .row > *::before { content:attr(data-label); font-size:11.5px; color:var(--text-muted); font-family:var(--font); flex:0 0 auto; }
   .row > .mark { display:none; }
-  /* The header is a tight flex row; letting it wrap drops the key pool and
-     the switch to a second line instead of off the right edge. */
-  .svc-head { flex-wrap:wrap; }
-  .svc-meta { flex-wrap:wrap; gap:8px; }
+  /* The header is a tight flex row; letting it wrap drops the state and the
+     switch to a second line instead of off the right edge. The facts strip
+     loses its name indent so it keeps the full width on a phone. */
+  .svc-head { flex-wrap:wrap; gap:10px; padding:11px 12px 9px 8px; }
+  .svc-right { gap:10px; margin-left:auto; }
+  .svc-strip { padding-left:14px; }
+  .svc-actions { margin-left:0; }
   .svc-url { white-space:normal; word-break:break-all; }
+  .svc-err { max-width:100%; white-space:normal; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation-duration:.01ms !important; transition-duration:.01ms !important; } }
 

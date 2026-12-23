@@ -20,26 +20,18 @@
 // A keyless provider still yields one slot (index 0) with no credential, so
 // the caller has a single code path for both cases.
 import { clockNow } from "./lib/clock.js";
-import { providerState, keyState, setKeyDisabled, isKeyDisabled, forgetPositions, keyQuotaSpent, keyReadyAt, keyLearnedSpent, keyLearnedReadyAt, setProviderKeyHashes } from './state.js';
+import { keyFingerprint } from './lib/keyfp.js';
+import { providerState, keyState, setKeyDisabled, isKeyDisabled, forgetPositions, keyQuotaSpent, keyReadyAt, keyLearnedSpent, keyLearnedReadyAt, setProviderKeyHashes, setProviderKeyIds, providerKeyIdsOf, pruneKeyRefs } from './state.js';
 
-export const KEY_ROTATIONS = ['round_robin', 'least_used'];
+// round_robin -- the pointer's order (stable, predictable).
+// least_used  -- smallest share of its own day first (drains a pool evenly).
+// shuffle     -- a uniformly random live key each request: no pointer to keep
+//                warm, and no correlation between the caller and the account
+//                that ends up serving it.
+export const KEY_ROTATIONS = ['round_robin', 'least_used', 'shuffle'];
 
-// A stable, non-reversible fingerprint of one credential. Learned quota is
-// stored under this, never under the raw key and never under its index: the
-// same key keeps its history when the pool is reordered, and a database backup
-// cannot be turned back into credentials.
-export function keyFingerprint(value) {
-  const s = String(value == null ? '' : value);
-  if (!s) return 'keyless';
-  let a = 0x811c9dc5;
-  let b = (0x9e3779b9 ^ s.length) >>> 0;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s.charCodeAt(i);
-    a = Math.imul(a ^ ch, 16777619) >>> 0;
-    b = Math.imul(b + ch, 2246822519) >>> 0;
-  }
-  return 'k_' + a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
-}
+// Re-exported for the callers that imported it from here before keyfp.js.
+export { keyFingerprint };
 
 // When the catalog states no per-key rpd, "least used" still needs a
 // denominator; this is the same typical-free-tier-day the pair-level
@@ -67,8 +59,12 @@ const UNMETERED_DAILY = 200;
 // rejected one. When the fingerprint moves, the per-position verdicts are
 // dropped and re-learned; storage remains the authority on the switches.
 const poolFingerprint = new Map();
+// Providers whose pool carried stable ids on the previous apply. When a
+// provider's last key is deleted its row disappears from listProviderKeys
+// entirely; without this its id-addressed state would linger in memory.
+const poolProviders = new Set();
 
-export function resetKeyPoolFingerprints() { poolFingerprint.clear(); }
+export function resetKeyPoolFingerprints() { poolFingerprint.clear(); poolProviders.clear(); }
 
 function fingerprintOf(keys) {
   // A short, non-reversible digest of the key values in order. Only equality
@@ -84,21 +80,48 @@ function fingerprintOf(keys) {
 
 export function applyKeyPools(rows) {
   const providerKeys = new Map();
+  const present = new Set();
   for (const row of rows || []) {
-    providerKeys.set(row.provider_id, row.keys);
-    setProviderKeyHashes(row.provider_id, (row.keys || []).map(keyFingerprint));
-    const fp = fingerprintOf(row.keys || []);
-    if (poolFingerprint.get(row.provider_id) !== fp) {
-      // The pool changed shape since this isolate last looked at it. Only a
-      // previously seen pool can have stale positions; a first sighting has none.
-      if (poolFingerprint.has(row.provider_id)) forgetPositions(row.provider_id);
-      poolFingerprint.set(row.provider_id, fp);
+    const keys = row.keys || [];
+    present.add(row.provider_id);
+    poolProviders.add(row.provider_id);
+    providerKeys.set(row.provider_id, keys);
+    setProviderKeyHashes(row.provider_id, keys.map(keyFingerprint));
+    // Stable ids, when the row carries them (migration 0011 and the repo do).
+    // Per-key state is then addressed by id, so removing one credential from
+    // the middle of a pool no longer shifts a sibling into its cooldown or
+    // drops the whole pool's verdicts. Rows without ids (unit tests, a legacy
+    // caller) keep the old positional behaviour.
+    const ids = Array.isArray(row.ids) && row.ids.length === keys.length && row.ids.every((id) => typeof id === 'string' && id)
+      ? row.ids : null;
+    if (ids) {
+      setProviderKeyIds(row.provider_id, ids);
+      pruneKeyRefs(row.provider_id, ids);
+      poolFingerprint.delete(row.provider_id);
+    } else {
+      setProviderKeyIds(row.provider_id, []);
+      const fp = fingerprintOf(keys);
+      if (poolFingerprint.get(row.provider_id) !== fp) {
+        // The pool changed shape since this isolate last looked at it. Only a
+        // previously seen pool can have stale positions; a first sighting has none.
+        if (poolFingerprint.has(row.provider_id)) forgetPositions(row.provider_id);
+        poolFingerprint.set(row.provider_id, fp);
+      }
     }
     const meta = row.meta || [];
-    for (let i = 0; i < row.keys.length; i++) {
+    for (let i = 0; i < keys.length; i++) {
+      const ref = ids ? ids[i] : i;
       const off = !!(meta[i] && meta[i].off);
-      if (off !== isKeyDisabled(row.provider_id, i)) setKeyDisabled(row.provider_id, i, off);
+      if (off !== isKeyDisabled(row.provider_id, ref)) setKeyDisabled(row.provider_id, ref, off);
     }
+  }
+  // A provider whose pool vanished (all keys deleted) loses its id state too.
+  for (const pid of [...poolProviders]) {
+    if (present.has(pid)) continue;
+    poolProviders.delete(pid);
+    setProviderKeyIds(pid, []);
+    pruneKeyRefs(pid, []);
+    poolFingerprint.delete(pid);
   }
   return providerKeys;
 }
@@ -117,14 +140,19 @@ function keyUsageShare(providerId, index, limits, nowMs) {
 
 export function pickKey(providerId, keys, nowMs = clockNow(), strategy = 'round_robin', limits = null) {
   const pool = Array.isArray(keys) ? keys : [];
-  if (!pool.length) return { index: 0, value: '' };
+  if (!pool.length) return { index: 0, ref: 0, value: '' };
   const modelKey = (limits && (limits.key || limits.model_id)) || '*';
+  // The stable handle the state layer is keyed by: the row id when
+  // applyKeyPools registered ids for exactly this pool, else the position.
+  const ids = providerKeyIdsOf(providerId);
+  const refOf = (i) => (ids && ids.length === pool.length ? ids[i] : i);
 
   const s = providerState(providerId);
   const live = [];
   for (let hop = 0; hop < pool.length; hop++) {
     const index = (s.pointer + hop) % pool.length;
-    const k = keyState(providerId, index);
+    const ref = refOf(index);
+    const k = keyState(providerId, ref);
     // Off is off. A parked key may answer later; one the service rejected twice
     // will not, and every request that presents it spends an attempt that a
     // working key in the same pool could have used.
@@ -133,7 +161,7 @@ export function pickKey(providerId, keys, nowMs = clockNow(), strategy = 'round_
     // A key whose own share of the declared per-key budget is spent stays out
     // of this pass: presenting it would buy the request a 429 that the
     // counters already predicted.
-    if (keyQuotaSpent(providerId, index, limits, nowMs)) continue;
+    if (keyQuotaSpent(providerId, ref, limits, nowMs)) continue;
     // ...and the same for a limit the upstream itself taught us, until its
     // own reset time.
     if (keyLearnedSpent(providerId, keyFingerprint(pool[index]), modelKey, nowMs)) continue;
@@ -141,17 +169,19 @@ export function pickKey(providerId, keys, nowMs = clockNow(), strategy = 'round_
   }
   if (live.length) {
     let index;
-    if (strategy === 'least_used' && live.length > 1) {
+    if (strategy === 'shuffle' && live.length > 1) {
+      index = live[Math.floor(Math.random() * live.length)];
+    } else if (strategy === 'least_used' && live.length > 1) {
       index = live.reduce((best, i) => {
-        const a = keyUsageShare(providerId, i, limits, nowMs);
-        const b = keyUsageShare(providerId, best, limits, nowMs);
+        const a = keyUsageShare(providerId, refOf(i), limits, nowMs);
+        const b = keyUsageShare(providerId, refOf(best), limits, nowMs);
         return a < b ? i : best;
       }, live[0]);
     } else {
       index = live[0];
     }
     s.pointer = (index + 1) % pool.length;
-    return { index, value: pool[index] };
+    return { index, ref: refOf(index), value: pool[index] };
   }
 
   // Nothing is switchable-on right now. When there is at least one enabled key
@@ -164,14 +194,15 @@ export function pickKey(providerId, keys, nowMs = clockNow(), strategy = 'round_
   let best = -1;
   let bestAt = Infinity;
   for (let i = 0; i < pool.length; i++) {
-    const k = keyState(providerId, i);
+    const ref = refOf(i);
+    const k = keyState(providerId, ref);
     if (k.disabled) continue;
     const at = Math.max(
-      keyReadyAt(providerId, i, limits, nowMs) || (k.cooldownUntil || 0),
+      keyReadyAt(providerId, ref, limits, nowMs) || (k.cooldownUntil || 0),
       keyLearnedReadyAt(providerId, keyFingerprint(pool[i]), modelKey, nowMs)
     );
     if (at < bestAt) { bestAt = at; best = i; }
   }
-  if (best === -1) return { index: -1, value: '', none: true };
-  return { index: best, value: pool[best], exhausted: true, readyAt: bestAt };
+  if (best === -1) return { index: -1, ref: -1, value: '', none: true };
+  return { index: best, ref: refOf(best), value: pool[best], exhausted: true, readyAt: bestAt };
 }

@@ -38,6 +38,7 @@ import { hashPassword, randomHex } from '../lib/crypto.js';
 export const SYNC_TABLES = [
   { name: 'config', pk: ['id'] },
   { name: 'settings', pk: ['key'] },
+  { name: 'provider_keys_pool', pk: ['id'] },
   { name: 'provider_keys', pk: ['provider_id'] },
   { name: 'api_keys', pk: ['id'] },
   { name: 'users', pk: ['id'] },

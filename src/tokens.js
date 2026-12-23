@@ -19,8 +19,12 @@ let persister = null;
 // account), and one small write beats a dead account after a restart.
 export function setTokenPersister(fn) { persister = fn; }
 
+// `keyIndex` is a key REF: the credential's stable `pk_…` row id when the
+// pool carries ids, or its numeric position for legacy callers. It is never
+// coerced with `| 0` -- doing that to an id would collapse every account to
+// the same cache slot.
 function cacheKey(providerId, keyIndex) {
-  return String(providerId) + '\u0000' + (keyIndex | 0);
+  return String(providerId) + '\u0000' + String(keyIndex);
 }
 
 function fingerprint(token) {
@@ -68,7 +72,7 @@ export async function ensureAccountAccess({ providerId, keyIndex, token, refresh
       // mismatch would force a pointless second mint on every request.
       if (persister && String(res.token) !== String(token)) {
         const stored = JSON.stringify(res.token);
-        await persister(providerId, keyIndex | 0, stored, entry.expiresMs, res.account || '');
+        await persister(providerId, keyIndex, stored, entry.expiresMs, res.account || '');
         entry.fp = fingerprint(stored);
       }
       return entry.access;

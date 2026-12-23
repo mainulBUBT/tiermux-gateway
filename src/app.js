@@ -143,17 +143,23 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
   // pool entry (and its expiry is stamped for the panel and the refresher).
   // The in-flight request awaits this write -- rotation is rare and one small
   // write beats a locked-out account after a restart.
-  setTokenPersister(async (providerId, keyIndex, tokenJson, expiresMs, account) => {
+  setTokenPersister(async (providerId, keyRef, tokenJson, expiresMs, account) => {
     const store = createStore();
     const rows = await repo.listProviderKeys(store);
     const row = rows.find((r) => r.provider_id === providerId);
-    if (!row || keyIndex < 0 || keyIndex >= row.keys.length) return;
+    if (!row) return;
+    // keyRef is the credential's stable row id when the pool carries ids, or
+    // its numeric position for a legacy caller. Update that one row in place
+    // so the rotated token set keeps the key's id, label and health.
+    let at = typeof keyRef === 'string' ? (row.ids || []).indexOf(keyRef) : keyRef | 0;
+    if (at < 0 || at >= row.keys.length) return;
     // The token layer hands over the set already serialised (it also lines
     // the cache fingerprint up with exactly this text), so it is stored as-is.
-    row.keys[keyIndex] = tokenJson;
-    const meta = row.meta.map((m) => ({ ...m }));
-    meta[keyIndex] = { ...meta[keyIndex], expires_at: new Date(expiresMs).toISOString(), ...(account ? { account: String(account).slice(0, 60) } : {}) };
-    await repo.putProviderKeys(store, providerId, row.keys, meta);
+    await repo.updateProviderKey(store, providerId, row.ids[at], {
+      secret: tokenJson,
+      expires_at: new Date(expiresMs).toISOString(),
+      ...(account ? { account: String(account).slice(0, 60) } : {})
+    });
   });
 
   // One store per runtime binding, migrated once per cold start.
@@ -547,7 +553,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     if (!body.model) throw new HttpError(400, 'model is required', 'invalid_request');
     if (body.input == null) throw new HttpError(400, 'input is required', 'invalid_request');
     assertHostedModel(apiKey, body.model);
-    const { index, providerKeys, hide } = await context(store);
+    const { index, providerKeys, hide, keyRotation } = await context(store);
     const hostedKey = isHostedCustomer(apiKey);
     const shown = shownModel(apiKey, body.model, hide);
 
@@ -578,7 +584,8 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
       const providerId = cand.provider.provider_id;
       const keys = providerKeys.get(providerId) || [];
       if (!keys.length && !cand.provider.keyless) { attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: 'no provider key configured' }); continue; }
-      const picked = pickKey(providerId, keys, clockNow(), 'round_robin', cand.model);
+      const picked = pickKey(providerId, keys, clockNow(), keyRotation || 'round_robin', cand.model);
+      const keyRef = picked.ref !== undefined ? picked.ref : picked.index;
       if (picked.none) { attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: 'every key for this service is switched off' }); continue; }
       if (hop > 0 && picked.exhausted) { attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: 'no other key in the pool is ready' }); continue; }
       if (hop === 0 && !claimAttempt(providerId)) { attempts.push({ provider_id: providerId, model_id: cand.model.model_id, reason: 'circuit half-open, another request is probing' }); continue; }
@@ -593,18 +600,18 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
           res = await callUpstream({ baseUrl: cand.provider.base_url, apiKey: picked.value, body: { ...body, model: modelId }, signal: ac.signal, path: '/embeddings' });
         } finally { clearTimeout(timer); }
       } catch (err) {
-        recordFailure(providerId, picked.index, 'transport', err.message, { modelId });
+        recordFailure(providerId, keyRef, 'transport', err.message, { modelId });
         attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, reason: 'transport: ' + err.message, latency_ms: clockNow() - started });
         continue;
       }
       const kind = classify(res.status);
       if (kind === VERDICT.CALLER) {
         const text = await res.text();
-        recordFailure(providerId, picked.index, kind, 'HTTP ' + res.status, { modelId });
+        recordFailure(providerId, keyRef, kind, 'HTTP ' + res.status, { modelId });
         throw new UpstreamError(res.status, text, res.headers.get('content-type'));
       }
       if (kind !== VERDICT.OK) {
-        recordFailure(providerId, picked.index, kind, 'HTTP ' + res.status, { modelId });
+        recordFailure(providerId, keyRef, kind, 'HTTP ' + res.status, { modelId });
         attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, status: res.status, reason: 'HTTP ' + res.status, latency_ms: clockNow() - started });
         if (nextKeyHop(kind, cand.provider, keys, hop)) queue.splice(qi + 1, 0, { cand, hop: hop + 1 });
         await discardBody(res);
@@ -612,11 +619,11 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
       }
       let json;
       try { json = await res.json(); } catch (_) {
-        recordFailure(providerId, picked.index, VERDICT.SERVER, 'malformed JSON', { modelId });
+        recordFailure(providerId, keyRef, VERDICT.SERVER, 'malformed JSON', { modelId });
         attempts.push({ provider_id: providerId, model_id: modelId, key_index: picked.index, status: 200, reason: 'upstream returned malformed JSON', latency_ms: clockNow() - started });
         continue;
       }
-      recordSuccess(providerId, picked.index, { modelId, latencyMs: clockNow() - started });
+      recordSuccess(providerId, keyRef, { modelId, latencyMs: clockNow() - started });
       const result = { via: resolved.via, meta: { provider_id: providerId, model_id: modelId, key_index: picked.index, attempt: attempts.length + 1, latency_ms: clockNow() - started, status: 200 } };
       if (json && json.usage) accountUsage(c, store, apiKey, { prompt_tokens: json.usage.prompt_tokens, completion_tokens: 0 });
       result.meta.model = cand.model;
@@ -1378,7 +1385,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
       settings: {
         fallback_alias: settings.fallback_alias || '',
         hedge_after_ms: settings.hedge_after_ms || '',
-        key_rotation: settings.key_rotation === 'least_used' ? 'least_used' : 'round_robin',
+        key_rotation: ['least_used', 'shuffle'].includes(settings.key_rotation) ? settings.key_rotation : 'round_robin',
         own_models_only: settings.own_models_only === '1',
         prism_own_only: settings.prism_own_only === '1',
         // A caller sees the name it asked for and nothing about the provider
@@ -1742,7 +1749,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     // credential with the smallest share of its day goes first).
     if (body.key_rotation !== undefined) {
       await repo.setSetting(store, 'key_rotation',
-        body.key_rotation === 'least_used' ? 'least_used' : 'round_robin');
+        ['least_used', 'shuffle'].includes(body.key_rotation) ? body.key_rotation : 'round_robin');
     }
     // Keep the upstream to ourselves. On by default for a new install; a
     // deployment whose only caller is its owner can turn it off and read the
@@ -2386,6 +2393,55 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     return c.json({ ok: true });
   });
 
+  // Single-key admin API. One provider can hold many credentials; each has a
+  // stable `pk_…` id, so adding, naming, switching off or removing one key
+  // never rewrites the rest of the pool and never loses another key's health.
+  // The bulk `/panel/api/provider-keys` above stays for a whole-pool save.
+  app.post('/panel/api/provider-keys/add', async (c) => {
+    const store = c.get('store');
+    const body = await c.req.json().catch(() => ({}));
+    const providerId = String(body.provider_id || '').trim();
+    const value = String(body.key != null ? body.key : (body.value || '')).trim();
+    if (!providerId) return c.json({ error: 'provider_id is required' }, 400);
+    if (!value) return c.json({ error: 'key is required' }, 400);
+    const added = await repo.addProviderKey(store, providerId, {
+      value, label: body.label, account: body.account, expires_at: body.expires_at
+    });
+    if (!added) return c.json({ error: 'key is required' }, 400);
+    bump('providers');
+    return c.json({ ok: true, id: added.id, created: added.created });
+  });
+
+  app.post('/panel/api/provider-keys/update', async (c) => {
+    const store = c.get('store');
+    const body = await c.req.json().catch(() => ({}));
+    const providerId = String(body.provider_id || '').trim();
+    const id = String(body.id || '').trim();
+    if (!providerId || !id) return c.json({ error: 'provider_id and id are required' }, 400);
+    const patch = {};
+    for (const f of ['label', 'account', 'expires_at', 'why', 'retry_at', 'tries', 'auto']) {
+      if (body[f] !== undefined) patch[f] = body[f];
+    }
+    if (body.off === true) patch.off = true;
+    else if (body.off === false || body.enable === true) patch.off = false;
+    const row = await repo.updateProviderKey(store, providerId, id, patch);
+    if (!row) return c.json({ error: 'no key with that id on this service' }, 404);
+    bump('providers');
+    return c.json({ ok: true, id: row.id });
+  });
+
+  app.post('/panel/api/provider-keys/delete', async (c) => {
+    const store = c.get('store');
+    const body = await c.req.json().catch(() => ({}));
+    const providerId = String(body.provider_id || '').trim();
+    const id = String(body.id || '').trim();
+    if (!providerId || !id) return c.json({ error: 'provider_id and id are required' }, 400);
+    const ok = await repo.deleteProviderKey(store, providerId, id);
+    if (!ok) return c.json({ error: 'no key with that id on this service' }, 404);
+    bump('providers');
+    return c.json({ ok: true });
+  });
+
   app.post('/panel/api/keys', async (c) => {
     const store = c.get('store');
     const body = await c.req.json();
@@ -2679,7 +2735,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     // Named rather than discovered: `sqlite_master` is a SQLite dialect detail
     // this route does not need, and a fixed list cannot be talked into reading
     // a table the schema has never had.
-    const tables = ['schema_version', 'config', 'settings', 'provider_keys', 'admin',
+    const tables = ['schema_version', 'config', 'settings', 'provider_keys', 'provider_keys_pool', 'admin',
       'api_keys', 'users', 'key_owners', 'account_usage', 'orders', 'request_log',
       'routing_state', 'state'];
     const counts = {};
@@ -3013,7 +3069,7 @@ async function context(store) {
     hedge: settings.hedge_after_ms || '',
     // How a provider's key pool rotates: round_robin (the pointer's order) or
     // least_used (smallest share of its day first). See keypool.js.
-    keyRotation: settings.key_rotation === 'least_used' ? 'least_used' : 'round_robin',
+    keyRotation: ['least_used', 'shuffle'].includes(settings.key_rotation) ? settings.key_rotation : 'round_robin',
     // Keep the upstream to ourselves: the caller is answered under the name it
     // asked for, with no provider, no real model id and no hop count. An
     // install that never set it behaves exactly as before.
@@ -3593,7 +3649,7 @@ async function persistSwitchedOffKeys(store, switched) {
     if (!byProvider.has(s.provider_id)) byProvider.set(s.provider_id, []);
     // Switched off by the gateway, so it gets a recheck clock: first ask in an
     // hour (see recheckSwitchedOffKeys), doubling from there.
-    byProvider.get(s.provider_id).push({ index: s.index, off: true, why: s.reason, auto: true, tries: 0, retry_at: nextRecheckAt(0) });
+    byProvider.get(s.provider_id).push({ ...(s.id ? { id: s.id } : { index: s.index }), off: true, why: s.reason, auto: true, tries: 0, retry_at: nextRecheckAt(0) });
   }
   for (const [providerId, flags] of byProvider) {
     await repo.setKeyFlags(store, providerId, flags).catch(() => {});
@@ -3749,7 +3805,7 @@ async function refreshDueTokens(store) {
       const expires = meta.expires_at ? Date.parse(meta.expires_at) : 0;
       if (expires && expires - clockNow() > 10 * 60 * 1000) continue;
       try {
-        await ensureAccountAccess({ providerId: p.provider_id, keyIndex: i, token: row.keys[i], refresh: (t) => up.refreshAccount(t) });
+        await ensureAccountAccess({ providerId: p.provider_id, keyIndex: (row.ids && row.ids[i]) || i, token: row.keys[i], refresh: (t) => up.refreshAccount(t) });
         refreshed++;
       } catch (_) { /* retried on the next tick */ }
     }
@@ -3968,9 +4024,13 @@ function keyChips(entry, health) {
   const nowMs = clockNow();
   return entry.keys.map((value, i) => {
     const m = meta[i] || {};
-    const k = seen.get(i);
+    const id = (entry.ids || [])[i] || null;
+    // Health is keyed by the stable id; fall back to position for a row
+    // without ids (an older test fixture).
+    const k = (id && ((health && health.keys) || []).find((x) => x.key_id === id)) || seen.get(i);
     return {
       index: i,
+      id,
       masked: maskKey(value),
       label: m.label || '',
       // Account services: the login identity and the session expiry, so the
@@ -4004,10 +4064,24 @@ function keyChips(entry, health) {
 export function resolvePool(incoming, stored) {
   const pool = ((stored && stored.keys) || []).slice();
   const meta = (((stored && stored.meta) || []).slice()).map((m) => ({ ...m }));
+  const ids = ((stored && stored.ids) || []).slice();
   const out = [];
   for (const raw of incoming || []) {
     const entry = typeof raw === 'string' ? { value: raw } : (raw || {});
     const value = String(entry.value || '').trim();
+    // A stable id is unambiguous even when two credentials share their last
+    // four characters, so the panel's preferred handle is the id. A mask
+    // without an id still resolves by suffix for older clients and tests.
+    if (entry.id) {
+      const byId = ids.indexOf(String(entry.id));
+      if (byId !== -1) {
+        const [value_] = pool.splice(byId, 1);
+        const [meta_] = meta.splice(byId, 1);
+        ids.splice(byId, 1);
+        out.push(applyPoolSwitch(entry, value_, meta_));
+        continue;
+      }
+    }
     if (!value) continue;
     if (value[0] !== MASK_PREFIX) {
       // A pasted key arrives bare; its account identity, if the client knows
@@ -4022,28 +4096,35 @@ export function resolvePool(incoming, stored) {
     // dots: it can only mean the key it referred to is already gone.
     const [value_] = pool.splice(at, 1);
     const [meta_] = meta.splice(at, 1);
-    // Three cases, and only the middle one is a change: asked off, asked back
-    // on, or nothing said — in which case storage keeps its answer.
-    let off = !!(meta_ && meta_.off);
-    if (entry.off === true) off = true;
-    else if (entry.enable === true) off = false;
-    // The installer's own switch-off is not rechecked; the gateway's keeps its
-    // clock. Nothing said leaves whichever it was.
-    const auto = off && entry.off !== true && !!(meta_ && meta_.auto);
-    out.push({
-      v: value_,
-      label: entry.label === undefined ? (meta_ && meta_.label) || '' : entry.label,
-      off,
-      why: (meta_ && meta_.why) || '',
-      auto,
-      retry_at: auto ? (meta_ && meta_.retry_at) || '' : '',
-      tries: auto ? (meta_ && meta_.tries) | 0 : 0,
-      // The rotation's identity and expiry survive a masked round-trip.
-      account: (meta_ && meta_.account) || '',
-      expires_at: (meta_ && meta_.expires_at) || ''
-    });
+    if (ids.length) ids.splice(at, 1);
+    out.push(applyPoolSwitch(entry, value_, meta_));
   }
   return out;
+}
+
+// The switch moves only on an explicit ask: `off: true` switches off,
+// `enable: true` (or `off: false`) switches on, and saying nothing keeps
+// whatever storage held. A stale panel therefore cannot put a rejected
+// credential back on the wire by renaming its neighbour.
+function applyPoolSwitch(entry, value_, meta_) {
+  let off = !!(meta_ && meta_.off);
+  if (entry.off === true) off = true;
+  else if (entry.enable === true || entry.off === false) off = false;
+  // The installer's own switch-off is not rechecked; the gateway's keeps its
+  // clock. Nothing said leaves whichever it was.
+  const auto = off && entry.off !== true && !!(meta_ && meta_.auto);
+  return {
+    v: value_,
+    label: entry.label === undefined ? (meta_ && meta_.label) || '' : entry.label,
+    off,
+    why: (meta_ && meta_.why) || '',
+    auto,
+    retry_at: auto ? (meta_ && meta_.retry_at) || '' : '',
+    tries: auto ? (meta_ && meta_.tries) | 0 : 0,
+    // The rotation's identity and expiry survive a masked round-trip.
+    account: (meta_ && meta_.account) || '',
+    expires_at: (meta_ && meta_.expires_at) || ''
+  };
 }
 
 function hasImageContent(messages) {

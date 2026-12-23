@@ -246,6 +246,9 @@ export const CLIENT = String.raw`
     bolt: '<path d="M7 2.5 3.5 10h3.6L6 15.5 12.5 7.5H9L10.2 2.5Z"/>',
     down: '<path d="M9 2v12.5"/><path d="m3.8 10 5.2 5.2L14.2 10"/>',
     send: '<path d="M2.5 9 15.5 3 12 15.5 9 10.2 2.5 9Z"/>',
+    refresh: '<path d="M14.6 6.4A6.2 6.2 0 1 0 15.2 9"/><path d="M15.4 3.2v3.3h-3.3"/>',
+    edit: '<path d="M11.5 3.4a1.9 1.9 0 0 1 2.7 2.7L6 14.3 3 15.2l.9-3 7.6-8.8Z"/>',
+    trash: '<path d="M3 5h12"/><path d="M7 5V3.4h4V5"/><path d="M4.6 5l.7 9.6a1 1 0 0 0 1 .9h5.4a1 1 0 0 0 1-.9L13.4 5"/>',
     settings: '<line x1="2" y1="5" x2="16" y2="5"/><circle cx="6" cy="5" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="9" x2="16" y2="9"/><circle cx="12" cy="9" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="13" x2="16" y2="13"/><circle cx="8" cy="13" r="1.6" fill="currentColor" stroke="none"/>'
   };
   function svg(name, size, extra) {
@@ -412,7 +415,8 @@ export const CLIENT = String.raw`
           '<span class="mono muted" data-label="Calls">' + (p.calls == null ? '—' : fmt(p.calls)) + '</span>' +
           '<span class="mono muted" data-label="Success">' + (rate == null ? '—' : rate + '%') + '</span>' +
           '<span class="' + (st.tone === 'bad' ? 'faint' : 'muted') + '" data-label="State" style="font-size:12.5px' +
-          (st.tone === 'bad' ? ';color:var(--danger-text)' : st.tone === 'warn' ? ';color:var(--warn)' : '') + '">' + esc(st.text) + '</span></div>';
+          (st.tone === 'bad' ? ';color:var(--danger-text)' : st.tone === 'warn' ? ';color:var(--warn)' : '') + '">' + esc(st.text) +
+          (st.detail ? ' <span class="faint">· ' + esc(st.detail) + '</span>' : '') + '</span></div>';
       });
       h += '</div>';
       if (list.length > 12) {
@@ -578,16 +582,16 @@ export const CLIENT = String.raw`
   // closed circuit is not proof the upstream accepts us -- the last refusal and
   // the keys it parked are the evidence, so they are shown here too.
   function serviceState(p) {
-    if (!p.enabled) return { tone: '', text: 'Paused — switched off here' };
+    if (!p.enabled) return { tone: '', text: 'Switched off', detail: '' };
     if (p.circuit === 'OPEN') {
-      return { tone: 'bad', text: 'Circuit open' + (p.cooldown_until ? ' · retry ' + relTime(p.cooldown_until) : '') + (p.last_error ? ' · ' + p.last_error : '') };
+      return { tone: 'bad', text: 'Circuit open', detail: (p.cooldown_until ? 'retry ' + relTime(p.cooldown_until) : '') + (p.last_error ? (p.cooldown_until ? ' · ' : '') + p.last_error : '') };
     }
-    if (p.circuit === 'HALF-OPEN') return { tone: 'warn', text: 'Recovering' };
-    if (!p.keyless && !p.key_count) return { tone: 'warn', text: 'No key yet' };
+    if (p.circuit === 'HALF-OPEN') return { tone: 'warn', text: 'Recovering', detail: p.last_error || '' };
+    if (!p.keyless && !p.key_count) return { tone: 'warn', text: 'No key yet', detail: '' };
     var parked = (p.keys || []).filter(function (k) { return k.parked_until; }).length;
-    if (parked) return { tone: 'warn', text: parked + ' key' + (parked === 1 ? '' : 's') + ' parked' + (p.last_error ? ' · ' + p.last_error : '') };
-    if (p.last_error) return { tone: 'warn', text: 'Last error: ' + p.last_error };
-    return { tone: 'ok', text: 'Working' };
+    if (parked) return { tone: 'warn', text: parked + ' key' + (parked === 1 ? '' : 's') + ' parked', detail: p.last_error || '' };
+    if (p.last_error) return { tone: 'warn', text: 'Degraded', detail: 'Last error: ' + p.last_error };
+    return { tone: 'ok', text: 'Working', detail: '' };
   }
 
   // Declared quota spend for a service, from the same per-key counters the
@@ -710,50 +714,68 @@ export const CLIENT = String.raw`
     if (grouped) {
       h += '<div class="svc-group"><span class="eyebrow">Services</span>' +
         '<span class="tally">' + list.length + '</span></div>' +
-        '<p class="hint tight" style="margin:-2px 2px 10px">Required: base URL and at least one model id. ' +
-        'The API key is optional only for a keyless endpoint. <strong>Refresh</strong>, Edit and Remove sit on your own services; ' +
-        'catalog rows are read-only, and adding a service with the same id overrides one.</p>';
+        '<p class="hint tight" style="margin:-2px 2px 10px">Each card is one service: status and the on/off switch on the right, ' +
+        'its facts underneath. <strong>Refresh</strong>, <strong>Edit</strong> and <strong>Remove</strong> belong to services you added; ' +
+        'catalog rows are read-only, and adding one with the same id overrides it.</p>';
     }
     ordered.forEach(function (p) {
       var open = !!state.openSvc[p.provider_id];
       var st = serviceState(p);
       h += '<div class="svc' + (open ? ' open' : '') + (p.enabled ? '' : ' off') + '">';
 
-      // Header row is a plain div. The caret and the switch are each their own
-      // <button> -- an interactive element inside another is invalid HTML and
-      // browsers reflow it unpredictably.
-      var offNow = (p.keys || []).filter(function (k) { return k.off; }).length;
+      // Card layout: identity + status on the header line, facts and actions on
+      // a strip below. The old single line tried to carry the name, URL, model
+      // count, quota badge, three buttons, the state and the switch at once --
+      // with two keys and a long error it simply ran into the name.
+      // The header row is a plain div. The caret and the switch are each their
+      // own <button> -- an interactive element inside another is invalid HTML
+      // and browsers reflow it unpredictably.
+      var keys = p.keys || [];
+      var offNow = keys.filter(function (k) { return k.off; }).length;
+      var qb = quotaBadge(p);
+      var facts = '<span class="svc-fact"><b>' + p.model_count + '</b> model' + (p.model_count === 1 ? '' : 's') + '</span>' +
+        (p.free_count ? '<span class="svc-fact"><b>' + p.free_count + '</b> free</span>' : '') +
+        (p.keyless ? '<span class="svc-fact">open · no key</span>'
+          : keys.length
+            ? '<span class="svc-fact' + (offNow === keys.length ? ' bad' : offNow ? ' warn' : '') + '">' +
+              '<b>' + keys.length + '</b> key' + (keys.length === 1 ? '' : 's') + (offNow ? ' · ' + offNow + ' off' : '') + '</span>'
+            : '<span class="svc-fact warn">no key yet</span>') +
+        // A service with a quota badge already shows its declared rate there;
+        // repeating "N/min per key" beside it reads as two different limits.
+        (!qb && (p.rpm || p.rpd) ? '<span class="svc-fact">' + [p.rpm ? p.rpm + '/min' : '', p.rpd ? p.rpd + '/day' : ''].filter(Boolean).join(' ') + ' per key</span>' : '');
+
       h += '<div class="svc-head">' +
         '<button class="svc-caret" data-svc="' + esc(p.provider_id) + '" aria-expanded="' + open + '" ' +
         'aria-label="' + (open ? 'Collapse ' : 'Expand ') + esc(p.display_name) + '">' + svg('caret', 12) + '</button>' +
         '<span class="avatar ' + st.tone + '">' + esc(initials(p.display_name)) + '</span>' +
         '<div class="svc-id" data-svc-open="' + esc(p.provider_id) + '">' +
-        // No per-row "yours" badge: only your own rows carry Edit and Remove,
-        // which says it once and in the place it can be acted on.
         '<div class="svc-name">' + esc(p.display_name) + '</div>' +
         '<div class="svc-url">' + esc(p.base_url) + '</div></div>' +
-        '<div class="svc-meta">' +
-        '<span class="svc-count">' + p.model_count + ' models' + (p.free_count ? ' · ' + p.free_count + ' free' : '') +
-        (p.rpm || p.rpd ? ' · ' + [p.rpm ? p.rpm + '/min' : '', p.rpd ? p.rpd + '/day' : ''].filter(Boolean).join(' ') + ' per key' : '') +
-        (offNow ? ' · <span class="keyoff">' + offNow + ' key' + (offNow === 1 ? '' : 's') + ' off</span>' : '') + '</span>' +
-        quotaBadge(p) +
-        // Refetch sits on the row, not behind the caret: a provider that adds
-        // or renames a model is the one thing that silently stops working
-        // here, and the fix should not need the row opened first. An account
-        // service has no /models endpoint, so there is nothing to re-read.
-        (p.custom && p.api !== 'kiro' && p.api !== 'qoder' ? '<button class="secondary mini" data-refresh-custom="' + esc(p.provider_id) + '" title="Re-read this endpoint\'s model list with the stored key">Refresh</button>' : '') +
-        (p.custom ? '<button class="secondary mini" data-edit-custom="' + esc(p.provider_id) + '">Edit</button>' : '') +
-        (p.custom ? '<button class="secondary mini" data-del-custom="' + esc(p.provider_id) + '">Remove</button>' : '') +
-        '<span class="divider"></span>' +
-        '<span class="svc-state ' + st.tone + '"><span class="mark ' + st.tone + '"></span>' + esc(st.text) + '</span>' +
+        '<div class="svc-right">' +
+        '<span class="svc-state ' + st.tone + '"' + (st.detail ? ' title="' + esc(st.detail) + '"' : '') + '><span class="mark ' + st.tone + '"></span>' + esc(st.text) + '</span>' +
         '<button class="switch" role="switch" aria-checked="' + (p.enabled ? 'true' : 'false') + '" ' +
         'data-toggle-svc="' + esc(p.provider_id) + '" aria-label="' + (p.enabled ? 'Switch off ' : 'Switch on ') + esc(p.display_name) + '"></button>' +
         '</div></div>';
 
+      h += '<div class="svc-strip"><div class="svc-facts">' + facts + qb +
+        (st.detail ? '<span class="svc-err" title="' + esc(st.detail) + '">' + esc(st.detail) + '</span>' : '') + '</div>' +
+        (p.custom ? '<div class="svc-actions">' +
+          // Refetch sits on the card, not behind the caret: a provider that adds
+          // or renames a model is the one thing that silently stops working
+          // here, and the fix should not need the row opened first. An account
+          // service has no /models endpoint, so there is nothing to re-read.
+          (p.api !== 'kiro' && p.api !== 'qoder' ? '<button class="svc-act" data-refresh-custom="' + esc(p.provider_id) + '" title="Re-read this endpoint\'s model list with the stored key">' + svg('refresh', 13) + 'Refresh</button>' : '') +
+          '<button class="svc-act" data-edit-custom="' + esc(p.provider_id) + '" title="Edit this service">' + svg('edit', 13) + 'Edit</button>' +
+          '<button class="svc-act del" data-del-custom="' + esc(p.provider_id) + '" title="Remove this service">' + svg('trash', 13) + 'Remove</button>' +
+          '</div>' : '') +
+        '</div>';
+
       if (open) {
         h += '<div class="svc-body">';
         var offCount = (p.keys || []).filter(function (k) { return k.off; }).length;
-        h += '<div><div class="eyebrow" style="margin-bottom:10px">Key pool — rotated round-robin' +
+        var rot = (state.data.settings && state.data.settings.key_rotation) || 'round_robin';
+        var rotLabel = rot === 'least_used' ? 'least used first' : rot === 'shuffle' ? 'shuffled' : 'round robin';
+        h += '<div><div class="eyebrow" style="margin-bottom:10px">Key pool — rotated ' + rotLabel +
           (offCount ? ' · <span class="keyoff">' + offCount + ' switched off</span>' : '') + '</div>';
         if (p.keyless) {
           h += '<p class="hint">This service needs no key — it is open.</p>';
@@ -3762,8 +3784,9 @@ export const CLIENT = String.raw`
         '<div class="row-form">' +
         '<label class="field">Hedge after (ms)<input id="hedgeAfterMs" value="' + esc(d.settings.hedge_after_ms || '') + '" placeholder="auto" inputmode="numeric"></label>' +
         '<label class="field">Key rotation<select id="keyRotation">' +
-        '<option value="round_robin"' + (d.settings.key_rotation !== 'least_used' ? ' selected' : '') + '>round robin</option>' +
+        '<option value="round_robin"' + (d.settings.key_rotation !== 'least_used' && d.settings.key_rotation !== 'shuffle' ? ' selected' : '') + '>round robin</option>' +
         '<option value="least_used"' + (d.settings.key_rotation === 'least_used' ? ' selected' : '') + '>least used first</option>' +
+        '<option value="shuffle"' + (d.settings.key_rotation === 'shuffle' ? ' selected' : '') + '>shuffle</option>' +
         '</select></label></div>' +
         '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;margin-top:14px">' +
         '<input type="checkbox" id="ownModelsOnly" style="width:auto"' + (d.settings.own_models_only ? ' checked' : '') + '> Own models only</label>' +
@@ -3776,7 +3799,7 @@ export const CLIENT = String.raw`
         '<p class="hint tight"><strong>Prism serves My models only</strong> removes the catalog safety net from <code class="inline">prism</code>: every prism request resolves through the band tags under <strong>My models</strong>, and when no tagged model can answer right now the request fails with a 404 instead of being served by a catalog model you never mapped.</p>' +
         '<p class="hint tight"><strong>Hide upstream names from customers</strong> keeps the upstream to yourself: the answer, the headers, the model list and every streamed chunk carry the model name the caller asked for, and no provider, no real model id and no hop count. The request log, the Activity tab and the health table still record the pair that answered — for you.</p>' +
         '<p class="hint tight">When the first service has been silent this long, the next one is asked in parallel and whichever answers first is served; the other is cancelled. Empty adapts to each pair (3× its usual time to first byte, 1.5–8 s, 4 s when unknown); <code class="inline">0</code> switches hedging off.</p>' +
-        '<p class="hint tight"><strong>Key rotation</strong> decides which of a service\'s keys takes the next request. Round robin walks the pool in order. <strong>Least used first</strong> hands each request to the key that has spent the smallest share of its day.</p></div></div>';
+        '<p class="hint tight"><strong>Key rotation</strong> decides which of a service\'s keys takes the next request. Round robin walks the pool in order. <strong>Least used first</strong> hands each request to the key that has spent the smallest share of its day. <strong>Shuffle</strong> picks a random live key each time, so no caller is tied to one account.</p></div></div>';
     }
 
     if (st === 'access') {
@@ -4314,7 +4337,7 @@ export const CLIENT = String.raw`
         var apply = function () {
           var keys = currentKeys(id).map(function (k, i) {
             if (i !== idx) return k;
-            return off ? { value: k.value, label: k.label, off: true } : { value: k.value, label: k.label, enable: true };
+            return off ? { value: k.value, label: k.label, id: k.id, off: true } : { value: k.value, label: k.label, id: k.id, enable: true };
           });
           run(b, saveKeys(id, keys).then(function () { toast(off ? 'Key switched off' : 'Key switched on'); }));
         };
@@ -4333,7 +4356,7 @@ export const CLIENT = String.raw`
         var label = el.value.trim().slice(0, 40);
         el.value = label;
         var keys = currentKeys(id).map(function (k, i) {
-          return i === idx ? { value: k.value, label: label } : k;
+          return i === idx ? { value: k.value, label: label, id: k.id } : k;
         });
         run(null, saveKeys(id, keys).then(function () { toast(label ? 'Named "' + label + '"' : 'Name cleared'); }));
       });
@@ -5238,7 +5261,10 @@ export const CLIENT = String.raw`
   // neighbour.
   function currentKeys(id) {
     var p = (state.data.providers || []).filter(function (x) { return x.provider_id === id; })[0];
-    return p ? p.keys.map(function (k) { return { value: k.masked, label: k.label || '' }; }) : [];
+    // The stable key id rides along so the server resolves each entry to the
+    // exact credential it came from -- two keys sharing a last-four mask are
+    // no longer ambiguous on save.
+    return p ? p.keys.map(function (k) { return { value: k.masked, label: k.label || '', id: k.id || null }; }) : [];
   }
   function saveKeys(id, keys) {
     return api('/panel/api/provider-keys', { method: 'POST', body: { provider_id: id, keys: keys } })

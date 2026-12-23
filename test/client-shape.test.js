@@ -79,3 +79,47 @@ test('a streamed chunk is cleaned the same way', async () => {
   assert.equal(JSON.parse(frames[0].slice(6)).usage.total_tokens, 6);
   assert.equal(JSON.parse(frames[1].slice(6)).choices[0].delta.content, 'hi');
 });
+
+test('a streamed chunk keeps the same standard fields as a non-streamed answer', () => {
+  const out = normalizeChatChunk({
+    id: 'x', object: 'chat.completion.chunk', created: 1, model: 'glm-5.3',
+    provider: 'Nvidia', service_tier: null, system_fingerprint: 'fp_1',
+    choices: [{ index: 0, delta: { content: 'hi' }, finish_reason: null, native_finish_reason: null }],
+    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, is_byok: false }
+  });
+  assert.deepEqual(Object.keys(out).sort(), ['choices', 'created', 'id', 'model', 'object', 'system_fingerprint', 'usage']);
+  assert.equal(out.service_tier, undefined, 'no service_tier on a chunk either');
+  assert.equal(out.provider, undefined);
+  assert.deepEqual(out.usage, { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 });
+  assert.equal(out.choices[0].native_finish_reason, undefined);
+});
+
+test('an upstream error frame survives chunk normalization', () => {
+  assert.deepEqual(normalizeChatChunk({ error: { message: 'boom' } }), { error: { message: 'boom' } });
+});
+
+test('a streamed answer is renamed to the shown model even when upstream answers under another name', async () => {
+  // Live case: `openrouter/free` is a meta-router. The request asked for
+  // `openrouter/free`; the upstream chunk announced `liquid/lfm-3-1.7b:free`.
+  // The rewrite used to require the announced name to equal the requested id,
+  // so with hide_upstream on the real pick still reached the caller.
+  const enc = new TextEncoder();
+  const frame = (model, content) => 'data: ' + JSON.stringify({
+    id: 'x', object: 'chat.completion.chunk', model,
+    choices: [{ index: 0, delta: { content }, finish_reason: null }]
+  }) + '\n\n';
+  const source = new ReadableStream({
+    start(ctrl) {
+      ctrl.enqueue(enc.encode(frame('liquid/lfm-3-1.7b:free', 'Hel')));
+      ctrl.enqueue(enc.encode(frame('liquid/lfm-3-1.7b:free', 'lo')));
+      ctrl.enqueue(enc.encode('data: [DONE]\n\n'));
+      ctrl.close();
+    }
+  });
+  const text = await new Response(finalizeOpenAIStream(source, {
+    normalize: normalizeChatChunk,
+    model: { from: 'openrouter/free', to: 'prism' }
+  })).text();
+  assert.ok(!text.includes('liquid/lfm'), 'the upstream router pick never reaches the caller');
+  assert.equal((text.match(/"model":"prism"/g) || []).length, 2, 'every chunk announces the shown name');
+});

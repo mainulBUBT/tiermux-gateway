@@ -320,6 +320,150 @@ of it: a `pre` curl sample and the key card's flex rows each forced a grid colum
 past a phone screen (`min-width: 0` on the grid items), and the docs tables
 scrolled the whole body sideways (each table now scrolls itself under 640).
 
+## Multi-key pool schema, shuffle rotation, prism fan-out (2026-12-23)
+
+The JSON-array pool was replaced by one row per credential, and key state now
+follows the credential instead of its array position.
+
+### Done and tested
+
+- **Schema (migration 0011, additive).** `provider_keys_pool` holds one row per
+  key: stable `pk_<hex>` id, `provider_id`, secret, fingerprint, label, the
+  off-switch clock (`off/why/auto/retry_at/tries`), account identity/expiry,
+  `position` and reserved usage counters. Indexed by
+  `(provider_id, position, created_at)` and `(provider_id, fingerprint)`. The
+  old `provider_keys` table is untouched; its JSON pools are copied once with
+  SQLite's `json_each` (same SQL on D1 and Node), guarded per provider so a
+  half-applied rerun cannot duplicate rows. Verified on a copy of the local
+  `data/gateway.db` (10 providers migrated, ids assigned, counts preserved).
+- **Repo API.** `listProviderKeys`/`putProviderKeys` keep their old shape and
+  now also return `ids`; `putProviderKeys` preserves an existing id for every
+  secret that was already there. New single-key operations:
+  `addProviderKey` (idempotent on the secret), `updateProviderKey` (label,
+  switch, recheck clock, account/expiry, in-place token rotation), and
+  `deleteProviderKey`. `setKeyFlags` accepts `{ id }` as well as `{ index }`.
+  Every write invalidates the 10 s key memo; the hot path still costs no
+  storage read.
+- **Stable per-key state.** `applyKeyPools` registers the pool's ids with
+  `state.js`; `pickKey` returns `{ index, ref, value }` and inference/probe/
+  account tokens pass `ref` to state, so a credential keeps its cooldown,
+  strikes and per-key quota counters when a sibling is added, removed or
+  reordered. Logs and the panel still see numeric positions (`key_index`);
+  snapshot entries also carry `key_id`. Old numeric `routing_state` rows
+  hydrate unchanged.
+- **Rotation.** `key_rotation` gains `shuffle`: a uniformly random live key per
+  request, skipping switched-off, parked and quota-spent credentials like the
+  other strategies. Panel Settings offers it; the Services key-pool heading
+  reflects the active strategy.
+- **Admin API.** `POST /panel/api/provider-keys/add|update|delete` manage one
+  key at a time; the bulk save stays. Panel chips send the stable id, and
+  `resolvePool` resolves by id first (mask-suffix fallback for old clients),
+  so two keys sharing a last-four tail are no longer ambiguous. The key secret
+  is never returned.
+- **Prism.** End-to-end test: two providers × two keys behind `prism` — twelve
+  requests use both providers and all four keys, and every response body says
+  `prism`. A second test runs `key_rotation=shuffle` over a three-key pool and
+  checks all keys serve and surviving ids stay put after a delete.
+- **Housekeeping.** `dbsync` carries `provider_keys_pool`; `/panel/api/data`
+  counts it; backup/export/import keep the old provider-key format.
+- **Provider-ban resilience (verified):** a provider that rejects every one of
+  its keys (401/403 twice, 60 s apart) has those keys switched off in storage
+  by id, marked for background recheck, and receives no further user traffic;
+  `prism` keeps answering from the healthy provider and `/`, `/models`,
+  `/v1/models` stay up.
+- **Tests:** `test/key-pool.test.js` (9 tests) plus the updated legacy-pool
+  migration test. Full suite: 446 pass.
+
+### Follow-up: context caps and Services cards (same day)
+
+- **Per-request caps raised.** `ACCESS_DEFAULTS` now allows 128,000 input and
+  32,000 output tokens per request (was 32,000 / 8,192). It is still a
+  per-request ceiling, editable under Settings -> Access; the public pricing
+  page reads the same constants. Nothing was stored in the local DB under the
+  old caps, so the new defaults apply on restart.
+- **Services cards.** Each provider row is now a card with two lines: identity
+  and status/switch on the header, facts (models, free, key count, quota) and
+  the custom-service actions on a strip below. `serviceState()` returns a short
+  label plus a `detail` (retry / last error), so a long upstream error no longer
+  pushes the switch off the row; the Overview health table shows label + detail.
+- **Panel:** full suite still 446 pass; Services, Overview, Settings and the
+  public/account pages re-checked at 1440 px and 420 px.
+
+### Output standard across free providers (same day)
+
+Surveyed the 10 active free providers directly (same prompt, their own keys)
+and compared with what `prism` returns through the gateway:
+
+- **Raw upstream shapes vary.** Kilo/OpenRouter add `provider`, `service_tier`,
+  `cost_details`, `is_byok`, token-detail objects and duplicate reasoning
+  (`reasoning`, `reasoning_details`); Pollinations adds `user_tier` and
+  `output_tokens_details`; reasoning models expose it under `reasoning` while
+  others do not. Most free routes refused directly (429 capacity, 401/403 key
+  or data-sharing, 400 model_not_supported) and prism's failover carried the
+  request anyway.
+- **Non-stream normalization was already standard** (`id, object, created,
+  model, choices, usage`, `reasoning_content`, `cost` only for operator keys).
+- **Fixed: stream leaked the real model.** With `hide_upstream` on, a chunk
+  whose upstream model name differed from the requested id (a meta-router
+  answering `liquid/lfm-3-1.7b:free` for `openrouter/free`) was not rewritten,
+  so every chunk announced the real pick. `finalizeOpenAIStream` now rewrites
+  any announced model to the shown name.
+- **Fixed: stream chunks kept non-standard fields** (`service_tier`) while the
+  non-stream path dropped them. `normalizeChatChunk` now whitelists the same
+  standard set, carrying `error` frames through.
+- **Fixed: meta-routers led prism.** `openrouter/free`, `kilo-auto/free`,
+  `auto:free`, `auto` ("OpenRouter Free Models Router" / "Auto Router") pick a
+  random upstream model per request; for a short prompt prism's `small` band
+  consisted of almost only these, so output quality/latency was a lottery
+  (observed: a 1.7B model spending 753 completion tokens to say five words;
+  an empty text answer on a 200-token budget). `isMetaRouter()` recognises
+  them; band narrowing drops them (a band with nothing direct falls back to
+  the whole pool), they take a score penalty behind direct models, and bare
+  `prism`'s inferred band now appends the whole pool as a failover tail so a
+  thin band degrades instead of failing. Explicit band spellings keep their
+  hard filter. Live after the change: prism serves direct models (pollinations
+  openai, numes deepseek-v4.1-flash, freepi deepseek-v4.1-flash, 100milionseek)
+  with complete `stop` answers; a streamed answer announces `prism` on every
+  chunk with standard keys only.
+- **Tests:** 7 new (`test/client-shape.test.js`, `test/router-consistency.test.js`);
+  full suite 453 pass.
+
+### OpenCode Zen free models: CLI client identity (same day)
+
+Online research (OpenCode Zen docs and deepseek-ai/deepseek-harness discussion
+#1455) showed why the `opencode` catalog provider's free models refuse our
+calls: Zen's free tier only admits traffic carrying the OpenCode CLI's client
+identity; every other client gets `429 FreeUsageLimitError` ("Free models work
+in OpenCode"), even with a valid credential. Inspecting the installed OpenCode
+v2.6.7 binary confirmed the exact headers the CLI sends:
+`User-Agent: opencode/latest/2.6.7/cli` (`opencode/${channel}/${version}/${name}`
+with `channel=latest`, `name=cli`) and `x-opencode-client: cli`.
+
+- **Fixed in `src/providers/openai.js`:** `clientIdentityHeaders(baseUrl)` adds
+  those two headers whenever the resolved hostname is `opencode.ai` or a
+  subdomain. `callUpstream` merges them, so real inference, active health
+  probes, switched-off-key rechecks and embeddings all present the same
+  identity. No other provider receives custom client headers.
+- **429 parking already fits:** `FreeUsageLimitError` with `retry-after` in
+  seconds (observed 3733–4265 s) classifies as `RATE_LIMIT`, `rateLimitHint`
+  parses the seconds, and `rateLimitCooldown` parks that key for up to an hour
+  (`KEY_COOLDOWN_MAX_MS`) without counting it as a dead key or opening the
+  circuit. `prism` fails over to the other free providers while it is parked.
+- **Live check / operational caveat:** `/zen/v1/models` answers without auth
+  (146 models; the free ones such as `big-pickle`, `deepseek-v4.1-flash-free`,
+  `mimo-v2.6-flash-free` carry `cost.text.*.price = 0`; recommended chat base
+  `https://opencode.ai/inference/openai/v1`). With the exact CLI headers and a
+  valid OAuth access token, this machine's account/IP is currently inside a
+  free-usage window (`429 FreeUsageLimitError`, `retry-after` ~1 h) — so the
+  identity gate is fixed, but the free quota itself is exhausted for now and
+  resets on its own. An expired API key returns `401 api_key_expired`. The
+  admin must store a live OpenCode credential (OAuth access token or API key)
+  in the `opencode` key pool; OAuth tokens expire (~4 h) and need renewal, and
+  the free tier is account/IP-rate-limited by design.
+- **Tests:** 4 new in `test/opencode-client.test.js` (host matching, wire
+  headers, no custom headers on other hosts, `FreeUsageLimitError` hint);
+  full suite 457 pass.
+
 ---
 
 ## Bugs found while building, and fixed

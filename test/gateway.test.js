@@ -2141,25 +2141,53 @@ test('a switched-off key stops counting toward the service’s budget and reacha
     .map((c) => c.provider.provider_id).join(), 'q', 'with somewhere else to go, the dead service is dropped');
 });
 
-test('a legacy string pool loads, and a save upgrades it without losing keys', async (t) => {
+test('a legacy JSON pool migrates into per-key rows, and a save keeps each key id', async (t) => {
   const repo = await import('../src/store/repo.js');
+  const { sql: poolSql } = await import('../src/store/migrations/0011_key_pool.js');
+  // 1. The migration itself: a legacy `provider_keys` table holding the old
+  // JSON shapes (bare strings and objects with labels/switches) is copied into
+  // provider_keys_pool, one row per credential, with the metadata intact.
+  const raw = createSqliteStore(':memory:');
+  await raw.exec(`CREATE TABLE provider_keys (provider_id TEXT PRIMARY KEY, keys TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL)`);
+  await raw.run('INSERT INTO provider_keys (provider_id, keys, updated_at) VALUES (?, ?, ?)',
+    ['legacy', JSON.stringify(['sk-legacy-a', { v: 'sk-legacy-b', label: 'work', off: true, why: 'rejected', auto: true, retry_at: '2026-01-01T00:00:00.000Z', tries: 2 }]), '2026-01-01T00:00:00.000Z']);
+  await raw.run('INSERT INTO provider_keys (provider_id, keys, updated_at) VALUES (?, ?, ?)',
+    ['empty', '[]', '2026-01-01T00:00:00.000Z']);
+  await raw.exec(poolSql);
+  const rows = await raw.all('SELECT * FROM provider_keys_pool ORDER BY provider_id, position', []);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].provider_id, 'legacy');
+  assert.equal(rows[0].secret, 'sk-legacy-a');
+  assert.equal(rows[0].position, 0);
+  assert.equal(rows[1].secret, 'sk-legacy-b');
+  assert.equal(rows[1].label, 'work');
+  assert.equal(rows[1].off, 1);
+  assert.equal(rows[1].auto, 1);
+  assert.equal(rows[1].tries, 2);
+  assert.match(rows[1].id, /^pk_[0-9a-f]{16}$/);
+  // Re-running the copy (a crash between statements) does not duplicate rows.
+  await raw.exec(poolSql);
+  assert.equal((await raw.first('SELECT COUNT(*) AS n FROM provider_keys_pool', [])).n, 2);
+  raw.close();
+
+  // 2. The repo reads legacy-shaped input (bare strings or v/label objects) and
+  // re-reads it unchanged, preserving ids across a save.
   t.after(() => repo.putProviderKeys(store, 'legacy', []));
-  await store.run('INSERT INTO provider_keys (provider_id, keys, updated_at) VALUES (?, ?, ?)',
-    ['legacy', JSON.stringify(['sk-legacy-a', 'sk-legacy-b']), new Date().toISOString()]);
-  repo.invalidateHot(store, 'keys'); // written behind the memo's back
+  await repo.putProviderKeys(store, 'legacy', ['sk-legacy-a', 'sk-legacy-b']);
   const row = (await repo.listProviderKeys(store)).find((r) => r.provider_id === 'legacy');
   assert.deepEqual(row.keys, ['sk-legacy-a', 'sk-legacy-b'], 'the old shape still reads');
   assert.deepEqual(row.meta, [{ label: '', off: false, why: '', auto: false, retry_at: '', tries: 0 }, { label: '', off: false, why: '', auto: false, retry_at: '', tries: 0 }],
     'and normalizes to full metadata, so indexes line up');
+  assert.equal(row.ids.length, 2);
+  assert.ok(row.ids.every((id) => /^pk_/.test(id)));
 
   await repo.putProviderKeys(store, 'legacy', ['sk-legacy-a', 'sk-legacy-b'],
     [{ label: 'work', off: true, why: 'rejected' }, { label: '', off: false }]);
-  const raw = JSON.parse((await store.first('SELECT keys FROM provider_keys WHERE provider_id = ?', ['legacy'])).keys);
-  assert.equal(raw[0].v, 'sk-legacy-a', 'the value travels with its label and switch');
-  assert.equal(raw[0].off, true);
   const again = (await repo.listProviderKeys(store)).find((r) => r.provider_id === 'legacy');
   assert.deepEqual(again.keys, ['sk-legacy-a', 'sk-legacy-b'], 'and re-reads unchanged');
   assert.equal(again.meta[0].label, 'work');
+  assert.equal(again.meta[0].off, true);
+  assert.deepEqual(again.ids, row.ids, 'the same credentials keep their ids across a save');
 });
 
 test('switching a key off is written once, and only for that key', async (t) => {

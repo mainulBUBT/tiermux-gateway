@@ -1,6 +1,7 @@
 // Every SQL statement in the app lives here, so the Workers and Node targets
 // are provably running the same queries and neither backend can quietly drift.
 import { clockNow } from "../lib/clock.js";
+import { keyFingerprint, newKeyId } from "../lib/keyfp.js";
 const now = () => new Date().toISOString();
 
 /* ---------- settings ---------- */
@@ -102,23 +103,22 @@ export async function putConfig(store, cfg) {
 
 /* ---------- provider keys (installer BYOK) ---------- */
 
-// A pool is a JSON array under one row per provider. The original shape is bare
-// strings; an entry may also carry a label and an off-switch:
+// One row per credential in `provider_keys_pool` (migration 0011). A provider
+// can hold any number of keys; each has a stable `pk_…` id so live routing
+// state (cooldown, strikes, per-key quota counters) and learned quota follow
+// the credential when a sibling is added, removed or reordered.
 //
-//   ["AIza…", "AIza…"]
-//   [{ v: "AIza…", label: "personal", off: true, why: "rejected twice",
-//      auto: true, tries: 2, retry_at: "2026-09-13T10:00:00.000Z" }]
+// The public shape this module returns is unchanged from the JSON-pool days:
 //
-// `auto` says the GATEWAY switched it off (two rejections), as opposed to the
-// installer in the panel. Only an auto-off key is ever asked again: `retry_at`
-// is when, `tries` how many rechecks have already come back 401/403 (the
-// backoff doubles on it). None of the three is kept once the key is on.
+//   { provider_id, keys: [secret…], meta: [{ label, off, why, auto,
+//     retry_at, tries, account?, expires_at? }…], ids: ['pk_…'…], updated_at }
 //
-// The switch lives HERE rather than in the flushed routing state because a
-// credential the gateway has given up on must stay out of rotation across
-// restarts, across "clear health state", and across whoever flipped it -- a
-// cooldown expiry says nothing about that. Readers normalize both shapes, so an
-// install upgraded under a running gateway needs no migration.
+// `keys` and `meta` stay parallel so every existing caller (panel, probe,
+// inference, backup) keeps working; `ids` is the new stable handle and is what
+// the panel round-trips instead of matching on a four-character mask.
+//
+// `normalizePool` still reads the legacy JSON shapes (bare strings, or objects
+// with v/label/off/…) because backups, imports and tests hand them in.
 export function normalizePool(raw) {
   const list = Array.isArray(raw) ? raw : [];
   const keys = [];
@@ -161,46 +161,82 @@ export function normalizePool(raw) {
   return { keys, meta };
 }
 
-// Two parallel arrays back into the storable shape. Metadata is only written
-// when a pool actually carries some, so an untouched pool keeps the plain
-// string array it has always had.
-function poolEntries(keys, meta) {
-  const bare = !meta || !meta.some((m) => m && (m.label || m.off || m.account || m.expires_at));
-  if (bare) return keys.slice();
-  return keys.map((v, i) => {
-    const m = meta[i] || {};
-    const entry = { v, label: m.label || '', off: !!m.off, why: m.why || '' };
-    if (entry.off && m.auto) {
-      entry.auto = true;
-      entry.retry_at = m.retry_at || '';
-      entry.tries = m.tries | 0;
-    }
-    if (m.account) entry.account = m.account;
-    if (m.expires_at) entry.expires_at = m.expires_at;
-    return entry;
-  });
+// One pool row as the normalized metadata object. Mirrors normalizePool's
+// shape exactly (no extra keys) so existing deepEqual assertions on `meta`
+// keep passing.
+function rowMeta(r) {
+  const off = !!r.off;
+  const m = {
+    label: String(r.label || '').trim().slice(0, 40),
+    off,
+    why: off ? String(r.why || '').slice(0, 60) : '',
+    auto: off && !!r.auto,
+    retry_at: off && r.auto ? String(r.retry_at || '') : '',
+    tries: off && r.auto ? Math.max(0, r.tries | 0) : 0
+  };
+  if (r.account) m.account = String(r.account).slice(0, 60);
+  if (r.expires_at) m.expires_at = String(r.expires_at);
+  return m;
 }
+
+// Columns that describe one credential, derived from (secret, meta). Kept in
+// one place so putProviderKeys and addProviderKey cannot drift.
+function keyColumns(secret, m) {
+  const meta = m || {};
+  const off = !!meta.off;
+  return {
+    secret: String(secret),
+    fingerprint: keyFingerprint(secret),
+    label: String(meta.label || '').trim().slice(0, 40),
+    off: off ? 1 : 0,
+    why: off ? String(meta.why || '').slice(0, 60) : '',
+    auto: off && meta.auto ? 1 : 0,
+    retry_at: off && meta.auto ? String(meta.retry_at || '') : '',
+    tries: off && meta.auto ? Math.max(0, meta.tries | 0) : 0,
+    account: String(meta.account || '').slice(0, 60),
+    expires_at: String(meta.expires_at || '')
+  };
+}
+
+const POOL_COLS = 'id, provider_id, secret, fingerprint, label, off, why, auto, retry_at, tries, account, expires_at, position, created_at, updated_at, last_used_at, request_count, prompt_tokens, completion_tokens';
 
 export async function listProviderKeys(store) {
   const h = hotOf(store);
   const nowMs = clockNow();
   if (!fresh(h.keys, nowMs)) {
     await once(h, 'keys', async () => {
-      const rows = await store.all('SELECT provider_id, keys, updated_at FROM provider_keys', []);
-      h.keys = {
-        at: clockNow(),
-        value: rows.map((r) => {
-          const pool = normalizePool(safeParse(r.keys, []));
-          return { provider_id: r.provider_id, keys: pool.keys, meta: pool.meta, updated_at: r.updated_at };
-        })
-      };
+      const rows = await store.all('SELECT ' + POOL_COLS + ' FROM provider_keys_pool ORDER BY provider_id, position, created_at, id', []);
+      const grouped = new Map();
+      for (const r of rows) {
+        let p = grouped.get(r.provider_id);
+        if (!p) {
+          p = { provider_id: r.provider_id, keys: [], meta: [], ids: [], updated_at: r.updated_at };
+          grouped.set(r.provider_id, p);
+        }
+        p.keys.push(String(r.secret));
+        p.meta.push(rowMeta(r));
+        p.ids.push(String(r.id));
+        if (r.updated_at && (!p.updated_at || r.updated_at > p.updated_at)) p.updated_at = r.updated_at;
+      }
+      h.keys = { at: clockNow(), value: [...grouped.values()] };
     });
   }
   // Copies, so a caller that reshapes a pool (the panel save does) cannot
   // reach into the memo.
-  return h.keys.value.map((r) => ({ ...r, keys: r.keys.slice(), meta: r.meta.map((m) => ({ ...m })) }));
+  return h.keys.value.map((r) => ({ ...r, keys: r.keys.slice(), meta: r.meta.map((m) => ({ ...m })), ids: r.ids.slice() }));
 }
 
+// Direct read of one provider's pool, bypassing the hot memo: every write path
+// needs the committed rows, not a copy that may be up to HOT_TTL_MS old.
+async function poolRows(store, providerId) {
+  return store.all('SELECT ' + POOL_COLS + ' FROM provider_keys_pool WHERE provider_id = ? ORDER BY position, created_at, id', [providerId]);
+}
+
+// Replace a provider's pool in one atomic batch, preserving the stable id of
+// every credential that was already there (matched by its secret). New keys
+// get a fresh id; keys no longer present are deleted. This is the bulk save
+// the panel and backup import use; single-key edits should prefer
+// addProviderKey / updateProviderKey / deleteProviderKey.
 export async function putProviderKeys(store, providerId, keys, meta) {
   invalidateHot(store, 'keys');
   // Accepts bare strings, full entry objects, or a keys/meta pair.
@@ -208,48 +244,194 @@ export async function putProviderKeys(store, providerId, keys, meta) {
   const carried = meta && meta.length
     ? pool.keys.map((v, i) => ({ ...pool.meta[i], ...(meta[i] || {}) }))
     : pool.meta;
+  const existing = await poolRows(store, providerId);
   if (!pool.keys.length) {
-    await store.run('DELETE FROM provider_keys WHERE provider_id = ?', [providerId]);
-    return;
+    if (existing.length) await store.run('DELETE FROM provider_keys_pool WHERE provider_id = ?', [providerId]);
+    return [];
   }
-  await store.run(
-    `INSERT INTO provider_keys (provider_id, keys, updated_at) VALUES (?, ?, ?)
-     ON CONFLICT(provider_id) DO UPDATE SET keys = excluded.keys, updated_at = excluded.updated_at`,
-    [providerId, JSON.stringify(poolEntries(pool.keys, carried)), now()]
-  );
+
+  // One existing id per occurrence of a secret: duplicate values in the pool
+  // keep their own rows rather than collapsing onto one id.
+  const bySecret = new Map();
+  for (const r of existing) {
+    const list = bySecret.get(r.secret) || [];
+    list.push(r.id);
+    bySecret.set(r.secret, list);
+  }
+  const kept = new Set();
+  const stmts = [];
+  const nowIso = now();
+  const ids = [];
+  for (let i = 0; i < pool.keys.length; i++) {
+    const cols = keyColumns(pool.keys[i], carried[i]);
+    const reusable = bySecret.get(cols.secret);
+    const id = reusable && reusable.length ? reusable.shift() : newKeyId();
+    ids.push(id);
+    kept.add(id);
+    if (existing.some((r) => r.id === id)) {
+      stmts.push({
+        sql: `UPDATE provider_keys_pool SET secret = ?, fingerprint = ?, label = ?, off = ?, why = ?,
+                auto = ?, retry_at = ?, tries = ?, account = ?, expires_at = ?, position = ?, updated_at = ?
+              WHERE id = ?`,
+        params: [cols.secret, cols.fingerprint, cols.label, cols.off, cols.why, cols.auto, cols.retry_at,
+          cols.tries, cols.account, cols.expires_at, i, nowIso, id]
+      });
+    } else {
+      stmts.push({
+        sql: `INSERT INTO provider_keys_pool
+                (id, provider_id, secret, fingerprint, label, off, why, auto, retry_at, tries,
+                 account, expires_at, position, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [id, providerId, cols.secret, cols.fingerprint, cols.label, cols.off, cols.why, cols.auto,
+          cols.retry_at, cols.tries, cols.account, cols.expires_at, i, nowIso, nowIso]
+      });
+    }
+  }
+  for (const r of existing) {
+    if (!kept.has(r.id)) stmts.push({ sql: 'DELETE FROM provider_keys_pool WHERE id = ?', params: [r.id] });
+  }
+  await store.batch(stmts);
+  return ids;
 }
 
-// Flips the off-switch on the keys at these indexes, leaving values, labels and
-// every other entry alone. This is the write an auto-disable earns: once, for
-// the credential that got rejected -- not on every request. A flag may also
-// carry the recheck schedule (auto, tries, retry_at); switching a key on clears
-// all of it.
+// Add ONE credential. Returns { id, created, row } where row is the stored
+// record (with its secret). Adding a secret the provider already holds is
+// idempotent: the existing row keeps its id and health, and a supplied label
+// updates it. That is what makes a retried panel save safe.
+export async function addProviderKey(store, providerId, entry) {
+  invalidateHot(store, 'keys');
+  const raw = typeof entry === 'string' ? { value: entry } : (entry || {});
+  const secret = String(raw.value != null ? raw.value : (raw.v != null ? raw.v : (raw.secret || ''))).trim();
+  if (!secret) return null;
+  const existing = await poolRows(store, providerId);
+  const same = existing.find((r) => String(r.secret) === secret);
+  if (same) {
+    const patch = {};
+    if (raw.label !== undefined) patch.label = raw.label;
+    if (raw.account !== undefined) patch.account = raw.account;
+    if (raw.expires_at !== undefined) patch.expires_at = raw.expires_at;
+    const row = Object.keys(patch).length ? await updateProviderKey(store, providerId, same.id, patch) : same;
+    return { id: same.id, created: false, row: row || same };
+  }
+  const id = newKeyId();
+  const cols = keyColumns(secret, {
+    label: raw.label, off: raw.off, why: raw.why, auto: raw.auto, retry_at: raw.retry_at,
+    tries: raw.tries, account: raw.account, expires_at: raw.expires_at
+  });
+  const position = existing.reduce((max, r) => Math.max(max, Number(r.position) || 0), -1) + 1;
+  const nowIso = now();
+  await store.run(
+    `INSERT INTO provider_keys_pool
+       (id, provider_id, secret, fingerprint, label, off, why, auto, retry_at, tries,
+        account, expires_at, position, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, providerId, cols.secret, cols.fingerprint, cols.label, cols.off, cols.why, cols.auto,
+      cols.retry_at, cols.tries, cols.account, cols.expires_at, position, nowIso, nowIso]
+  );
+  return { id, created: true, row: { ...cols, id, provider_id: providerId, position } };
+}
+
+// Update one credential by its stable id. Supported patch fields: label,
+// account, expires_at, secret (account-token rotation), and the off-switch:
+//   { off: true, why, auto?, tries?, retry_at? }   switch off
+//   { enable: true } or { off: false }             switch on (clears the clock)
+// Fields left undefined are kept, so a rename cannot re-arm a switched-off
+// key and a probe can move only the recheck clock.
+export async function updateProviderKey(store, providerId, keyId, patch = {}) {
+  invalidateHot(store, 'keys');
+  const rows = await poolRows(store, providerId);
+  const cur = rows.find((r) => String(r.id) === String(keyId));
+  if (!cur) return null;
+  const next = {
+    secret: String(cur.secret),
+    label: String(cur.label || ''),
+    off: !!cur.off,
+    why: String(cur.why || ''),
+    auto: !!cur.auto,
+    retry_at: String(cur.retry_at || ''),
+    tries: Number(cur.tries) || 0,
+    account: String(cur.account || ''),
+    expires_at: String(cur.expires_at || '')
+  };
+  if (patch.secret !== undefined) {
+    const s = String(patch.secret).trim();
+    if (s) next.secret = s;
+  }
+  if (patch.label !== undefined) next.label = String(patch.label || '').trim().slice(0, 40);
+  if (patch.account !== undefined) next.account = String(patch.account || '').slice(0, 60);
+  if (patch.expires_at !== undefined) next.expires_at = String(patch.expires_at || '');
+  if (patch.off === true) {
+    next.off = true;
+    if (patch.why !== undefined) next.why = String(patch.why || '').slice(0, 60);
+    next.auto = patch.auto === undefined ? false : !!patch.auto;
+    next.tries = next.auto ? Math.max(0, patch.tries === undefined ? next.tries : patch.tries | 0) : 0;
+    next.retry_at = next.auto ? String(patch.retry_at === undefined ? next.retry_at : (patch.retry_at || '')) : '';
+  } else if (patch.off === false || patch.enable === true) {
+    next.off = false;
+    next.why = '';
+    next.auto = false;
+    next.retry_at = '';
+    next.tries = 0;
+  } else if (patch.auto !== undefined || patch.retry_at !== undefined || patch.tries !== undefined) {
+    // Recheck-clock-only update from the background probe; only meaningful
+    // while the key is already switched off by the gateway.
+    if (next.off && next.auto) {
+      if (patch.tries !== undefined) next.tries = Math.max(0, patch.tries | 0);
+      if (patch.retry_at !== undefined) next.retry_at = String(patch.retry_at || '');
+    }
+  }
+  const fp = keyFingerprint(next.secret);
+  await store.run(
+    `UPDATE provider_keys_pool SET secret = ?, fingerprint = ?, label = ?, off = ?, why = ?,
+       auto = ?, retry_at = ?, tries = ?, account = ?, expires_at = ?, updated_at = ?
+     WHERE id = ? AND provider_id = ?`,
+    [next.secret, fp, next.label.slice(0, 40), next.off ? 1 : 0, next.off ? next.why : '',
+      next.off && next.auto ? 1 : 0, next.off && next.auto ? next.retry_at : '',
+      next.off && next.auto ? next.tries : 0, next.account, next.expires_at, now(), String(keyId), providerId]
+  );
+  return { ...next, id: String(keyId), provider_id: providerId, fingerprint: fp };
+}
+
+// Hard-delete one credential. Its live routing state is pruned on the next
+// applyKeyPools because the id is no longer in the pool.
+export async function deleteProviderKey(store, providerId, keyId) {
+  invalidateHot(store, 'keys');
+  const r = await store.run('DELETE FROM provider_keys_pool WHERE id = ? AND provider_id = ?', [String(keyId), providerId]);
+  return r.changes > 0;
+}
+
+// Flips the off-switch on the keys named by id (preferred) or by their
+// current index (legacy callers), leaving values, labels and every other
+// entry alone. A flag may also carry the recheck schedule (auto, tries,
+// retry_at); switching a key on clears all of it.
 export async function setKeyFlags(store, providerId, flags) {
   invalidateHot(store, 'keys');
-  const rows = await store.all('SELECT keys FROM provider_keys WHERE provider_id = ?', [providerId]);
+  const rows = await poolRows(store, providerId);
   if (!rows.length) return;
-  const pool = normalizePool(safeParse(rows[0].keys, []));
-  let changed = false;
+  const byId = new Map(rows.map((r) => [String(r.id), r]));
+  const stmts = [];
+  const nowIso = now();
   for (const f of flags) {
-    const i = f.index | 0;
-    if (i < 0 || i >= pool.keys.length) continue;
-    const m = pool.meta[i];
-    const next = {
-      off: !!f.off,
-      why: f.off ? String(f.why || '').slice(0, 60) : '',
-      auto: !!f.off && (f.auto === undefined ? m.auto : !!f.auto),
-      tries: 0,
-      retry_at: ''
-    };
-    if (next.auto) {
-      next.tries = f.tries === undefined ? m.tries : Math.max(0, f.tries | 0);
-      next.retry_at = f.retry_at === undefined ? m.retry_at : String(f.retry_at || '');
-    }
-    for (const key of Object.keys(next)) if (m[key] !== next[key]) changed = true;
-    Object.assign(m, next);
+    const row = f && f.id != null ? byId.get(String(f.id)) : rows[f && f.index | 0];
+    if (!row) continue;
+    const curOff = !!row.off;
+    const nextOff = !!f.off;
+    const curAuto = curOff && !!row.auto;
+    const curTries = curAuto ? Math.max(0, row.tries | 0) : 0;
+    const curRetry = curAuto ? String(row.retry_at || '') : '';
+    const nextWhy = nextOff ? String(f.why === undefined ? row.why || '' : f.why).slice(0, 60) : '';
+    const nextAuto = nextOff && (f.auto === undefined ? curAuto : !!f.auto);
+    const nextTries = nextAuto ? (f.tries === undefined ? curTries : Math.max(0, f.tries | 0)) : 0;
+    const nextRetry = nextAuto ? (f.retry_at === undefined ? curRetry : String(f.retry_at || '')) : '';
+    const changed = curOff !== nextOff || String(row.why || '') !== nextWhy || curAuto !== nextAuto ||
+      curTries !== nextTries || curRetry !== nextRetry;
+    if (!changed) continue;
+    stmts.push({
+      sql: `UPDATE provider_keys_pool SET off = ?, why = ?, auto = ?, retry_at = ?, tries = ?, updated_at = ? WHERE id = ?`,
+      params: [nextOff ? 1 : 0, nextWhy, nextAuto ? 1 : 0, nextRetry, nextTries, nowIso, String(row.id)]
+    });
   }
-  if (!changed && !flags.some((f) => f.off)) return;
-  await putProviderKeys(store, providerId, pool.keys, pool.meta);
+  if (stmts.length) await store.batch(stmts);
 }
 
 /* ---------- admin ---------- */

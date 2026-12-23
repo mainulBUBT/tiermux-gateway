@@ -503,14 +503,20 @@ can earn the `429` — the pool hands the request to the fresh account instead.
 **Key rotation** (Settings → Routing) decides the order: *round robin* walks
 the pool as written; *least used first* hands each request to the key that has
 spent the smallest share of its day, so a pool of accounts drains together
-instead of one burning out at a time. Give each key a name in Services
+instead of one burning out at a time; *shuffle* picks a random live key on every
+request, so no caller is tied to one account. Give each key a name in Services
 (`work`, `personal`) and the panel chip shows the name beside the masked tail,
 so you can tell which account is which. A `429` or `401` on one key moves the
 same request to the next key in the pool, so a pool with a live key never costs
 you the request. A key the service rejects twice is switched off rather than
-retried forever — see the failure policy below. Keys are
-identified in the panel by their last four characters, so two that share a tail
-are worth naming to tell apart.
+retried forever — see the failure policy below.
+
+Each credential is its own row in `provider_keys_pool` (migration 0011) with a
+stable `pk_…` id. Per-key health (cooldown, rejection strikes, daily counters)
+is addressed by that id, so adding, removing or reordering a sibling never
+transfers one key's state to another; the panel also round-trips the id, so two
+keys sharing a last-four tail are still told apart on save. The legacy
+`provider_keys` JSON table is left untouched and migrated once on first boot.
 
 ### Latency
 

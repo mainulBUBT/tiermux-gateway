@@ -203,6 +203,11 @@ export function modelState(providerId, modelId) {
   return m;
 }
 
+// Per-key records live under a stable key REF: the credential's row id
+// (a `pk_…` string from provider_keys_pool) when the pool has ids, or its
+// numeric position for legacy/unit-test callers. Keying by id is what lets a
+// credential keep its cooldown, strikes and daily counters when a sibling is
+// added or removed from the pool.
 export function keyState(providerId, index) {
   const p = providerState(providerId);
   let k = p.keys.get(index);
@@ -219,6 +224,38 @@ export function keyState(providerId, index) {
     p.keys.set(index, k);
   }
   return k;
+}
+
+// The ids of the provider's current pool, as last applied by applyKeyPools.
+// Empty when the pool was handed in without ids (legacy positional mode).
+const providerKeyIds = new Map();
+
+export function setProviderKeyIds(providerId, ids) {
+  if (Array.isArray(ids) && ids.length) providerKeyIds.set(providerId, ids.slice());
+  else providerKeyIds.delete(providerId);
+}
+
+export function providerKeyIdsOf(providerId) {
+  return providerKeyIds.get(providerId) || null;
+}
+
+// Drops verdicts for credentials that are no longer in the pool, keeping every
+// surviving key's state. When the pool moves from positional refs to ids (an
+// isolate that hydrated old routing_state and now reads the new table), the
+// numeric entries describe positions, not credentials, so they are dropped
+// too -- storage remains the authority on the off-switches and re-applies them.
+export function pruneKeyRefs(providerId, ids) {
+  const p = providers.get(providerId);
+  if (!p || !p.keys.size) return;
+  const keep = new Set(ids);
+  let changed = false;
+  for (const ref of [...p.keys.keys()]) {
+    if (typeof ref === 'number') { p.keys.delete(ref); changed = true; continue; }
+    if (!keep.has(ref)) { p.keys.delete(ref); changed = true; }
+  }
+  const total = Array.isArray(ids) ? ids.length : 0;
+  if (p.pointer >= total) { p.pointer = 0; changed = true; }
+  if (changed) dirty = true;
 }
 
 // Drops every per-position key verdict for a provider. Used when its pool has
@@ -240,10 +277,13 @@ export function forgetPositions(providerId) {
 const pendingDisables = new Map();
 
 function notePendingDisable(providerId, index, reason) {
-  pendingDisables.set(providerId + '|' + index, { provider_id: providerId, index, reason });
+  const entry = typeof index === 'string'
+    ? { provider_id: providerId, id: index, reason }
+    : { provider_id: providerId, index, reason };
+  pendingDisables.set(providerId + '|' + index, entry);
 }
 
-/** Keys switched off since the last drain, as [{ provider_id, index, reason }]. */
+/** Keys switched off since the last drain, as [{ provider_id, id|index, reason }]. */
 export function drainPendingDisables() {
   if (!pendingDisables.size) return [];
   const out = [...pendingDisables.values()];
@@ -304,11 +344,20 @@ export function usableKeyCount(providerId, keyCount) {
   const total = Math.max(0, keyCount | 0);
   const p = providers.get(providerId);
   if (!p) return total;
+  const ids = providerKeyIds.get(providerId);
   let off = 0;
-  // Only indexes still inside the pool count: a key removed from storage leaves
-  // its verdict behind in this isolate, and an index that no longer exists
-  // cannot be switched off from anything.
-  for (const [index, k] of p.keys) if (k.disabled && index < total) off++;
+  if (ids && ids.length === total) {
+    // Id-addressed state: count only credentials that are still in the pool.
+    for (const id of ids) {
+      const k = p.keys.get(id);
+      if (k && k.disabled) off++;
+    }
+  } else {
+    // Only indexes still inside the pool count: a key removed from storage leaves
+    // its verdict behind in this isolate, and an index that no longer exists
+    // cannot be switched off from anything.
+    for (const [index, k] of p.keys) if (typeof index === 'number' && k.disabled && index < total) off++;
+  }
   return Math.max(0, total - off);
 }
 
@@ -322,9 +371,17 @@ export function readyKeyCount(providerId, keyCount, nowMs = clockNow()) {
   const total = usableKeyCount(providerId, keyCount);
   const p = providers.get(providerId);
   if (!p) return total;
+  const ids = providerKeyIds.get(providerId);
   let parked = 0;
-  for (const [index, k] of p.keys) {
-    if (index < total && !k.disabled && k.cooldownUntil && nowMs < k.cooldownUntil) parked++;
+  if (ids && ids.length === Math.max(0, keyCount | 0)) {
+    for (const id of ids) {
+      const k = p.keys.get(id);
+      if (k && !k.disabled && k.cooldownUntil && nowMs < k.cooldownUntil) parked++;
+    }
+  } else {
+    for (const [index, k] of p.keys) {
+      if (typeof index === 'number' && index < total && !k.disabled && k.cooldownUntil && nowMs < k.cooldownUntil) parked++;
+    }
   }
   return Math.max(0, total - parked);
 }
@@ -879,7 +936,7 @@ export function noteRequest(providerId, modelId, keyIndex = null, nowMs = clockN
   if (!Array.isArray(m.recent)) m.recent = [];
   m.recent.push(nowMs);
   if (m.recent.length > 16) m.recent.splice(0, m.recent.length - 16);
-  if (keyIndex != null && keyIndex >= 0) {
+  if (keyIndex != null && (typeof keyIndex === 'string' || keyIndex >= 0)) {
     const k = keyState(providerId, keyIndex);
     rollKeyWindows(k, nowMs);
     k.minuteCount++;
@@ -1011,8 +1068,13 @@ export function snapshot() {
       last_error: s.lastError || null,
       tool_fail_count: toolFails,
       tool_demoted_until: toolUntil ? new Date(toolUntil).toISOString() : null,
-      keys: [...s.keys.entries()].map(([index, k]) => ({
-        key_index: index,
+      keys: [...s.keys.entries()].map(([ref, k]) => ({
+        // `key_index` stays the credential's CURRENT position so the panel's
+        // per-chip matching and the existing tests keep working; `key_id` is
+        // the stable handle the state is actually keyed by.
+        key_index: typeof ref === 'number' ? ref
+          : (() => { const ids = providerKeyIds.get(s.provider_id); const at = ids ? ids.indexOf(ref) : -1; return at === -1 ? null : at; })(),
+        key_id: typeof ref === 'string' ? ref : null,
         fail_count: k.failCount,
         dead: !!k.dead,
         dead_count: k.deadCount,
@@ -1095,7 +1157,10 @@ export function hydrate(rows) {
     s.pointer = r.pointer | 0;
     for (const k of Array.isArray(r.keys) ? r.keys : []) {
       if (!Array.isArray(k)) continue;
-      const ks = keyState(r.provider_id, k[0] | 0);
+      // Slot 0 is the key ref: a stable `pk_…` id in rows written by the
+      // key-pool schema, or a numeric position in rows from an older build.
+      const ref = typeof k[0] === 'string' ? k[0] : k[0] | 0;
+      const ks = keyState(r.provider_id, ref);
       ks.cooldownUntil = Number(k[1]) || 0;
       ks.failCount = k[2] | 0;
       ks.dead = !!k[3];
@@ -1141,6 +1206,7 @@ export function resetState() {
   learnedQuota.clear();
   learnedDirty.clear();
   providerKeyHashes.clear();
+  providerKeyIds.clear();
   // Which model holds which session is health-derived too: a cleared state
   // must not keep steering sessions to pairs it no longer knows anything about.
   resetAffinity();
