@@ -7,12 +7,12 @@ import { rmSync, mkdirSync } from 'node:fs';
 
 import { createApp, VERSION, BUILD } from '../src/app.js';
 import { createSqliteStore } from '../src/store/sqlite-store.js';
-import { sourceHash } from '../scripts/stamp-build.mjs';
+import { sourceHash } from '../scripts/source-hash.mjs';
 
 test('the stamped build hash is the hash of the source tree', () => {
   // A source edit without `npm run stamp` leaves the stamp stale; this is the
   // line that says so, instead of a deploy that reports the previous build.
-  assert.equal(BUILD.hash, sourceHash(), 'run `npm run stamp` (or `npm run build`) after changing src/');
+  assert.equal(BUILD.hash, sourceHash(new URL('..', import.meta.url).pathname.replace(/\/$/, '')), 'run `npm run stamp` (or `npm run build`) after changing src/');
   assert.match(BUILD.hash, /^[0-9a-f]{16}$/);
 });
 

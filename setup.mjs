@@ -185,6 +185,7 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log('\n  TierMux Gateway setup');
   console.log('  ' + at + '\n');
   if (!bundle) console.log('  Warning: dist/worker.bundle.js is missing — Cloudflare deploy will be unavailable.\n');
+  else if (environment(bundle).bundleStale) console.log('  Warning: dist/worker.bundle.js is older than src/ — run `npm run build` before deploying.\n');
   open(at);
 });
 

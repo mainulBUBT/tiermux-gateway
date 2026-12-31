@@ -557,14 +557,20 @@ const CLIENT = String.raw`
         : ' <a href="https://nodejs.org/en/download" target="_blank" rel="noreferrer">Download Node</a>, then run this setup again.'));
     html += check(e.bundleOk, 'Gateway bundle', e.bundleOk ? e.bundleSize + ' KB' : 'missing',
       e.bundleOk ? 'Pre-built and ready to deploy — no build step, no wrangler.' : 'The download is incomplete. Get the zip again.');
+    if (e.bundleOk && e.bundleStale) {
+      html += check(false, 'Bundle is out of date', 'stale',
+        'src/ has changed since this bundle was built. Run <code>npm run build</code>, then start the setup again — otherwise the deploy would ship the previous build.');
+    }
     html += check(e.online, 'Network', e.online ? 'reachable' : 'offline',
       e.online ? 'The Cloudflare API answers from here.' : 'Cloudflare is unreachable. You can still run the gateway on this computer.');
-    var ready = e.nodeOk && e.bundleOk;
+    var ready = e.nodeOk && e.bundleOk && !e.bundleStale;
     el('envBody').innerHTML = html;
     el('envNote').textContent = ready ? 'ready' : 'needs attention';
     el('btnNext1').disabled = !ready;
     el('hint1').textContent = !ready
-      ? (!e.nodeOk ? 'Update Node to v22.5.0 or newer, then run this setup again.' : 'The download is incomplete — get the zip again.')
+      ? (!e.nodeOk ? 'Update Node to v22.5.0 or newer, then run this setup again.'
+        : e.bundleStale ? 'Run npm run build, then start the setup again.'
+        : 'The download is incomplete — get the zip again.')
       : (!e.online ? 'No internet — only the Cloudflare option needs it.' : 'Everything checks out.');
   }).catch(function (err) {
     el('envBody').innerHTML = '<div class="check"><span class="ico bad"></span>' +

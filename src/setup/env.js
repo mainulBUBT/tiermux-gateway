@@ -6,6 +6,7 @@
 // implementation. Two copies of the Node floor is how a zip ships a wizard
 // that accepts 22.4 and a CLI that refuses it.
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { sourceHash, bundleHash as stampedHash } from '../../scripts/source-hash.mjs';
 
 export const MIN_NODE = [22, 5];
 export const ROOT = new URL('../..', import.meta.url).pathname.replace(/\/$/, '');
@@ -95,11 +96,19 @@ export async function probeGateway(url, timeoutMs = 5000) {
 
 // The whole "can this machine do it" answer, in the shape both front ends show.
 export function environment(bundle = readBundle()) {
+  // A prebuilt bundle can outlive the source it was built from (someone edited
+  // src/ and ran the wizard without `npm run build`). The hash is stamped into
+  // both, so this is the check that stops a deploy of yesterday's code.
+  const build = stampedHash(bundle);
+  const current = (() => { try { return sourceHash(ROOT); } catch (_) { return null; } })();
   return {
     nodeVersion: process.versions.node,
     nodeOk: nodeOk(),
     bundleOk: !!bundle,
     bundleSize: bundle ? Math.round(bundle.length / 1024) : 0,
+    bundleHash: build,
+    sourceHash: current,
+    bundleStale: !!(build && current && build !== current),
     scriptName: (() => { try { return wranglerConfig().scriptName; } catch (_) { return 'tiermux-gateway'; } })(),
     gatewayPort: gatewayPort(),
     dataDir: dataDir(),

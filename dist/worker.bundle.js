@@ -20857,9 +20857,9 @@ async function handleWebhook(store, access, rawBody, signature) {
 __name(handleWebhook, "handleWebhook");
 
 // src/build-info.js
-var BUILD_HASH = "44e22e16a4b87b04";
-var BUILD_COMMIT = "3814ea8";
-var BUILT_AT = "2026-12-31T08:56:06.771Z";
+var BUILD_HASH = "ad0632c0b24adaba";
+var BUILD_COMMIT = "a1717e5";
+var BUILT_AT = "2026-12-31T08:58:27.497Z";
 
 // src/app.js
 var VERSION = "0.2.0";
