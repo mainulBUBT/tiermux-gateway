@@ -380,22 +380,13 @@ already large, which outranks a modest effort setting. Every model sits in a
 band: one the catalog never tagged is unjudged and sits in mid, never
 promoted to strong on a guess.
 
-For the rare case where you want to override that, a `:profile` suffix is
-accepted as the model name — `prism:coding`, `prism:fast` (lowest observed
-time-to-first-token, avoids thinking models), `prism:free` (free only),
-`prism:quality` (admin-recommended first, paid not penalised),
-`prism:reasoning`. They are deliberately not listed in `/v1/models`.
-
-A **band name is a profile too** — `prism:frontier`, `prism:strong`, `prism:mid`,
-`prism:small` — and means "only models the catalog tagged that way", ranked
-among themselves by the balanced weights. It is the way to ask for a class of
-model without learning any model ids. None of these spellings are listed in
-`/v1/models` — clients send the one name (`prism`) and the effort rides in
-the request parameter; the `prism:` spellings resolve for anyone who
-hand-writes them, the retired `auto:` ones do not. A band
-asked for by name with nothing servable in it
-resolves like any other unknown name — through the fallback alias if you set
-one, otherwise a `404` that names what was asked for.
+`prism` is the only dynamic name. There are no `:profile` spellings:
+`prism:coding`, `prism:fast`, `prism:low`, `prism:frontier` and every other
+suffix end like any unknown model name — the configured fallback alias if you
+set one, otherwise a `404` that names what was asked for. Profiles are a
+server-side detail: the request's own shape selects them (tools declared ->
+coding, reasoning requested -> reasoning), and `reasoning_effort` selects the
+band.
 
 Every row of `/v1/models` carries its band in a non-standard `tier` field, and
 the answer carries the band that actually served in `x-tiermux-tier` — so a
@@ -408,7 +399,7 @@ Four names reach the same catalog, in this order of precedence:
 
 | name | what it means |
 | --- | --- |
-| `prism`, `prism:<effort>`, `auto:<profile>`, `auto:<band>` | the gateway picks — by task shape, effort or profile, within one quality band |
+| `prism` | the gateway picks — by task shape and `reasoning_effort`, within one quality band |
 | an alias you defined | your own name, matched to a pattern, served by your strategy |
 | `provider/model-id` exactly as the catalog spells it | that row, pinned to that service |
 | the **model key** (`glm-5.3-flash`) | the same weights wherever they are served |
@@ -845,11 +836,6 @@ src/store/               schema, migrations, d1-store.js, sqlite-store.js
 
 Both deploy targets share every file above `src/store/*-store.js`. There is no
 Workers-only or Node-only routing, adapter or panel logic.
-
-Background research on other open-source routers and inference engines, with
-licences and how they compare to this gateway, is in
-[OSS-ROUTER-OPTIONS.md](OSS-ROUTER-OPTIONS.md). It is planning material, not code
-the gateway runs.
 
 ## Licence
 

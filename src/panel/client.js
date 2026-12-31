@@ -3815,9 +3815,7 @@ export const CLIENT = String.raw`
         '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;color:var(--text);flex:0 0 auto">' +
         '<input type="checkbox" id="hostedMode" style="width:auto;flex:0 0 auto"' + (a.hosted_mode === '1' ? ' checked' : '') + '> Hosted service mode — customers see one model, <code class="inline">prism</code>' +
         '</label>' +
-        '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;color:var(--text);flex:0 0 auto">' +
-        '<input type="checkbox" id="publicAliases" style="width:auto;flex:0 0 auto"' + (a.public_model_aliases === '1' ? ' checked' : '') + '> Also accept <code class="inline">prism:&lt;profile&gt;</code> spellings from customers' +
-        '</label></div>' +
+        '</div>' +
         '<p class="hint tight">Hosted mode is never turned on by an upgrade: an existing install keeps its setting until you tick it. A fresh hosted deployment usually wants it on together with public signups and hidden upstream names.</p></div></div>';
 
       h += '<div class="panel"><div class="panel-head"><h3>Free plan</h3><span class="eyebrow">rolling 24 hours</span></div><div class="panel-pad" style="padding-top:0">' +
@@ -5171,7 +5169,6 @@ export const CLIENT = String.raw`
     on('btnSaveAccess', 'click', function () {
       var pub = document.getElementById('publicSignup');
       var hosted = document.getElementById('hostedMode');
-      var aliases = document.getElementById('publicAliases');
       function capOn(key) {
         var el = document.getElementById('capOn_' + key);
         return el && el.checked ? '1' : '0';
@@ -5181,7 +5178,6 @@ export const CLIENT = String.raw`
           site_name: val('siteName'),
           public_signup: pub && pub.checked ? '1' : '0',
           hosted_mode: hosted && hosted.checked ? '1' : '0',
-          public_model_aliases: aliases && aliases.checked ? '1' : '0',
           free_requests_per_day: val('freeRequests'),
           free_tokens_per_day: val('freeTokens'),
           burst_rpm: val('burstRpm'),

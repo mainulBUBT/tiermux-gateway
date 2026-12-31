@@ -132,28 +132,19 @@ const ROUTER_PENALTY = 60;
 
 /* ---------- auto and its profiles ---------- */
 
-// `prism` means "you pick". It is the one dynamic name a client is ever
-// told to configure: the gateway picks the model (and its band) per task,
-// so the client never learns which models served it. The vendor-prefixed
-// spellings exist because clients configured for OpenRouter or a similar
-// gateway send those verbatim, and failing them with a 404 would be
-// pedantry. A `:profile` suffix says what the caller cares about most;
-// every profile ranks on the same observable facts, they only weight them
-// differently. (`auto` under its own name served here until prism replaced
-// it as the advertised entry point; it no longer resolves.)
+// `prism` means "you pick". It is the ONE dynamic name a client is ever told
+// to configure: the gateway picks the model (and its band) per task, so the
+// client never learns which models served it. The vendor-prefixed spellings
+// exist because clients configured for OpenRouter or a similar gateway send
+// those verbatim, and failing them with a 404 would be pedantry.
 //
-//   prism           balanced -- free, healthy, capable, in that order
-//   prism:coding    agent loops: tools and context first, proven tool health
-//   prism:fast      lowest observed time-to-first-token; avoids thinking models
-//   prism:free      free models only (a hard filter, then balanced)
-//   prism:quality   admin-recommended first; paid models are not penalised
-//   prism:reasoning models that think; everything else ranks below them
-//
-// A band name is a profile too -- prism:frontier, prism:strong, prism:mid,
-// prism:small -- and means "only models the catalog tagged that way",
-// balanced ranking inside the band. So are the effort spellings
-// prism:low / prism:medium / prism:high.
-const AUTO_RE = /^(?:tiermux\/|openrouter\/|gateway\/)?prism(?::([a-z]+))?$/;
+// No `:profile` suffix resolves any more: `prism:coding`, `prism:fast`,
+// `prism:low`, `prism:frontier` and every other spelling end like any unknown
+// model name (the configured fallback alias, else 404). The weights below
+// still exist — the request itself selects them (tools declared -> coding,
+// reasoning requested -> reasoning), and `reasoning_effort` picks the band.
+// Profiles are a server-side detail, not a client-facing surface.
+const AUTO_RE = /^(?:tiermux\/|openrouter\/|gateway\/)?prism$/;
 
 export const PROFILES = {
   balanced:  { free: 20, tools: 4,  recommended: 10, reasoningWanted: 8,  reasoningUnwanted: 3,  latency: 4,  throughput: 0,  health: 15, tier: 18, price: 4, context: 10, headroom: 8,  freeOnly: false },
@@ -164,20 +155,14 @@ export const PROFILES = {
   reasoning: { free: 10, tools: 4,  recommended: 10, reasoningWanted: 30, reasoningUnwanted: 0,  latency: 2,  throughput: 0,  health: 15, tier: 20, price: 2, context: 10, headroom: 5,  freeOnly: false }
 };
 
-// One profile per band, so a caller can ask for a quality class by name instead
-// of learning model ids: `auto:frontier` serves only frontier-tagged models,
-// ranked among themselves by the balanced weights. A band with nothing servable
-// in it resolves like any other unknown name -- through the configured fallback
-// alias -- rather than 404ing a client that asked for quality it cannot get.
+// One profile per band: a server-side way to rank only the models tagged that
+// band (opts.profile). No client-facing model spelling selects one.
 for (const band of ['frontier', 'strong', 'mid', 'small']) {
   PROFILES[band] = Object.assign({}, PROFILES.balanced, { tierOnly: band });
 }
 
-// Effort spellings are the same bands under the names clients already use
-// for their own reasoning-effort knob: `prism:low` spends small, `:medium`
-// holds at mid, `:high` earns strong. One dynamic name (`prism`), effort
-// appended — for clients that can only pick a model name, the effort rides
-// in the name itself. The request parameter keeps working too (inferBand).
+// Effort names are the same bands, used by inferBand for `reasoning_effort`:
+// `low` spends small, `medium` holds at mid, `high` earns strong.
 PROFILES.low = Object.assign({}, PROFILES.balanced, { tierOnly: 'small' });
 PROFILES.medium = Object.assign({}, PROFILES.balanced, { tierOnly: 'mid' });
 PROFILES.high = Object.assign({}, PROFILES.balanced, { tierOnly: 'strong' });
@@ -265,17 +250,14 @@ export function inferBand(opts = {}) {
   return 'mid';
 }
 
-// The profile name for a prism spelling, 'balanced' for bare prism, null
-// when the name is not the dynamic entry point at all. `auto` (and its
-// former siblings `fusion`/`dynamic`/`default`) no longer resolve: prism is
-// the one name a client is ever told to configure, and older spellings land
-// on the fallback like any other unknown name.
+// 'balanced' for a prism spelling, null for everything else. Every profile
+// suffix is gone: only the bare dynamic name is the entry point, and any
+// other spelling (including `prism:<profile>`, and the retired
+// `auto`/`fusion`/`dynamic`/`default`) lands on the fallback like any
+// unknown model name.
 export function autoProfile(name) {
   const s = String(name || '').trim().toLowerCase();
-  const m = AUTO_RE.exec(s);
-  if (!m) return null;
-  if (!m[1]) return 'balanced';
-  return Object.prototype.hasOwnProperty.call(PROFILES, m[1]) ? m[1] : null;
+  return AUTO_RE.test(s) ? 'balanced' : null;
 }
 
 export function isAutoName(name) {
@@ -547,8 +529,8 @@ export function rankAuto(index, opts = {}, profile = 'balanced', { stable = fals
   // its hidden reasoning is pure latency -- and on a short budget it can spend
   // every output token thinking and return no answer at all. For a plain,
   // short request it goes behind the non-reasoning candidates (still in the
-  // chain, still eligible when nothing else can serve). An explicit effort,
-  // `prism:reasoning`, or a long prompt keeps it at the front.
+  // chain, still eligible when nothing else can serve). An explicit effort or
+  // a long prompt keeps it at the front.
   const reasonDemoted = (c) => (o.wantReasoning || o.reasoningEffort || (Number(o.promptTokens) || 0) >= 8000 || !c.model.reasoning) ? 0 : 1;
   const demoted = (c) => ((o.needTools && isUtilityTier(tierOf(c.model)) ? 1 : 0) || reasonDemoted(c));
   // The ceiling the exploration bonus is normalised against: the most-observed
@@ -788,28 +770,28 @@ export function resolve(index, requested, opts = {}) {
   let taggedSet = null;
   const named = autoProfile(name);
   if (named) {
-    // Bare `auto`/`prism` (no `:profile` spelling) is the fusion entry point:
-    // the task profile says what the work needs (coding weights for a tool
-    // loop, reasoning weights when reasoning was asked for), and the inferred
-    // band says how much model it deserves. An explicit spelling
-    // (`auto:coding`) is the caller's own choice of weights and is never
-    // band-narrowed by inference — but a band spelling (`prism:high`,
-    // `auto:strong`) names its band outright, and that band is honoured the
-    // same way.
-    const bare = named === 'balanced' && !/:/.test(name);
-    profile = bare ? inferProfile(opts) : named;
+    // `prism` is the fusion entry point: the task profile says what the work
+    // needs (coding weights for a tool loop, reasoning weights when reasoning
+    // was asked for), and the inferred band says how much model it deserves.
+    // A profile is never named by the client (`prism:coding` does not exist);
+    // `opts.profile` is the server-side knob an internal caller may set when
+    // it already knows the work — it weighs the ranking without narrowing it
+    // to a band.
+    const chosen = typeof opts.profile === 'string' && Object.prototype.hasOwnProperty.call(PROFILES, opts.profile)
+      ? opts.profile : null;
+    const bare = !chosen;
+    profile = chosen || inferProfile(opts);
     // A strict account (a hosted customer) is gated by its plan's bands. The
     // requested band is clamped DOWN to the strongest band it may use, and no
     // later fallback may widen that.
     const strict = !!opts.strictBands && Array.isArray(opts.allowedBands) && opts.allowedBands.length > 0;
     const range = strict ? opts.allowedBands : null;
-    // An own-only install resolves every prism spelling through the tags, so
-    // an explicit profile spelling (`prism:coding`) earns a band from the
-    // same effort/size inference a bare prism would use. A strict account is
-    // always banded: a profile request must never come out unbanded and slip
-    // past the gate.
+    // An own-only install resolves prism through the tags, so it earns a band
+    // from the same effort/size inference a plain request would use. A strict
+    // account is always banded: a request must never come out unbanded and
+    // slip past the gate. A band is never taken from the model name.
     let band = (PROFILES[profile] && PROFILES[profile].tierOnly) ||
-      (bare || opts.ownOnly || strict ? inferBand(opts) : null);
+      (!chosen || opts.ownOnly || strict ? inferBand(opts) : null);
     if (band && strict) band = clampBand(band, range);
     // The operator's own models, tagged for this band, lead the pool: prism
     // connects tag-wise to My models, and only through them to providers.
@@ -844,8 +826,7 @@ export function resolve(index, requested, opts = {}) {
         // The inferred band is a preference about spending, not a cage: the
         // whole pool follows it as a failover tail, so a thin band -- or the
         // one model in it having a bad minute -- degrades to the next best
-        // direct model instead of ending the request at the band's edge. An
-        // explicit spelling (`prism:small`, `prism:low`) keeps its hard filter.
+        // direct model instead of ending the request at the band's edge.
         const seen = new Set(ranked);
         for (const c of rankAuto(index, opts, profile)) {
           if (seen.has(c)) continue;
@@ -972,7 +953,7 @@ export function resolve(index, requested, opts = {}) {
     // the gateway looks broken when it is merely being literal.
     const fbProfile = autoProfile(opts.fallbackAlias);
     if (fbProfile) {
-      profile = fbProfile === 'balanced' && !/:/.test(opts.fallbackAlias) ? inferProfile(opts) : fbProfile;
+      profile = inferProfile(opts);
       candidates = rankAuto(index, opts, profile);
       via = 'fallback:auto';
     } else {

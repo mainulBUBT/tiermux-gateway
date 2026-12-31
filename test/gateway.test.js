@@ -1037,7 +1037,7 @@ test('auto never picks a switched-off model', async () => {
   }
 });
 
-test('a band name routes end to end: prism:frontier serves the frontier model and says so', async () => {
+test('a band is chosen by the request, not by the model name: reasoning_effort low serves the small band and says so', async () => {
   reset('ok');
   const base = `http://127.0.0.1:${upstreamPort}/v1`;
   await seedCatalog([
@@ -1055,11 +1055,20 @@ test('a band name routes end to end: prism:frontier serves the frontier model an
 
     const r = await app.request('http://t/v1/chat/completions', {
       method: 'POST', headers: auth(),
-      body: JSON.stringify({ model: 'prism:frontier', messages: [{ role: 'user', content: 'hi' }] })
+      body: JSON.stringify({ model: 'prism', reasoning_effort: 'low', messages: [{ role: 'user', content: 'hi' }] })
     });
     assert.equal(r.status, 200);
-    assert.equal(r.headers.get('x-tiermux-model'), 'mock-frontier', 'the band is a hard filter, not a preference');
-    assert.equal(r.headers.get('x-tiermux-tier'), 'frontier', 'the answer says which band served it');
+    assert.equal(r.headers.get('x-tiermux-model'), 'mock-small', 'the band is a hard filter, not a preference');
+    assert.equal(r.headers.get('x-tiermux-tier'), 'small', 'the answer says which band served it');
+
+    // A band cannot be asked for in the model name any more: the spelling is
+    // just an unknown model, which lands on the configured fallback like any
+    // other unknown name -- never on a band of its own.
+    const spelled = await app.request('http://t/v1/chat/completions', {
+      method: 'POST', headers: auth(),
+      body: JSON.stringify({ model: 'prism:frontier', messages: [{ role: 'user', content: 'hi' }] })
+    });
+    assert.equal(spelled.headers.get('x-tiermux-route'), 'fallback:auto', 'read as an unknown name, not a profile');
   } finally {
     await seedCatalog();
   }
@@ -2695,11 +2704,13 @@ test('a quota-exhausted service fails over end to end', async () => {
 
 /* ---------------- intelligent provide: profiles and ranking ---------------- */
 
-test('prism profiles parse, and unknown ones are not prism at all', () => {
+test('prism parses, and no profile spelling is prism at all', () => {
   assert.equal(autoProfile('prism'), 'balanced');
   assert.equal(autoProfile('openrouter/prism'), 'balanced');
-  assert.equal(autoProfile('PRISM:Coding'), 'coding');
-  assert.equal(autoProfile('tiermux/prism:fast'), 'fast');
+  assert.equal(autoProfile('PRISM'), 'balanced');
+  assert.equal(autoProfile('tiermux/prism'), 'balanced');
+  assert.equal(autoProfile('PRISM:Coding'), null, 'no colon profile exists');
+  assert.equal(autoProfile('tiermux/prism:fast'), null);
   assert.equal(autoProfile('prism:nope'), null);
   assert.equal(autoProfile('autopilot'), null);
   // The retired dynamic names no longer resolve — prism is the only entry.
@@ -2811,24 +2822,21 @@ test('the tier tag is read off the catalog, and a model without one is unknown',
   assert.equal(tierOf({}), 'unknown', 'a config predating the tier tags still resolves');
 });
 
-test('band profiles parse like any other profile', () => {
-  assert.equal(autoProfile('prism:frontier'), 'frontier');
-  assert.equal(autoProfile('PRISM:Strong'), 'strong');
-  assert.equal(autoProfile('tiermux/prism:mid'), 'mid');
-  assert.equal(autoProfile('prism:legendary'), null, 'only the five bands the catalog actually uses');
-  assert.equal(autoProfile('auto:strong'), null, 'the retired auto spelling does not parse');
+test('a band is not a model name: every colon spelling is refused', () => {
+  for (const name of ['prism:frontier', 'prism:strong', 'prism:mid', 'prism:small', 'prism:low', 'prism:medium', 'prism:high']) {
+    assert.equal(autoProfile(name), null, name + ' does not resolve');
+  }
+  assert.equal(autoProfile('auto:strong'), null, 'the retired auto spelling does not parse either');
 });
 
 test('prism is the advertised dynamic name; its former siblings no longer resolve', () => {
   assert.equal(autoProfile('prism'), 'balanced');
   assert.equal(autoProfile('Prism'), 'balanced');
-  assert.equal(autoProfile('prism:strong'), 'strong');
-  assert.equal(autoProfile('prism:mid'), 'mid');
-  // Efforts appended to the one name: low/medium/high are the bands under
-  // the effort names clients already use.
-  assert.equal(autoProfile('prism:low'), 'low');
-  assert.equal(autoProfile('prism:medium'), 'medium');
-  assert.equal(autoProfile('prism:high'), 'high');
+  assert.equal(autoProfile('prism:strong'), null);
+  assert.equal(autoProfile('prism:mid'), null);
+  assert.equal(autoProfile('prism:low'), null);
+  assert.equal(autoProfile('prism:medium'), null);
+  assert.equal(autoProfile('prism:high'), null);
 });
 
 test('with everything else equal, auto ranks by the catalog band', () => {
@@ -2966,21 +2974,20 @@ test('/v1/models can list only the install\'s own names', async () => {
   }
 });
 
-test('/v1/models advertises prism and its efforts; auto is no longer listed, and the profile spellings still work as an override', async () => {
+test('/v1/models advertises prism and only prism, and a suffixed spelling is not a model', async () => {
   reset('ok');
   const res = await app.request('http://t/v1/models', { headers: auth() });
   const ids = (await res.json()).data.map((m) => m.id);
   assert.equal(ids[0], 'prism', 'prism leads the list — it is the one name a client is ever told to configure');
   assert.ok(!ids.includes('auto'), 'auto is no longer advertised or resolved');
-  assert.ok(!ids.includes('fusion'), 'fusion still resolves, but it is not the advertised name');
-  for (const effort of ['prism:low', 'prism:medium', 'prism:high']) {
-    assert.ok(!ids.includes(effort), effort + ' is not advertised: clients send only prism and put effort in the request parameter');
-  }
+  assert.ok(!ids.includes('fusion'), 'fusion is not a name either');
   assert.ok(!ids.some((id) => /^(auto|prism|fusion|dynamic):/.test(id)), 'no suffixed dynamic variants in the picker at all');
   const r = await app.request('http://t/v1/chat/completions', { method: 'POST', headers: auth(), body: JSON.stringify({ model: 'prism:fast', messages: [{ role: 'user', content: 'x' }] }) });
-  assert.equal(r.status, 200);
-  assert.equal((await r.json()).model, 'mock-1');
-  assert.equal(r.headers.get('x-tiermux-profile'), 'fast');
+  assert.equal(r.headers.get('x-tiermux-route'), 'fallback:auto', 'a profile suffix is an unknown model, not an override');
+  assert.equal(r.headers.get('x-tiermux-profile'), 'balanced', 'the profile is inferred from the request, never from the name');
+  const plain = await app.request('http://t/v1/chat/completions', { method: 'POST', headers: auth(), body: JSON.stringify({ model: 'prism', messages: [{ role: 'user', content: 'plain' }] }) });
+  assert.equal(plain.status, 200);
+  assert.equal((await plain.json()).model, 'mock-1');
 });
 
 test('bare auto infers its profile from the request', async () => {

@@ -60,6 +60,11 @@ import * as billing from './billing.js';
 import { accessSettings, planOf, limitsFor, allowedBandsFor, tokenCaps } from './plans.js';
 
 export const VERSION = '0.2.0';
+// Stamped by scripts/stamp-build.mjs from a hash of the source tree: this is
+// what tells a deployed gateway apart from the one before it, when the
+// version string has not moved. See /api/hello.
+import { BUILD_HASH, BUILD_COMMIT, BUILT_AT } from './build-info.js';
+export const BUILD = { hash: BUILD_HASH, commit: BUILD_COMMIT, at: BUILT_AT };
 
 // The instructions Codex sends upstream for every model this gateway lists.
 // Codex's decoder rejects a catalog model that carries neither this template
@@ -179,7 +184,10 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
   // Best-effort connection-warming probe from Claude Code. Answering it is
   // free; 500-ing on it just fills the log with noise.
   app.on('HEAD', '/api/hello', (c) => c.body(null, 200));
-  app.get('/api/hello', (c) => c.json({ ok: true, service: 'tiermux-gateway', version: VERSION }));
+  // The build hash is the answer to "did my update land on this Worker?": it
+  // changes with every line of src/ that ships, so a deploy that did not
+  // happen is visible here without signing in.
+  app.get('/api/hello', (c) => c.json({ ok: true, service: 'tiermux-gateway', version: VERSION, build: BUILD }));
 
   app.get('/v1/models', async (c) => {
     const store = c.get('store');
@@ -234,11 +242,10 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     data.push(hosted
       ? { id: 'prism', object: 'model', created: 0, owned_by: 'tiermux-gateway' }
       : { id: 'prism', object: 'model', created: 0, owned_by: 'tiermux-gateway', display_name: 'Prism — dynamic, gateway picks', description: 'One dynamic model: the gateway routes each request to the best model for the task — small for simple work, strongest for hard work.' });
-    // No effort variants are listed: clients send the one name (`prism`)
-    // and put their effort in the request's reasoning_effort parameter,
-    // which steers the same band choice server-side (see inferBand). The
-    // `prism:low`/`prism:high` spellings still resolve for anyone who
-    // hand-writes them; they are simply not advertised.
+    // No variants are listed, and none resolve: clients send the one name
+    // (`prism`) and put their effort in the request's reasoning_effort
+    // parameter, which steers the band choice server-side (see inferBand).
+    // A `prism:<anything>` spelling is an unknown model like any other.
     // My models are not listed one by one any more: they sit behind prism,
     // grouped by the band tags the operator attached to them (Strong / Mid /
     // Small), and prism reaches them tag-wise. Their names still resolve —
@@ -3452,22 +3459,18 @@ function isHostedCustomer(apiKey) {
   return !!(apiKey && apiKey.hosted && apiKey.user_id);
 }
 
-// The only names a hosted customer may ask for: `prism`, plus -- when the
-// operator publishes them -- its colon profiles. Everything else, including a
-// real catalog id or a My-model name, is refused identically.
-const HOSTED_PROFILE_RE = /^prism:[a-z]+$/;
-function hostedModelAllowed(name, access) {
-  const s = String(name || '').trim().toLowerCase();
-  if (s === 'prism') return true;
-  if (!access || access.public_model_aliases !== '1') return false;
-  return HOSTED_PROFILE_RE.test(s) && autoProfile(s) !== null;
+// The only name a hosted customer may ask for is `prism`. Everything else,
+// including a real catalog id, a My-model name or a `prism:<profile>` spelling,
+// is refused identically.
+function hostedModelAllowed(name) {
+  return String(name || '').trim().toLowerCase() === 'prism';
 }
 
 // One constant 404 for every refused name: the answer must not say whether the
 // model exists here. Thrown before routing, so nothing upstream is called.
 function assertHostedModel(apiKey, name) {
   if (!isHostedCustomer(apiKey)) return;
-  if (hostedModelAllowed(name, apiKey.account && apiKey.account.access)) return;
+  if (hostedModelAllowed(name)) return;
   throw new HttpError(404, 'model not found', 'model_not_found');
 }
 

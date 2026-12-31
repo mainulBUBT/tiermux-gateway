@@ -68,10 +68,10 @@ test('the head only admits the best tier, widening by one tier when it is thin',
     P('a', [M('front', { tags: ['frontier'] }), M('mid', { tags: ['mid'] })]),
     P('b', [M('strong', { tags: ['strong'] })])
   ] });
-  // An explicit profile, not bare auto: bare auto would (correctly) band this
-  // sizeless request to mid and spend only the mid model. This test is about
-  // how the head widens inside one unbanded ranking.
-  const turns = drive(index, 20, {}, 'prism:quality');
+  // An internal profile, not a plain request: a plain prism would (correctly)
+  // band this sizeless request to mid and spend only the mid model. This test
+  // is about how the head widens inside one unbanded ranking.
+  const turns = drive(index, 20, { profile: 'quality' });
   assert.equal(turns['a/mid'] || 0, 0, 'a mid model never leads while frontier and strong can answer: ' + JSON.stringify(turns));
   assert.ok(turns['a/front'] > 0 && turns['b/strong'] > 0, 'one frontier model is too thin a head, so strong joins it: ' + JSON.stringify(turns));
 });

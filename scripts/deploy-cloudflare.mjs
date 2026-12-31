@@ -33,6 +33,10 @@ function step(n, text) {
   console.log('\n[' + n + '/4] ' + text);
 }
 
+// The build hash /api/hello reports, stamped before the bundle is built so the
+// deployed Worker's answer matches the code that was just deployed.
+execFileSync('node', ['scripts/stamp-build.mjs'], { stdio: ['ignore', 'inherit', 'inherit'] });
+
 /* 1 — authentication */
 
 step(1, 'Checking your Cloudflare login');

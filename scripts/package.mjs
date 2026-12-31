@@ -159,6 +159,11 @@ reconnects to the existing one rather than creating a second.
 rmSync(root + '/dist', { recursive: true, force: true });
 mkdirSync(staging, { recursive: true });
 
+// Stamp the build first: the bundle is what the wizard uploads, so the hash
+// /api/hello reports has to be the one of the code going into it.
+console.log('stamping the build...');
+execFileSync('node', ['scripts/stamp-build.mjs'], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] });
+
 // Build the Worker bundle NOW, so the installer never needs wrangler, esbuild
 // or even npm install to deploy to Cloudflare -- the wizard just uploads this
 // file over the REST API.

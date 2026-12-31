@@ -125,10 +125,12 @@ test('bare auto earns its band from the task: small questions down, long tool wo
   assert.throws(() => resolve(index, 'dynamic', { reasoningEffort: 'high' }), /no provider serves/);
   assert.throws(() => resolve(index, 'auto', { promptTokens: 40 }), /no provider serves/);
   assert.equal(resolve(index, 'prism', { promptTokens: 40 }).candidates[0].model.model_id, 'tiny-1');
-  assert.equal(resolve(index, 'prism:strong', {}).candidates[0].model.model_id, 'big-1');
-  assert.equal(resolve(index, 'prism:low', { promptTokens: 40000 }).candidates[0].model.model_id, 'tiny-1', 'an appended effort is an explicit band choice');
-  assert.equal(resolve(index, 'prism:high', { promptTokens: 10 }).candidates[0].model.model_id, 'big-1');
-  assert.equal(resolve(index, 'prism:medium', {}).candidates[0].model.model_id, 'mid-1');
+  assert.equal(resolve(index, 'prism', { reasoningEffort: 'high', promptTokens: 10 }).candidates[0].model.model_id, 'big-1');
+  assert.equal(resolve(index, 'prism', { reasoningEffort: 'medium', promptTokens: 10 }).candidates[0].model.model_id, 'mid-1');
+  assert.equal(resolve(index, 'prism', { reasoningEffort: 'low', promptTokens: 10 }).candidates[0].model.model_id, 'tiny-1');
+  for (const name of ['prism:strong', 'prism:low', 'prism:high', 'prism:medium', 'prism:frontier']) {
+    assert.throws(() => resolve(index, name, {}), /no provider serves/, name + ' is not a model name');
+  }
 });
 
 test('the retired dynamic names are refused even when a provider carries a model spelled that way', () => {
@@ -153,9 +155,9 @@ test('an unjudged model sits in the mid band: every model belongs to a band', ()
     version: 1, generated_at: '2026-10-19T00:00:00.000Z', aliases: [],
     providers: [{ provider_id: 'p', display_name: 'P', base_url: 'https://x.test', keyless: true, models: [{ model_id: 'untagged-1', free: true }] }]
   });
-  assert.ok(resolve(index, 'prism:mid', {}).candidates.some((c) => c.model.model_id === 'untagged-1'), 'auto:mid includes the unjudged model');
-  assert.throws(() => resolve(index, 'prism:strong', {}), /no provider serves/, 'unjudged is never strong: the empty band resolves to nothing');
-  assert.throws(() => resolve(index, 'prism:small', {}), /no provider serves/, 'unjudged is never small');
+  assert.ok(resolve(index, 'prism', {}).candidates.some((c) => c.model.model_id === 'untagged-1'), 'an unjudged model is reachable for a plain request');
+  assert.ok(resolve(index, 'prism', { profile: 'mid' }).candidates.some((c) => c.model.model_id === 'untagged-1'), 'the mid band includes it');
+  assert.throws(() => resolve(index, 'prism:strong', {}), /no provider serves/, 'and the band spelling is not a name at all');
 });
 
 test('a My model tagged for a band leads that band\'s pool, ahead of the catalog ranking', () => {

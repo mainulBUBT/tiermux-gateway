@@ -6215,7 +6215,7 @@ function isMetaRouter(model) {
 }
 __name(isMetaRouter, "isMetaRouter");
 var ROUTER_PENALTY = 60;
-var AUTO_RE = /^(?:tiermux\/|openrouter\/|gateway\/)?prism(?::([a-z]+))?$/;
+var AUTO_RE = /^(?:tiermux\/|openrouter\/|gateway\/)?prism$/;
 var PROFILES = {
   balanced: { free: 20, tools: 4, recommended: 10, reasoningWanted: 8, reasoningUnwanted: 3, latency: 4, throughput: 0, health: 15, tier: 18, price: 4, context: 10, headroom: 8, freeOnly: false },
   coding: { free: 10, tools: 25, recommended: 15, reasoningWanted: 8, reasoningUnwanted: 0, latency: 3, throughput: 0, health: 20, tier: 24, price: 2, context: 15, headroom: 5, freeOnly: false },
@@ -6279,10 +6279,7 @@ function inferBand(opts = {}) {
 __name(inferBand, "inferBand");
 function autoProfile(name) {
   const s = String(name || "").trim().toLowerCase();
-  const m = AUTO_RE.exec(s);
-  if (!m) return null;
-  if (!m[1]) return "balanced";
-  return Object.prototype.hasOwnProperty.call(PROFILES, m[1]) ? m[1] : null;
+  return AUTO_RE.test(s) ? "balanced" : null;
 }
 __name(autoProfile, "autoProfile");
 var RETIRED_RE = /^(?:(?:tiermux|openrouter|gateway)\/)?(?:auto|fusion|dynamic|default)(?::([a-z]+))?$/;
@@ -6548,11 +6545,12 @@ function resolve(index, requested, opts = {}) {
   let taggedSet = null;
   const named = autoProfile(name);
   if (named) {
-    const bare = named === "balanced" && !/:/.test(name);
-    profile3 = bare ? inferProfile(opts) : named;
+    const chosen = typeof opts.profile === "string" && Object.prototype.hasOwnProperty.call(PROFILES, opts.profile) ? opts.profile : null;
+    const bare = !chosen;
+    profile3 = chosen || inferProfile(opts);
     const strict = !!opts.strictBands && Array.isArray(opts.allowedBands) && opts.allowedBands.length > 0;
     const range = strict ? opts.allowedBands : null;
-    let band = PROFILES[profile3] && PROFILES[profile3].tierOnly || (bare || opts.ownOnly || strict ? inferBand(opts) : null);
+    let band = PROFILES[profile3] && PROFILES[profile3].tierOnly || (!chosen || opts.ownOnly || strict ? inferBand(opts) : null);
     if (band && strict) band = clampBand(band, range);
     const tagged = band ? taggedBandCandidates(index, band, Object.assign({}, opts, { allowedBands: range })) : [];
     let ranked;
@@ -6648,7 +6646,7 @@ function resolve(index, requested, opts = {}) {
   if ((!candidates || !candidates.length) && opts.fallbackAlias) {
     const fbProfile = autoProfile(opts.fallbackAlias);
     if (fbProfile) {
-      profile3 = fbProfile === "balanced" && !/:/.test(opts.fallbackAlias) ? inferProfile(opts) : fbProfile;
+      profile3 = inferProfile(opts);
       candidates = rankAuto(index, opts, profile3);
       via = "fallback:auto";
     } else {
@@ -17325,9 +17323,7 @@ var CLIENT = String.raw`
         '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;color:var(--text);flex:0 0 auto">' +
         '<input type="checkbox" id="hostedMode" style="width:auto;flex:0 0 auto"' + (a.hosted_mode === '1' ? ' checked' : '') + '> Hosted service mode — customers see one model, <code class="inline">prism</code>' +
         '</label>' +
-        '<label style="display:flex;align-items:center;gap:9px;font-size:13.5px;color:var(--text);flex:0 0 auto">' +
-        '<input type="checkbox" id="publicAliases" style="width:auto;flex:0 0 auto"' + (a.public_model_aliases === '1' ? ' checked' : '') + '> Also accept <code class="inline">prism:&lt;profile&gt;</code> spellings from customers' +
-        '</label></div>' +
+        '</div>' +
         '<p class="hint tight">Hosted mode is never turned on by an upgrade: an existing install keeps its setting until you tick it. A fresh hosted deployment usually wants it on together with public signups and hidden upstream names.</p></div></div>';
 
       h += '<div class="panel"><div class="panel-head"><h3>Free plan</h3><span class="eyebrow">rolling 24 hours</span></div><div class="panel-pad" style="padding-top:0">' +
@@ -18681,7 +18677,6 @@ var CLIENT = String.raw`
     on('btnSaveAccess', 'click', function () {
       var pub = document.getElementById('publicSignup');
       var hosted = document.getElementById('hostedMode');
-      var aliases = document.getElementById('publicAliases');
       function capOn(key) {
         var el = document.getElementById('capOn_' + key);
         return el && el.checked ? '1' : '0';
@@ -18691,7 +18686,6 @@ var CLIENT = String.raw`
           site_name: val('siteName'),
           public_signup: pub && pub.checked ? '1' : '0',
           hosted_mode: hosted && hosted.checked ? '1' : '0',
-          public_model_aliases: aliases && aliases.checked ? '1' : '0',
           free_requests_per_day: val('freeRequests'),
           free_tokens_per_day: val('freeTokens'),
           burst_rpm: val('burstRpm'),
@@ -20862,8 +20856,14 @@ async function handleWebhook(store, access, rawBody, signature) {
 }
 __name(handleWebhook, "handleWebhook");
 
+// src/build-info.js
+var BUILD_HASH = "bfabcfa5d4b96f29";
+var BUILD_COMMIT = "9da330c";
+var BUILT_AT = "2026-12-31T08:46:53.655Z";
+
 // src/app.js
 var VERSION = "0.2.0";
+var BUILD = { hash: BUILD_HASH, commit: BUILD_COMMIT, at: BUILT_AT };
 var CODEX_INSTRUCTIONS = `You are Codex, a coding agent running in a terminal-based coding assistant. You are precise, safe, and helpful, and you work directly in the user's workspace.
 
 - Use the tools provided to inspect, edit, and run code. Verify results by running tests or commands rather than assuming they worked.
@@ -20942,7 +20942,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     await next();
   });
   app2.on("HEAD", "/api/hello", (c) => c.body(null, 200));
-  app2.get("/api/hello", (c) => c.json({ ok: true, service: "tiermux-gateway", version: VERSION }));
+  app2.get("/api/hello", (c) => c.json({ ok: true, service: "tiermux-gateway", version: VERSION, build: BUILD }));
   app2.get("/v1/models", async (c) => {
     const store = c.get("store");
     const cfg = await requireConfig(store);
@@ -23789,17 +23789,13 @@ function isHostedCustomer(apiKey) {
   return !!(apiKey && apiKey.hosted && apiKey.user_id);
 }
 __name(isHostedCustomer, "isHostedCustomer");
-var HOSTED_PROFILE_RE = /^prism:[a-z]+$/;
-function hostedModelAllowed(name, access) {
-  const s = String(name || "").trim().toLowerCase();
-  if (s === "prism") return true;
-  if (!access || access.public_model_aliases !== "1") return false;
-  return HOSTED_PROFILE_RE.test(s) && autoProfile(s) !== null;
+function hostedModelAllowed(name) {
+  return String(name || "").trim().toLowerCase() === "prism";
 }
 __name(hostedModelAllowed, "hostedModelAllowed");
 function assertHostedModel(apiKey, name) {
   if (!isHostedCustomer(apiKey)) return;
-  if (hostedModelAllowed(name, apiKey.account && apiKey.account.access)) return;
+  if (hostedModelAllowed(name)) return;
   throw new HttpError(404, "model not found", "model_not_found");
 }
 __name(assertHostedModel, "assertHostedModel");

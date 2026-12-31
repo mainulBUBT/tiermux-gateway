@@ -42,7 +42,7 @@ test('a band whose only rows are meta-routers is empty, and bare prism falls bac
   assert.ok(ids(res.candidates).indexOf('openrouter/free') > 0, 'the router waits behind the direct models');
 });
 
-test('bare prism appends the whole pool as a failover tail; an explicit band keeps its hard filter', () => {
+test('prism appends the whole pool as a failover tail behind its inferred band', () => {
   const index = buildIndex({
     providers: [
       provider('small', [direct('small-1', ['small'])]),
@@ -53,8 +53,8 @@ test('bare prism appends the whole pool as a failover tail; an explicit band kee
   const bare = ids(resolve(index, 'prism', { promptTokens: 40 }).candidates);
   assert.equal(bare[0], 'small-1', 'the inferred band still leads');
   assert.ok(bare.includes('big-1'), 'the whole pool follows as a failover tail');
-  const explicit = ids(resolve(index, 'prism:small', { promptTokens: 40 }).candidates);
-  assert.deepEqual(explicit, ['small-1'], 'an explicit band is a hard filter, not a preference');
+  // The band is never asked for in the model name; such a name is unknown.
+  assert.throws(() => resolve(index, 'prism:small', { promptTokens: 40 }), /no provider serves/);
 });
 
 test('a direct model outranks a meta-router carrying the same band', () => {

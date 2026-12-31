@@ -111,11 +111,11 @@ test('a pair the gateway has barely tried is not starved behind the incumbent', 
 test('a burst fans out instead of stacking on the pair that just took a request', () => {
   resetState();
   const index = buildIndex({ providers: [P('a', [M('x')]), P('b', [M('y')])] });
-  assert.equal(pairOf(resolve(index, 'prism:quality', { providerKeys: new Map() }).candidates[0]), 'a/x');
+  assert.equal(pairOf(resolve(index, 'prism', { providerKeys: new Map(), profile: 'quality' }).candidates[0]), 'a/x');
   // The pair that is answering right now is passed over by the next caller
   // resolving in the same instant -- no usage was recorded yet, only the load.
   noteRequest('a', 'x');
-  assert.equal(pairOf(resolve(index, 'prism:quality', { providerKeys: new Map() }).candidates[0]), 'b/y');
+  assert.equal(pairOf(resolve(index, 'prism', { providerKeys: new Map(), profile: 'quality' }).candidates[0]), 'b/y');
 });
 
 test('the failover tail rotates by fair use inside its band and never out of it', () => {
@@ -131,7 +131,7 @@ test('the failover tail rotates by fair use inside its band and never out of it'
   // back-1 has already carried the last few failures; the tail owes the next
   // attempt to a pair that has not.
   for (let i = 0; i < 3; i++) noteRequest('b', 'back-1');
-  const chain = resolve(index, 'prism:quality', { providerKeys: new Map() }).candidates.map(pairOf);
+  const chain = resolve(index, 'prism', { providerKeys: new Map(), profile: 'quality' }).candidates.map(pairOf);
   assert.equal(chain[0], 'a/front', 'the band order is untouched');
   assert.equal(chain[chain.length - 1], 'b/back-1',
     'the spent backup moved behind the fresh ones instead of being attempt #2 again: ' + JSON.stringify(chain));

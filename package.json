@@ -14,7 +14,9 @@
   "scripts": {
     "dev": "wrangler dev",
     "dev:node": "node node-entry.js",
-    "deploy": "wrangler deploy",
+    "deploy": "node scripts/stamp-build.mjs && wrangler deploy",
+    "stamp": "node scripts/stamp-build.mjs",
+    "build": "node scripts/build-bundle.mjs",
     "start": "node node-entry.js",
     "test": "node --test test/*.test.js",
     "deploy:cloudflare": "node scripts/deploy-cloudflare.mjs",

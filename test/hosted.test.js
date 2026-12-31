@@ -201,15 +201,14 @@ test('a customer may only name prism, and every refusal is the same 404', async 
   assert.equal(hits.length, 0, 'nothing reached an upstream');
 });
 
-test('the profile spellings open only when the operator publishes them', async () => {
+test('a profile spelling is refused whatever the operator publishes', async () => {
   const customer = await newCustomer();
   const before = await post('/v1/chat/completions', { model: 'prism:coding', messages: [{ role: 'user', content: 'hi' }] }, customer.key);
   assert.equal(before.status, 404);
 
   await repo.setSetting(store, 'public_model_aliases', '1');
   const res = await post('/v1/chat/completions', { model: 'prism:coding', messages: [{ role: 'user', content: 'hi' }] }, customer.key);
-  assert.equal(res.status, 200);
-  assert.equal((await res.json()).model, 'prism');
+  assert.equal(res.status, 404, 'the spelling does not exist, published or not');
 });
 
 test('every surface rewrites the model to prism and leaks no upstream detail', async () => {
