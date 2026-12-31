@@ -13822,6 +13822,16 @@ label.field { gap:6px; }
 .page-head h2 { margin:0; font-size:21px; font-weight:650; letter-spacing:-.025em; }
 .page-head .sub { margin:6px 0 0; font-size:13px; color:var(--text-muted); }
 @media (max-width:1100px) { .grid-2 { grid-template-columns:1fr; } }
+
+/* Playground reply stats: one labelled chip per number so "23,339 ms \xB7 663 in
+   \xB7 74 out \xB7 failover 8" reads as time / tokens / attempts instead of a
+   run-on string. */
+.msg-stats { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; padding-top:10px; border-top:1px solid var(--hairline); }
+.msg-stat { display:flex; flex-direction:column; gap:1px; padding:6px 10px; border-radius:9px; background:var(--surface-2);
+  border:1px solid var(--hairline); min-width:0; }
+.msg-stat em { font-style:normal; font-family:var(--mono); font-size:9px; letter-spacing:.12em; text-transform:uppercase; color:var(--text-faint); }
+.msg-stat b { font-weight:500; font-family:var(--mono); font-size:11.5px; color:var(--text); overflow-wrap:anywhere; }
+.msg-reason summary { font-family:var(--mono); font-size:11px; letter-spacing:.02em; }
 `;
 
 // src/panel/client.js
@@ -17358,9 +17368,11 @@ var CLIENT = String.raw`
     if (msgs.length) h += '<div class="chat-thread">';
     msgs.forEach(function (m, i) {
       var err = !!m.error;
-      var meta = m.meta ? ('<div class="chat-meta">' + esc(m.meta) + '</div>') : '';
+      var meta = statsHtml(m.stats);
       var reasoning = (!err && m.reasoning && String(m.reasoning).trim())
-        ? '<details class="msg-reason"><summary>Reasoning</summary><p>' + esc(m.reasoning) + '</p></details>' : '';
+        ? '<details class="msg-reason"><summary>Reasoning' +
+          (m.stats && m.stats.reasonTok != null ? ' · ' + (m.stats.estimated ? '≈ ' : '') + fmt(m.stats.reasonTok) + ' tokens' : '') +
+          '</summary><p>' + esc(m.reasoning) + '</p></details>' : '';
       var attempts = '';
       if (err && m.attempts && m.attempts.length) {
         attempts = '<div class="chat-attempts">' + m.attempts.map(function (a) {
@@ -17410,15 +17422,56 @@ var CLIENT = String.raw`
     return out;
   }
 
+  // A reply's numbers, spelled out: what answered, how long it took, what it
+  // burned and whether anything had to fail first. One dashed string was
+  // unreadable ("23,339 ms · 663 in · 74 out · failover 8" says nothing about
+  // which number is which), so each becomes its own labelled chip.
+  function fmtMs(ms) {
+    return ms >= 1000 ? (Math.round(ms / 100) / 10) + ' s' : Math.round(ms) + ' ms';
+  }
+  function makeStats(pg, usage, ms, reasoningLen) {
+    var d = (usage && usage.completion_tokens_details) || {};
+    var rTok = d.reasoning_tokens != null ? d.reasoning_tokens
+      : (usage && usage.reasoning_tokens != null ? usage.reasoning_tokens : null);
+    if (rTok == null && reasoningLen) rTok = Math.max(1, Math.round(reasoningLen / 4));
+    return {
+      provider: pg && pg.provider, model: pg && pg.model,
+      attempt: pg && pg.attempt, profile: pg && pg.profile,
+      ms: ms, ttft: pg && pg.ttft_ms != null ? pg.ttft_ms : null,
+      inTok: usage && usage.prompt_tokens != null ? usage.prompt_tokens : null,
+      outTok: usage && usage.completion_tokens != null ? usage.completion_tokens : null,
+      reasonTok: rTok, estimated: (rTok != null && (d.reasoning_tokens == null && !(usage && usage.reasoning_tokens != null)))
+    };
+  }
+  function statsHtml(s) {
+    if (!s) return '';
+    var parts = [];
+    function item(label, value) {
+      parts.push('<span class="msg-stat"><em>' + esc(label) + '</em><b>' + esc(value) + '</b></span>');
+    }
+    if (s.model || s.provider) item('Served by', [s.provider, s.model].filter(Boolean).join(' / '));
+    if (s.ms != null) item('Time', fmtMs(s.ms));
+    if (s.ttft != null) item('First token', fmtMs(s.ttft));
+    var tok = [];
+    if (s.inTok != null) tok.push(fmt(s.inTok) + ' in');
+    if (s.outTok != null) tok.push(fmt(s.outTok) + ' out');
+    if (tok.length) item('Tokens', tok.join(' · '));
+    if (s.reasonTok != null) item('Reasoning', (s.estimated ? '≈ ' : '') + fmt(s.reasonTok) + ' tok');
+    if (s.attempt > 1) item('Failover', s.attempt + ' attempts');
+    if (s.profile) item('Profile', s.profile);
+    return '<div class="msg-stats">' + parts.join('') + '</div>';
+  }
+
   // While a streamed answer is arriving, repaint just its bubble in place --
   // a full render per token would rebuild the composer around the typist.
   function paintMsg(idx, m) {
     var textEl = document.querySelector('[data-play-msg="' + idx + '"] .msg-text');
     if (!textEl) { render(); return; }
     var reasoning = (m.reasoning && String(m.reasoning).trim())
-      ? '<details class="msg-reason" open><summary>Reasoning</summary><p>' + esc(m.reasoning) + '</p></details>' : '';
-    textEl.innerHTML = reasoning + esc(m.content || '') +
-      (m.meta ? '<div class="chat-meta">' + esc(m.meta) + '</div>' : '');
+      ? '<details class="msg-reason"' + (m.stats ? '' : ' open') + '><summary>Reasoning' +
+        (m.stats && m.stats.reasonTok != null ? ' · ' + (m.stats.estimated ? '≈ ' : '') + fmt(m.stats.reasonTok) + ' tokens' : '') +
+        '</summary><p>' + esc(m.reasoning) + '</p></details>' : '';
+    textEl.innerHTML = reasoning + esc(m.content || '') + statsHtml(m.stats);
   }
 
   function playSend() {
@@ -17447,10 +17500,8 @@ var CLIENT = String.raw`
     render();
     scrollChat();
     var startedAt = Date.now();
-    function playMetaLine(pg, usage) {
-      return [pg && pg.model ? 'served by ' + pg.model : '', fmt(Date.now() - startedAt) + ' ms',
-        usage ? fmt(usage.prompt_tokens) + ' in · ' + fmt(usage.completion_tokens) + ' out' : '',
-        pg && pg.attempt > 1 ? 'failover ' + pg.attempt : ''].filter(Boolean).join(' · ');
+    function playStats(pg, usage, reasoningLen, ms) {
+      return makeStats(pg, usage, ms != null ? ms : Date.now() - startedAt, reasoningLen);
     }
     // Stick to the bottom only if the reader was there. A reply landing
     // while they are reading history must not yank the thread away — the
@@ -17466,9 +17517,9 @@ var CLIENT = String.raw`
         p.messages.push({
           role: 'assistant', content: String(r.text || '').trim() || '(the model returned an empty answer)',
           reasoning: typeof r.reasoning === 'string' ? r.reasoning : '',
-          meta: [r.model ? 'served by ' + r.model : '', r.ms ? fmt(r.ms) + ' ms' : '',
-            r.usage ? fmt(r.usage.prompt_tokens) + ' in · ' + fmt(r.usage.completion_tokens) + ' out' : '',
-            r.attempt > 1 ? 'failover ' + r.attempt : ''].filter(Boolean).join(' · ')
+          stats: makeStats(
+            { provider: r.provider, model: r.model, attempt: r.attempt, profile: r.profile, ttft_ms: r.ttft_ms },
+            r.usage, r.ms, typeof r.reasoning === 'string' ? r.reasoning.length : 0)
         });
       } else {
         p.messages.push({ role: 'assistant', error: true, content: r.error || 'the request failed', attempts: r.attempts || [] });
@@ -17493,7 +17544,7 @@ var CLIENT = String.raw`
         // Streamed: an assistant bubble goes up now and tokens paint into it
         // as they land — the answer starts in a second instead of arriving
         // whole at the end of a slow generation.
-        var msg = { role: 'assistant', content: '', reasoning: '', meta: '' };
+        var msg = { role: 'assistant', content: '', reasoning: '', stats: null };
         p.messages.push(msg);
         var idx = p.messages.length - 1;
         p.streaming = true;
@@ -17507,7 +17558,7 @@ var CLIENT = String.raw`
           return reader.read().then(function (r) {
             if (r.done) {
               msg.content = String(msg.content || '').trim() || '(the model returned an empty answer)';
-              msg.meta = playMetaLine(pg, usage);
+              msg.stats = playStats(pg, usage, (msg.reasoning || '').length);
               afterMsg();
               return;
             }
@@ -17532,7 +17583,7 @@ var CLIENT = String.raw`
             var now = Date.now();
             if (now - lastPaint > 90) {
               lastPaint = now;
-              msg.meta = playMetaLine(pg, usage);
+              msg.stats = playStats(pg, usage, (msg.reasoning || '').length);
               paintMsg(idx, msg);
               if (p.atBottom !== false) scrollChat();
             }
@@ -21369,9 +21420,9 @@ async function handleWebhook(store, access, rawBody, signature) {
 __name(handleWebhook, "handleWebhook");
 
 // src/build-info.js
-var BUILD_HASH = "33a2aceb4935c4e9";
-var BUILD_COMMIT = "5626125";
-var BUILT_AT = "2026-12-31T10:44:07.052Z";
+var BUILD_HASH = "178f02e299a2f4c8";
+var BUILD_COMMIT = "da6d601";
+var BUILT_AT = "2026-12-31T11:03:21.275Z";
 
 // src/app.js
 var VERSION = "0.2.0";
@@ -22674,7 +22725,17 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
       const finalized = finalizeOpenAIStream(result.body, { forwardUsage: true, model: null, onEnd: /* @__PURE__ */ __name(() => {
       }, "onEnd") });
       const metaEvent = new TextEncoder().encode("data: " + JSON.stringify({
-        playground: { requested: model, model: meta.model_id || null, provider: meta.provider_id || null, attempt: meta.attempt || 1 }
+        playground: {
+          requested: model,
+          model: meta.model_id || null,
+          provider: meta.provider_id || null,
+          attempt: meta.attempt || 1,
+          tier: meta.tier || null,
+          profile: meta.profile || null,
+          // Time to first token for this attempt — for a stream, `latency_ms`
+          // is measured when the first meaningful byte arrives.
+          ttft_ms: meta.latency_ms != null ? meta.latency_ms : null
+        }
       }) + "\n\n");
       const withMeta = new TransformStream({
         start(controller) {
@@ -22704,6 +22765,10 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
         provider: meta.provider_id || null,
         tier: meta.tier || null,
         ms: clockNow() - started,
+        // Time to first token is not measurable on a non-streaming call; the
+        // whole first-byte wait is all we can report, so say so honestly.
+        ttft_ms: null,
+        profile: meta.profile || null,
         // 1 means the first provider answered, 2 that one had to fail first.
         attempt: meta.attempt || 1,
         usage: result.json && result.json.usage || null,

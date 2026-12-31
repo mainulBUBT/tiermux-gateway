@@ -1285,4 +1285,14 @@ label.field { gap:6px; }
 .page-head h2 { margin:0; font-size:21px; font-weight:650; letter-spacing:-.025em; }
 .page-head .sub { margin:6px 0 0; font-size:13px; color:var(--text-muted); }
 @media (max-width:1100px) { .grid-2 { grid-template-columns:1fr; } }
+
+/* Playground reply stats: one labelled chip per number so "23,339 ms · 663 in
+   · 74 out · failover 8" reads as time / tokens / attempts instead of a
+   run-on string. */
+.msg-stats { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; padding-top:10px; border-top:1px solid var(--hairline); }
+.msg-stat { display:flex; flex-direction:column; gap:1px; padding:6px 10px; border-radius:9px; background:var(--surface-2);
+  border:1px solid var(--hairline); min-width:0; }
+.msg-stat em { font-style:normal; font-family:var(--mono); font-size:9px; letter-spacing:.12em; text-transform:uppercase; color:var(--text-faint); }
+.msg-stat b { font-weight:500; font-family:var(--mono); font-size:11.5px; color:var(--text); overflow-wrap:anywhere; }
+.msg-reason summary { font-family:var(--mono); font-size:11px; letter-spacing:.02em; }
 `;

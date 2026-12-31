@@ -1664,7 +1664,13 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
       logPlayground(200, meta, null, null, true);
       const finalized = finalizeOpenAIStream(result.body, { forwardUsage: true, model: null, onEnd: () => {} });
       const metaEvent = new TextEncoder().encode('data: ' + JSON.stringify({
-        playground: { requested: model, model: meta.model_id || null, provider: meta.provider_id || null, attempt: meta.attempt || 1 }
+        playground: {
+          requested: model, model: meta.model_id || null, provider: meta.provider_id || null,
+          attempt: meta.attempt || 1, tier: meta.tier || null, profile: meta.profile || null,
+          // Time to first token for this attempt — for a stream, `latency_ms`
+          // is measured when the first meaningful byte arrives.
+          ttft_ms: meta.latency_ms != null ? meta.latency_ms : null
+        }
       }) + '\n\n');
       const withMeta = new TransformStream({
         start(controller) { controller.enqueue(metaEvent); },
@@ -1694,6 +1700,10 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
         provider: meta.provider_id || null,
         tier: meta.tier || null,
         ms: clockNow() - started,
+        // Time to first token is not measurable on a non-streaming call; the
+        // whole first-byte wait is all we can report, so say so honestly.
+        ttft_ms: null,
+        profile: meta.profile || null,
         // 1 means the first provider answered, 2 that one had to fail first.
         attempt: meta.attempt || 1,
         usage: (result.json && result.json.usage) || null,

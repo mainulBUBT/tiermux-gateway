@@ -3711,7 +3711,8 @@ test('the Playground streams its answer and names the pair that answered', async
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type') || '', /text\/event-stream/, 'a stream-capable provider answers as a stream, token by token');
   const text = await res.text();
-  assert.match(text, /"playground":\{"requested":"mock-1","model":"mock-1","provider":"primary","attempt":1\}/, 'the meta event names the pair that answered');
+  assert.match(text, /"playground":\{[^}]*"requested":"mock-1"[^}]*"provider":"primary"[^}]*"attempt":1[^}]*\}/, 'the meta event names the pair that answered');
+  assert.match(text, /"ttft_ms":/, 'the meta event carries the first-token time the panel shows');
   assert.match(text, /"content":"po"/, 'the first token chunk reaches the panel');
   assert.match(text, /"content":"ng"/, 'the second token chunk reaches the panel');
   assert.match(text, /"prompt_tokens":4/, 'usage on a streamed answer is forwarded for the meta line');
