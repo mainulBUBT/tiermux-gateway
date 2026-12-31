@@ -11,7 +11,7 @@ import { Hono } from 'hono';
 
 import { migrate } from './store/migrate.js';
 import * as repo from './store/repo.js';
-import { loadConfig, normalizeModelKey } from './config.js';
+import { loadConfig, normalizeModelKey, resetConfigCache } from './config.js';
 import { buildIndex, matchPatterns, rankAuto, resolve as resolveRoute, isReachable, tierOf, isOrdered, autoProfile, TIERS, isFreeModel, freeSourceOf } from './router.js';
 import { parseBandRules, parseQualityMap, effectiveBand, suggestBandFor } from './bands.js';
 import { execute, UpstreamError, AllCandidatesFailedError } from './inference.js';
@@ -43,6 +43,7 @@ import { priceUsage } from './lib/cost.js';
 import { createWalletAuthorizer } from './lib/credits.js';
 import { withCustomProviders, parseCustomProviders, normalizeCustomProvider, discoverModelInfo, splitModelIds, normalizeDeclined, MAX_CUSTOM_PROVIDERS, parseCustomModels, normalizeCustomModel, pickedModelRow, MAX_CUSTOM_MODELS } from './custom.js';
 import { knownProviders, knownModelRows, enrichWithKnown, applyKnownSnapshot, buildKnownSnapshot, knownCounts, sameModelPairsFor, DEFAULT_CATALOG_URL } from './known.js';
+import { catalogConfig, modelsUrlFor } from './catalog-config.js';
 import * as kiroUp from './providers/kiro.js';
 import * as qoderUp from './providers/qoder.js';
 import { setTokenPersister, ensureAccountAccess } from './tokens.js';
@@ -2632,6 +2633,35 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     return c.json({ ok: true, enabled: !inner.has(model) });
   });
 
+  // Bulk switch: one call for a whole provider's model list or for a multi-
+  // selection in the Models tab. `on` says the target state, so a row that is
+  // already on is left alone rather than flipped.
+  app.post('/panel/api/models/toggle-batch', async (c) => {
+    const store = c.get('store');
+    const body = await c.req.json().catch(() => ({}));
+    const pairs = Array.isArray(body.pairs) ? body.pairs : [];
+    if (!pairs.length) return c.json({ error: 'pairs is required' }, 400);
+    const on = body.on === true || body.on === '1' || body.on === 'true';
+    const settings = await repo.getSettings(store);
+    const off = disabledModelMap(settings);
+    let changed = 0;
+    for (const pair of pairs) {
+      const pid = String(Array.isArray(pair) ? pair[0] : (pair && pair.provider) || '').trim();
+      const mid = String(Array.isArray(pair) ? pair[1] : (pair && pair.model) || '').trim();
+      if (!pid || !mid) continue;
+      const inner = off.get(pid) || new Set();
+      const isOff = inner.has(mid);
+      if (on && isOff) { inner.delete(mid); changed++; }
+      else if (!on && !isOff) { inner.add(mid); changed++; }
+      else continue;
+      if (inner.size) off.set(pid, inner); else off.delete(pid);
+    }
+    if (!changed) return c.json({ ok: true, changed: 0, on });
+    await repo.setSetting(store, 'disabled_models', JSON.stringify([...off].flatMap(([p, ms]) => [...ms].map((m) => [p, m]))));
+    bump('models');
+    return c.json({ ok: true, changed, on });
+  });
+
   app.post('/panel/api/keys/revoke-all', async (c) => {
     const store = c.get('store');
     let n = 0;
@@ -3708,28 +3738,71 @@ export async function syncCatalog(store, rawUrl) {
   if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
     throw new CatalogSyncError('Catalog URL must be a valid http(s) URL', 400);
   }
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 20000);
-  let res;
-  try {
-    res = await fetch(url.href, { headers: { accept: 'application/json' }, signal: ctl.signal });
-  } catch (err) {
-    throw new CatalogSyncError('Could not fetch the catalog: ' + (err && err.message ? err.message : String(err)), 502);
-  } finally {
-    clearTimeout(timer);
+
+  const getJson = async (target, label) => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
+    let res;
+    try {
+      res = await fetch(target, { headers: { accept: 'application/json' }, signal: ctl.signal });
+    } catch (err) {
+      throw new CatalogSyncError('Could not fetch the ' + label + ': ' + (err && err.message ? err.message : String(err)), 502);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) throw new CatalogSyncError('The ' + label + ' answered HTTP ' + res.status, 502);
+    try { return await res.json(); } catch { throw new CatalogSyncError('The ' + label + ' did not return JSON', 502); }
+  };
+
+  const raw = await getJson(url.href, 'catalog');
+  const providersList = raw && Array.isArray(raw.providers) ? raw.providers : null;
+  if (!providersList) throw new CatalogSyncError('Catalog carried no providers array', 400);
+
+  // Two shapes. /catalog nests each provider's models. /providers is one row
+  // per service, with /models as its sibling for the model rows — a provider
+  // carries no models array there, so the sibling document is what says which
+  // models belong to which service.
+  let modelsList = null;
+  const nested = providersList.some((p) => p && Array.isArray(p.models));
+  if (!nested) {
+    const modelsRaw = await getJson(modelsUrlFor(url.href), 'model list');
+    modelsList = modelsRaw && Array.isArray(modelsRaw.models) ? modelsRaw.models : null;
+    if (!modelsList) throw new CatalogSyncError('The model list carried no models array', 400);
   }
-  if (!res.ok) throw new CatalogSyncError('Catalog answered HTTP ' + res.status, 502);
-  let raw;
-  try { raw = await res.json(); } catch { throw new CatalogSyncError('Catalog did not return JSON', 502); }
-  const list = raw && Array.isArray(raw.providers) ? raw.providers : null;
-  if (!list) throw new CatalogSyncError('Catalog carried no providers array', 400);
-  const built = buildKnownSnapshot(list);
-  const providerTotal = Object.keys(built.providers).length;
-  if (!providerTotal) {
+  const merged = modelsList
+    ? providersList.map((p) => ({
+        ...p,
+        models: modelsList.filter((m) => m && String(m.provider_id) === String(p.provider_id))
+      }))
+    : providersList;
+
+  const built = buildKnownSnapshot(merged);
+  const configured = catalogConfig(providersList, modelsList);
+  if (!configured.length) {
     throw new CatalogSyncError('Catalog carried no usable providers (every entry needs a base URL and at least one model)', 400);
   }
-  const modelTotal = Object.values(built.providers).reduce((n, p) => n + Object.keys(p.models).length, 0);
+  const providerTotal = configured.length;
+  const modelTotal = configured.reduce((n, p) => n + p.models.length, 0);
   const syncedAt = new Date().toISOString();
+
+  // The stored config is what the Services tab lists and what inference routes
+  // over: rewrite its providers from the catalog, keeping the operator's own
+  // aliases and their services (those live in settings.custom_providers, in
+  // front of this list). A provider that carries no models right now is kept
+  // rather than dropped, so the Services tab shows the catalog's whole list.
+  const keepAliases = [];
+  try {
+    const current = await repo.getConfig(store);
+    if (current && Array.isArray(current.aliases)) keepAliases.push(...current.aliases);
+  } catch (_) { /* a missing config row is replaced anyway */ }
+  await repo.putConfig(store, {
+    version: 1,
+    generated_at: syncedAt,
+    providers: configured,
+    aliases: keepAliases
+  });
+  resetConfigCache();
+
   await repo.setSetting(store, 'catalog_snapshot', JSON.stringify(built.providers));
   await repo.setSetting(store, 'catalog_url', url.href);
   await repo.setSetting(store, 'catalog_synced_at', syncedAt);
@@ -3739,8 +3812,10 @@ export async function syncCatalog(store, rawUrl) {
   const { list: routeList, joined } = autoJoinRoutes(settings);
   if (joined.length) {
     await repo.setSetting(store, 'routes', JSON.stringify(routeList));
-    bump('catalog');
   }
+  bump('catalog');
+  bump('providers');
+  bump('models');
   return {
     ok: true, source: url.href, synced_at: syncedAt,
     providers: providerTotal, models: modelTotal,

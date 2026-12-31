@@ -85,12 +85,14 @@ export function validateConfig(body) {
         tier_source: m.tier_source || (Array.isArray(m.tags) && m.tags.length ? 'catalog' : 'unknown')
       });
     }
-  // A provider with zero usable models is dropped rather than rejected: the
-  // rest of the catalog is still perfectly serviceable. `api` is the wire
-  // protocol the executor addresses this service with -- 'openai' unless the
-  // catalog explicitly says 'anthropic', 'kiro' or 'qoder' (the account
-  // upstreams; see providers/kiro.js and providers/qoder.js).
-  if (models.length) providers.push({ ...p, api: p.api === 'anthropic' || p.api === 'kiro' || p.api === 'qoder' ? p.api : 'openai', models });
+  // A provider keeps its row even with zero models: the catalog publishes
+  // services that currently carry none (and a model can be switched off to
+  // zero), and the Services tab lists every service it publishes. It simply
+  // has nothing to route until a model is on. `api` is the wire protocol the
+  // executor addresses this service with -- 'openai' unless the catalog
+  // explicitly says 'anthropic', 'kiro' or 'qoder' (the account upstreams;
+  // see providers/kiro.js and providers/qoder.js).
+  providers.push({ ...p, api: p.api === 'anthropic' || p.api === 'kiro' || p.api === 'qoder' ? p.api : 'openai', models });
   }
   // An EMPTY catalog is valid: this gateway ships without one, and an operator
   // with no services yet still reaches a working panel to add them in. What is

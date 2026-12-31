@@ -4727,6 +4727,10 @@ __name(capacitySince, "capacitySince");
 
 // src/config.js
 var memo = { cfg: null, at: 0 };
+function resetConfigCache() {
+  memo = { cfg: null, at: 0 };
+}
+__name(resetConfigCache, "resetConfigCache");
 function seedConfig() {
   return validateConfig({
     version: 1,
@@ -4777,7 +4781,7 @@ function validateConfig(body) {
         tier_source: m.tier_source || (Array.isArray(m.tags) && m.tags.length ? "catalog" : "unknown")
       });
     }
-    if (models.length) providers2.push({ ...p, api: p.api === "anthropic" || p.api === "kiro" || p.api === "qoder" ? p.api : "openai", models });
+    providers2.push({ ...p, api: p.api === "anthropic" || p.api === "kiro" || p.api === "qoder" ? p.api : "openai", models });
   }
   if (!providers2.length && body.allow_empty !== true) throw new Error("config contains no usable providers");
   const aliases = [];
@@ -10719,19 +10723,19 @@ function quotaHeaders(res) {
   const out = {};
   if (!res || !res.headers) return out;
   const h = /* @__PURE__ */ __name((n) => res.headers.get(n), "h");
-  const num2 = /* @__PURE__ */ __name((n) => {
+  const num3 = /* @__PURE__ */ __name((n) => {
     const v = h(n);
     if (v === null || v === "") return null;
     const x = Number(v);
     return Number.isFinite(x) ? x : null;
   }, "num");
-  const lr = num2("x-ratelimit-limit-requests");
+  const lr = num3("x-ratelimit-limit-requests");
   if (lr !== null) out.limit_requests = lr;
-  const rr = num2("x-ratelimit-remaining-requests");
+  const rr = num3("x-ratelimit-remaining-requests");
   if (rr !== null) out.remaining_requests = rr;
-  const lt = num2("x-ratelimit-limit-tokens");
+  const lt = num3("x-ratelimit-limit-tokens");
   if (lt !== null) out.limit_tokens = lt;
-  const rt = num2("x-ratelimit-remaining-tokens");
+  const rt = num3("x-ratelimit-remaining-tokens");
   if (rt !== null) out.remaining_tokens = rt;
   const reset = h("x-ratelimit-reset-requests") || h("x-ratelimit-reset-tokens") || h("x-ratelimit-reset");
   if (reset) {
@@ -11563,7 +11567,7 @@ function withCustomProviders(cfg, settings) {
 __name(withCustomProviders, "withCustomProviders");
 function pickedModelRow(provider, model_id, info3) {
   const said = info3 && typeof info3 === "object" ? info3 : {};
-  const num2 = /* @__PURE__ */ __name((v) => {
+  const num3 = /* @__PURE__ */ __name((v) => {
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? n : 0;
   }, "num");
@@ -11576,11 +11580,11 @@ function pickedModelRow(provider, model_id, info3) {
     tools: !!said.tools,
     vision: !!said.vision,
     reasoning: !!said.reasoning,
-    context_window: Math.round(num2(said.context_window)),
-    input_price: num2(said.input_price),
-    output_price: num2(said.output_price),
-    rpm: num2(said.rpm),
-    rpd: num2(said.rpd),
+    context_window: Math.round(num3(said.context_window)),
+    input_price: num3(said.input_price),
+    output_price: num3(said.output_price),
+    rpm: num3(said.rpm),
+    rpd: num3(said.rpd),
     recommended: false,
     // The band is the service's: this row was picked from the endpoint's list
     // without a band of its own.
@@ -12139,7 +12143,7 @@ __name(createWalletAuthorizer, "createWalletAuthorizer");
 var known_default = { generated_at: "2026-12-13T03:56:33.058Z", source: "https://tiermux.cv/catalog", providers: { agnes: { name: "Agnes", api: "https://apihub.agnes-ai.com/v1", models: { "agnes-2.0-flash": { n: "Agnes 2.0 Flash", i: 0.03, o: 0.15, c: 256e3, v: 1, t: 1, r: 1 }, "agnes-2.5-flash": { n: "Agnes 2.5 Flash", i: 0.03, o: 0.15, c: 524288, v: 1, t: 1, r: 1 } } }, aihubmix: { name: "AIHubMix", api: "https://aihubmix.com/v1", models: { "coding-glm-5.3-free": { n: "Coding GLM 5.3", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "dots-3-note-preview-free": { n: "Dots3 Note Preview", i: 0, o: 0, c: 524288, v: 1, t: 1, r: 1 }, "nemotron-3.5-lightning-free": { n: "Nemotron 3.5 Lightning", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "coding-glm-5.2-free": { n: "Coding GLM 5.2", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "coding-kimi-k3-free": { n: "Coding Kimi K3", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "nemotron-3-nano-omni-30b-a3b-reasoning-free": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "nemotron-3-ultra-550b-a55b-free": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "north-mini-code-free": { n: "North Mini Code", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "gemma-4-31b-it-free": { n: "Gemma 4 31B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "gemma-4-26b-a4b-it-free": { n: "Gemma 4 26B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "coding-minimax-m3-free": { n: "Coding MiniMax M3", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "coding-glm-5.1-free": { n: "Coding GLM 5.1", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "coding-minimax-m2.7-free": { n: "Coding MiniMax M2.7", i: 0, o: 0, c: 204800, t: 1, r: 1 }, "coding-glm-5-free": { n: "Coding GLM 5", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "coding-glm-5-turbo-free": { n: "Coding GLM 5 Turbo", i: 0, o: 0, c: 204800, t: 1, r: 1 }, "coding-minimax-m2.5-free": { n: "Coding MiniMax M2.5", i: 0, o: 0, c: 204800, t: 1, r: 1 }, "glm-4.7-flash-free": { n: "GLM 4.7 Flash", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "coding-glm-4.7-free": { n: "Coding GLM 4.7", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "k2.6-code-preview-free": { n: "K2.6 Code Preview", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen3.6-plus-preview-free": { n: "Qwen3.6 Plus Preview", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "coding-minimax-m2.1-free": { n: "Coding MiniMax M2.1", i: 0, o: 0, c: 204800, t: 1, r: 1 }, "kimi-for-coding-free": { n: "Kimi For Coding", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "coding-glm-4.6-free": { n: "Coding GLM 4.6", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "coding-minimax-m2-free": { n: "Coding MiniMax M2", i: 0, o: 0, c: 204800, t: 1, r: 1 }, "mimo-v2-flash-free": { n: "MiMo V2 Flash", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "agents-a1-free": { n: "Agents A1", i: 0, o: 0, c: 262144, v: 1, t: 1 }, "intern-s2-free": { n: "Intern S2 Preview", i: 0, o: 0, c: 262144, v: 1, t: 1 }, "xiaomi-mimo-v2.6-pro-free": { n: "Xiaomi Mimo V2.6 Pro Free", i: 0.435, o: 0.87, c: 1048576, v: 1, t: 1, r: 1 }, "xiaomi-mimo-v2.6-flash-free": { n: "Xiaomi Mimo V2.6 Flash Free", i: 0.155, o: 0.31, c: 1048576, v: 1, t: 1, r: 1 }, "coding-glm-5.3-flash-free": { n: "Coding GLM 5.3 Flash Free", i: 0.15, o: 0.5, c: 1e6, v: 1, t: 1, r: 1 }, "flint-v1.0-free": { n: "Flint V1.0", i: 0, o: 0, c: 262144, t: 1 }, "nemotron-3.5-super-vl-free": { n: "Nemotron 3.5 Super VL", i: 0.1, o: 0.4, c: 1e6, v: 1, t: 1, r: 1 }, "ernie-5.5-flash-preview-free": { n: "ERNIE 5.5 Flash Preview", i: 0.28, o: 1.13, c: 1024e3, t: 1 }, "particle-1-free": { n: "Particle-1", i: 0.05, o: 0.5, c: 1048576, t: 1 }, "coding-glm-5.4-free": { n: "Coding GLM 5.4 Free", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "flint-v1.1-free": { n: "Flint V1.1 Free", i: 0, o: 0 }, "flint-latest-free": { n: "Recursive: Flint Latest (free)", i: 0, o: 0, c: 262144 } } }, aionlabs: { name: "Aion Labs", api: "https://api.aionlabs.ai/v1", models: { "aion-labs/aion-2.0": { n: "Aion 2.0", i: 0.8, o: 1.6, c: 131072, t: 1, r: 1 }, "aion-labs/aion-3.0": { n: "Aion 3.0", i: 3, o: 6, c: 131072, t: 1, r: 1 }, "aion-labs/aion-3.0-mini": { n: "Aion 3.0 Mini", i: 0.7, o: 1.4, c: 131072, t: 1, r: 1 }, "aion-labs/aion-rp-llama-3.1-8b": { n: "Aion-RP 1.0 (8B)", i: 0.8, o: 1.6, c: 32768, t: 1 } } }, airforce: { name: "Api.Airforce", api: "https://api.airforce/v1", models: { "mistral-code-latest": { n: "Mistral Code Latest", i: 0.2, o: 0.2, c: 256e3, t: 1 }, "voxtral-small-latest": { n: "Voxtral Small Latest", i: 0.2, o: 0.2, c: 32e3, v: 1, t: 1 }, "open-mistral-nemo": { n: "Mistral Nemo", i: 0.2, o: 0.2, c: 128e3, t: 1 }, "ministral-14b-2512": { n: "Ministral 3 14B 2512", i: 0.2, o: 0.2, c: 256e3, v: 1, t: 1 }, "mistral-large-2512": { n: "Mistral Large 3", i: 0.2, o: 0.2, c: 256e3, v: 1, t: 1 }, "voxtral-small-2507": { n: "Voxtral Small 2507", i: 0.2, o: 0.2, c: 32e3, v: 1, t: 1 }, "ministral-14b-latest": { n: "Ministral 3 14B", i: 0.2, o: 0.2, c: 256e3, v: 1, t: 1 }, "gpt-oss-20b": { n: "GPT-OSS 20B", i: 0.07, o: 0.21, c: 131072, t: 1, r: 1 }, "ministral-8b-latest": { n: "Ministral 3 8B", i: 0.16, o: 0.16, c: 256e3, v: 1, t: 1 }, "open-mistral-nemo-2407": { n: "Mistral Nemo (12B)", i: 0.2, o: 0.2, c: 128e3, t: 1 }, "ministral-8b-2512": { n: "Ministral 3 8B", i: 0.16, o: 0.16, c: 256e3, v: 1, t: 1 }, "kimi-k2.7-code": { n: "Kimi K2.7 Code", i: 0.58, o: 2.4, c: 262144, v: 1, t: 1, r: 1 }, "codestral-latest": { n: "Codestral Latest", i: 0.2, o: 0.2, c: 32e3, t: 1 }, "codestral-2508": { n: "Codestral", i: 0.2, o: 0.2, c: 256e3, t: 1 }, "mistral-large-latest": { n: "Mistral Large Latest", i: 0.2, o: 0.2, c: 256e3, v: 1, t: 1 } } }, amd: { name: "AMD Developer Cloud", api: "https://cloud.amd.com/api/v1", models: { "deepseek-v4.1-flash": { n: "DeepSeek V4.1 Flash", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "deepseek-v4-flash-0731": { n: "DeepSeek V4 Flash 0731", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "qwen3.8-27b": { n: "Qwen3.8 27B", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "qwen3.8-flash-next": { n: "Qwen3.8 Flash Next", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "glm-5.3-flash": { n: "GLM 5.3 Flash", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "mimo-v2.6-flash": { n: "MiMo V2.6 Flash", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "gemma-4-31b-it": { n: "Gemma 4 31B", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "minicpm-v-4.7-35b-a3b": { n: "MiniCPM-V 4.7 35B-A3B", i: 0, o: 0, c: 256e3, v: 1, t: 1 }, "minicpm-v-4.7-1b": { n: "MiniCPM-V 4.7 1B", i: 0, o: 0, c: 256e3, v: 1, t: 1 }, "minicpm5-2b": { n: "MiniCPM5 2B", i: 0, o: 0, c: 128e3, t: 1 } } }, bazaarlink: { name: "BazaarLink", api: "https://api.bazaarlink.ai/v1", models: { "qwen/qwen3.7-flash:free": { n: "Qwen3.7 Flash", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "deepseek/deepseek-v4-flash-0731free:free": { n: "DeepSeek V4 Flash 0731", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "auto:free": { n: "Auto Router", i: 0, o: 0, c: 2e6, t: 1 }, "nemotron-3.5-lightning-free": { n: "Nemotron 3.5 Lightning", i: 0.07, o: 0.2, c: 1e6, t: 1, r: 1 }, "glyph-cluster": { n: "Glyph Cluster", i: 0, o: 0, c: 256e3, t: 1 }, "nvidia/nemotron-3.5-lightning-free:free": { n: "Nemotron 3.5 Lightning", i: 0.07, o: 0.2, c: 1e6, t: 1, r: 1 }, "stealth/glyph-cluster:free": { n: "Glyph Cluster", i: 0, o: 0, c: 256e3, t: 1 }, "deepseek/deepseek-flash-free:free": { n: "DeepSeek Flash Free (free)", i: 0.02, o: 0.2, c: 1048576 }, "beam-contributor": { n: "Beam Contributor", i: 0, o: 0, c: 1048576 }, "reflection/beam-contributor:free": { n: "Beam Contributor (free)", i: 0, o: 0, c: 1048576 } } }, cerebras: { name: "Cerebras", api: "https://api.cerebras.ai/v1", models: { "gpt-oss-120b": { n: "GPT-OSS 120B", i: 0.35, o: 0.75, c: 131072, t: 1, r: 1 }, "gemma-4-31b": { n: "Gemma 4 31B", i: 0.99, o: 1.49, c: 131072, v: 1, t: 1, r: 1 } } }, chatanywhere: { name: "ChatAnywhere", api: "https://api.chatanywhere.org/v1", models: { "gpt-3.5-turbo": { n: "GPT-3.5 Turbo", i: 0.5, o: 1.5, c: 16385, t: 1 }, "gpt-4o": { n: "GPT-4o", i: 2.5, o: 10, c: 128e3, v: 1, t: 1 }, "gpt-4o-mini": { n: "GPT-4o Mini", i: 0.15, o: 0.6, c: 128e3, v: 1, t: 1 }, "gpt-4.1": { n: "GPT-4.1", i: 2, o: 8, c: 1047576, v: 1, t: 1 }, "gpt-4.1-mini": { n: "GPT-4.1 Mini", i: 0.4, o: 1.6, c: 1047576, v: 1, t: 1 }, "gpt-4.1-nano": { n: "GPT-4.1 Nano", i: 0.1, o: 0.4, c: 1047576, v: 1, t: 1 }, "gpt-5": { n: "GPT-5", i: 1.25, o: 10, c: 4e5, v: 1, t: 1, r: 1 }, "gpt-5-mini": { n: "GPT-5 Mini", i: 0.25, o: 2, c: 4e5, v: 1, t: 1, r: 1 }, "gpt-5-nano": { n: "GPT-5 Nano", i: 0.05, o: 0.4, c: 4e5, v: 1, t: 1, r: 1 }, "deepseek-v3.2": { n: "DeepSeek V3.2 Preview", i: 0.17, o: 0.25, c: 128e3, t: 1, r: 1 }, "deepseek-v4-flash": { n: "DeepSeek V4 Flash", i: 0.17, o: 0.5, c: 128e3, t: 1, r: 1 }, "deepseek-v4-pro": { n: "DeepSeek V4 Pro", i: 0.63, o: 1.88, c: 128e3, t: 1, r: 1 }, "deepseek-r1": { n: "DeepSeek R1", i: 0.55, o: 2.19, c: 128e3, t: 1, r: 1 }, "gpt-5.4-mini": { n: "GPT-5.4 Mini", i: 0.75, o: 4.5, c: 4e5, v: 1, t: 1, r: 1 }, "gpt-5.4-nano": { n: "GPT-5.4 Nano", i: 0.2, o: 1.25, c: 4e5, v: 1, t: 1, r: 1 } } }, cloudflare: { name: "Cloudflare", api: "https://api.cloudflare.com/client/v4/accounts/<id>/ai/v1", models: { "@cf/qwen/qwen2.5-coder-32b-instruct": { n: "Qwen2.5 Coder 32B Instruct", i: 0.66, o: 1, c: 32768, t: 1 }, "@cf/zai-org/glm-5.2": { n: "GLM 5.2", i: 1.4, o: 4.4, c: 262144, t: 1, r: 1 }, "@cf/moonshotai/kimi-k2.7-code": { n: "Kimi K2.7 Code", i: 0.95, o: 4, c: 262144, v: 1, t: 1, r: 1 }, "@cf/openai/gpt-oss-120b": { n: "GPT-OSS 120B", i: 0.35, o: 0.75, c: 131072, t: 1, r: 1 }, "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": { n: "DeepSeek R1 Distill Qwen 32B", i: 0.497, o: 4.881, c: 8e4, t: 1, r: 1 }, "@cf/moonshotai/kimi-k2.6": { n: "Kimi K2.6", i: 0.95, o: 4, c: 262144, v: 1, t: 1, r: 1 }, "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { n: "Llama 3.3 70B Instruct FP8 Fast", i: 0.293, o: 2.253, c: 24e3, t: 1 }, "@cf/qwen/qwen3-30b-a3b-fp8": { n: "Qwen3 30B A3B FP8", i: 0.051, o: 0.335, c: 32768, t: 1, r: 1 } } }, cohere: { name: "Cohere", api: "https://api.cohere.ai/compatibility/v1", models: { "command-a-plus-05-2026": { n: "Command A+ 218B", i: 2.5, o: 10, c: 128e3, v: 1, t: 1, r: 1 }, "command-a-03-2025": { n: "Command A 111B", i: 2.5, o: 10, c: 256e3, t: 1 }, "command-a-vision-07-2025": { n: "Command A Vision", i: 2.5, o: 10, c: 128e3, v: 1, t: 1 }, "command-a-reasoning-08-2025": { n: "Command A Reasoning", i: 2.5, o: 10, c: 256e3, t: 1, r: 1 }, "c4ai-aya-vision-32b": { n: "C4ai Aya Vision 32B", i: 0, o: 0, c: 16e3, v: 1, t: 1 }, "command-r7b-arabic-02-2025": { n: "Command R7b Arabic 02 2025", i: 0, o: 0, c: 128e3, t: 1 }, "north-mini-code-1.0": { n: "North Mini Code 1 0", i: 0, o: 0, c: 256e3, t: 1, r: 1 } } }, dreamprompting: { name: "DreamPrompting", api: "https://dreamprompting.com/api/v1", models: { "cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast": { n: "Llama 3.3 70B Instruct FP8 Fast", i: 0, o: 0, c: 24e3, t: 1 }, "cloudflare/@cf/openai/gpt-oss-120b": { n: "GPT-OSS 120B", i: 0, o: 0, c: 128e3, t: 1, r: 1 }, auto: { n: "Auto Router", i: 0, o: 0, c: 287e3, v: 1, t: 1 }, "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0.65, o: 3.25, c: 512288, t: 1 }, "openrouter/nvidia/nemotron-3.5-lightning:free": { n: "Nemotron 3.5 Lightning", i: 0.07, o: 0.2, c: 262144, t: 1 } } }, experientiallabs: { name: "Experiential Labs", api: "https://api.experientiallabs.ai/v1", models: { "jev-latest": { n: "Jev", i: 0.042, o: 0, c: 32e3, t: 1, r: 1 }, "gpt-6-luna": { n: "GPT-6 Luna", i: 0.1, o: 0.5, c: 105e4, v: 1, t: 1, r: 1 }, clef: { n: "Clef 27B", i: 0, o: 0, c: 131072, t: 1 }, "gpt-6-luna-decisions": { n: "GPT-6 Luna Decisions", i: 0, o: 0, c: 922e3, v: 1, t: 1 }, "deepseek-v4.1-flash-1017": { n: "DeepSeek V4.1 Flash 1017", i: 0.15, o: 0.6, c: 1048576, v: 1, t: 1, r: 1 } } }, freeinference: { name: "FreeInference", api: "https://freeinference.org/v1", models: { "glm-5.3-flash": { n: "GLM 5.3 Flash", i: 0.3, o: 1, c: 1e6, v: 1, t: 1, r: 1 }, "minimax-m3": { n: "MiniMax M3", i: 0.5, o: 2, c: 1048576, v: 1, t: 1, r: 1 }, "qwen3.6-35b": { n: "Qwen3.6 35B (high speed)", i: 0.08, o: 0.28, c: 262144, v: 1, t: 1 }, "deepseek-v4-flash": { n: "DeepSeek V4 Flash", i: 0.44, o: 1.32, c: 1e6, t: 1, r: 1 }, "glm-5.3": { n: "GLM 5.3", i: 2.8, o: 8.8, c: 1e6, t: 1, r: 1 }, "deepseek-v4.1-flash": { n: "DeepSeek V4.1 Flash", i: 0.6, o: 2.4, c: 1e6, v: 1, t: 1, r: 1 }, "minimax-m3.1-flash": { n: "MiniMax M3.1 Flash", i: 0.2, o: 0.8, c: 1e6, v: 1, t: 1, r: 1 } } }, google: { name: "Google", api: "https://generativelanguage.googleapis.com/v1beta", models: { "gemini-2.5-flash": { n: "Gemini 2.5 Flash", i: 0.3, o: 2.5, c: 1e6, v: 1, t: 1, r: 1 }, "gemini-3.1-flash-lite": { n: "Gemini 3.1 Flash-Lite", i: 0.25, o: 1.5, c: 1e6, v: 1, t: 1, r: 1 }, "gemma-4-31b-it": { n: "Gemma 4 31B", i: 0.1, o: 0.34, c: 262e3, v: 1, t: 1, r: 1 }, "gemma-4-26b-a4b-it": { n: "Gemma 4 26B", i: 0.1, o: 0.3, c: 256e3, v: 1, t: 1, r: 1 }, "gemini-3.5-flash-lite": { n: "Gemini 3.5 Flash Lite", i: 0.3, o: 2.5, c: 1048576, v: 1, t: 1, r: 1 }, "gemini-3.6-flash": { n: "Gemini 3.6 Flash", i: 0.75, o: 3.75, c: 1e6, v: 1, t: 1, r: 1 }, "gemini-3.8-flash": { n: "Gemini 3.8 Flash", i: 0.825, o: 4.125, c: 1048576, v: 1, t: 1, r: 1 }, "gemini-nano-banana-2.1": { n: "Nano Banana 2.1", i: 1.5, o: 7.5, c: 65536, v: 1, t: 1 }, "gemini-omni-1.2-flash": { n: "Gemini Omni 1.2 Flash", i: 1.5, o: 9, c: 131072, v: 1, t: 1 }, "gemini-4-carbon": { n: "Gemini 4 Carbon", i: 2, o: 10, c: 1048576, v: 1, t: 1 }, "gemini-4-hydrogen": { n: "Gemini 4 Hydrogen", i: 1.5, o: 7.5, c: 1048576, v: 1, t: 1 }, "gemini-4-neon": { n: "Gemini 4 Neon", i: 3, o: 15, c: 1048576, v: 1, t: 1 }, "genie-4": { n: "Genie 4", i: 0, o: 0, c: 32768, t: 1 }, "gemini-4-live": { n: "Gemini 4 Live", i: 0, o: 0 } } }, groq: { name: "Groq", api: "https://api.groq.com/openai/v1", models: { "openai/gpt-oss-120b": { n: "GPT-OSS 120B", i: 0.33, o: 0.71, c: 131072, t: 1, r: 1 }, "openai/gpt-oss-20b": { n: "GPT-OSS 20B", i: 0.17, o: 0.36, c: 131072, t: 1, r: 1 }, "allam-2-7b": { n: "ALLaM-2-7b", i: 0, o: 0, c: 4096, t: 1 }, "qwen/qwen3.8-27b": { n: "Qwen/Qwen3.8-27B", i: 0.8, o: 4, c: 131072, v: 1, t: 1, r: 1 } } }, inferx: { name: "InferX", api: "https://model.inferx.net/endpoints/v1", models: { "qwen3.6-35b-a3b-fp8": { n: "Qwen3.6 35B A3B FP8", i: 0, o: 0, c: 255900, t: 1, r: 1 }, "deepseek-v4-flash": { n: "DeepSeek V4 Flash", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "ornith-1.0-35b-fp8": { n: "Ornith 1.0 35B FP8", i: 0, o: 0, c: 255900, t: 1 }, "qwen3.6-27b-fp8": { n: "Qwen3.6 27B FP8", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "mimo-v25": { n: "MiMo V2.5", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "qwen3-coder-next-fp8": { n: "Qwen3 Coder Next FP8", i: 0, o: 0, c: 250100, t: 1, r: 1 }, "agents-a1": { n: "Agents A1", i: 0, o: 0, c: 255900, t: 1 }, "devstral-2-123b-instruct-2512-int4-autoround": { n: "Devstral Small 2 123B (int4)", i: 0, o: 0, c: 125e3, t: 1 }, "gemma-4-31b-it-fp8": { n: "Gemma 4 31B IT FP8", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 } } }, kenari: { name: "Kenari", api: "https://kenari.id/v1", models: { "glm-4-7-flash:free": { n: "GLM 4.7 Flash", i: 0.6, o: 2.4, c: 2e5, t: 1, r: 1 }, "nemotron-3-5-lightning:free": { n: "Nemotron 3.5 Lightning", i: 0.6, o: 2.4, c: 1e6, t: 1, r: 1 }, "laguna-xs-2-1:free": { n: "Poolside Laguna XS 2.1", i: 0.6, o: 2.4, c: 262144, t: 1, r: 1 }, "nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0.65, o: 3.25, c: 1e6, t: 1, r: 1 }, "nemotron-3-5-super-vl:free": { n: "Nemotron 3.5 Super VL", i: 0.1, o: 0.4, c: 1e6, v: 1, t: 1, r: 1 }, "nemotron-3-nano-omni-30b-a3b-reasoning:free": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "glm-4-6v-flash:free": { n: "GLM 4.6V Flash", i: 0.06, o: 0.18, c: 128e3, v: 1, t: 1 }, "lfm-3-1-7b:free": { n: "LFM3 1.7B", i: 0.08, o: 0.2, c: 262144, t: 1, r: 1 } } }, kilo: { name: "Kilo", api: "https://api.kilo.ai/api/gateway/v1", models: { "nvidia/nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "kilo-auto/free": { n: "OpenRouter Free Models Router", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "nvidia/nemotron-3.5-lightning:free": { n: "Nemotron 3.5 Lightning", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "openrouter/free": { n: "OpenRouter Free Models Router", i: 0, o: 0, c: 2e5, v: 1, t: 1, r: 1 }, "stealth/glyph-cluster": { n: "Glyph Cluster", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "nvidia/nemotron-3.5-super-vl:free": { n: "Nemotron 3.5 Super VL", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "scaledown/toolcall:free": { n: "ScaleDown: Toolcall (free)", i: 0, o: 0, c: 1e6, t: 1 }, "recursive/flint-v1.1:free": { n: "Recursive: Flint 1.1 (free)", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, kimiforcoding: { name: "Kimi For Coding (Moonshot)", api: "https://api.kimi.ai/coding/v1", models: { "kimi-k3.1-pro": { n: "Kimi K3.1 Pro", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "kimi-k3.1-pro-highspeed": { n: "Kimi K3.1 Pro Highspeed", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "kimi-k3": { n: "Kimi K3", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "kimi-k3-256k": { n: "Kimi K3 256K", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "kimi-for-coding": { n: "Kimi For Coding", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "kimi-for-coding-highspeed": { n: "Kimi For Coding HighSpeed", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, llm7: { name: "Llm7", api: "https://api.llm7.io/v1", models: { "gpt-oss:20b": { n: "GPT-OSS 120B", i: 0.6, o: 2.4, c: 131072, t: 1, r: 1 }, "minimax-m2.7": { n: "MiniMax M2.7", i: 0.3, o: 1.2, c: 205e3, t: 1, r: 1 }, "mistral-Nemo-Instruct-2407": { n: "Mistral Nemo Instruct 2407", i: 0.029, o: 0.03, c: 128e3, t: 1 } } }, llmgateway: { name: "Llmgateway", api: "https://api.llmgateway.io/v1", models: { "claude-haiku-4-5-free": { n: "Claude Haiku 4.5", i: 1, o: 5, c: 2e5, v: 1, t: 1, r: 1 }, "atria-dawn-preview": { n: "Atria Dawn Preview", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, llmtr: { name: "LLMTR", api: "https://llmtr.com/v1", models: { "nvidia/nemotron-3-ultra-550b-a55b": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "qwen/qwen3.8-27b-free": { n: "Qwen3.8 27B", i: 0, o: 0, c: 131042, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-super-vl-free": { n: "Nemotron 3.5 Super VL", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "parallel/parallel-free": { n: "Parallel (\xDCcretsiz)", i: 0, o: 0, c: 2e4, t: 1, r: 1 }, "parallel/search-free": { n: "Parallel Search (\xDCcretsiz)", i: 0, o: 0, c: 32768, t: 1 }, "thinkingmachines/inkling-2-mini-free": { n: "Inkling 2 Mini (\xDCcretsiz)", i: 0.075, o: 0.3, c: 65536, v: 1, t: 1, r: 1 }, "sandbase/deepseek-v4.1-flash-sandbase-free": { n: "DeepSeek V4.1 Flash (\xDCcretsiz)", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "internlm/sage-s2.1-flash-free": { n: "Sage-S2.1-Flash", i: 0, o: 0, c: 524288, v: 1, t: 1, r: 1 }, "moonshot/kimi-k3.1-pro-free": { n: "Kimi K3.1 Pro (\xDCcretsiz)", i: 0.253, o: 8.8, c: 1048576, v: 1, t: 1, r: 1 } } }, meganova: { name: "MegaNova", api: "https://api.meganova.ai/v1", models: { "meganova-ai/manta-mini-1.0": { n: "Manta-Mini-1.0", i: 0, o: 0, c: 8192, t: 1, r: 1 }, "meganova-ai/manta-flash-1.0": { n: "Manta-Flash-1.0", i: 0, o: 0, c: 16384, t: 1, r: 1 }, "mistralai/Mistral-Small-3.2-24B-Instruct-2506": { n: "Mistral-Small-3.2-24B-Instruct-2506", i: 0, o: 0, c: 8192, v: 1, t: 1, r: 1 }, "TheDrummer/Skyfall-31B-v4.2": { n: "Skyfall-31B-v4.2", i: 0, o: 0, c: 65536, t: 1, r: 1 }, "TheDrummer/Artemis-31B-v1.2": { n: "Artemis-31B-v1.2", i: 0, o: 0, c: 65536, t: 1, r: 1 } } }, mistral: { name: "Mistral", api: "https://api.mistral.ai/v1", models: { "mistral-medium-2604": { n: "Mistral Medium 3.5 (128B)", i: 0.4, o: 2, c: 256e3, v: 1, t: 1, r: 1 }, "mistral-large-2411": { n: "Mistral Large 3", i: 0.5, o: 1.5, c: 256e3, t: 1 }, "pixtral-large-2411": { n: "Pixtral Large", i: 2, o: 6, c: 128e3, v: 1, t: 1 }, "codestral-2501": { n: "Codestral", i: 0.3, o: 0.9, c: 256e3, t: 1 }, "mistral-small-2603": { n: "Mistral Small 4", i: 0.15, o: 0.6, c: 256e3, v: 1, t: 1, r: 1 }, "open-mistral-nemo": { n: "Mistral Nemo", i: 0.02, o: 0.04, c: 128e3, t: 1 } } }, modelscope: { name: "ModelScope", api: "https://api-inference.modelscope.cn/v1", models: { "deepseek-ai/DeepSeek-V4-Flash-0731": { n: "DeepSeek V4 Flash 0731", i: 0.17, o: 0.5, c: 128e3, t: 1, r: 1 }, "deepseek-ai/DeepSeek-V4-Pro": { n: "DeepSeek V4 Pro", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "deepseek-ai/DeepSeek-V4-Pro-0813": { n: "DeepSeek V4 Pro 0813", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "early-access/EA-29B-A4B": { n: "EA 29B A4B", i: 0, o: 0, c: 32768, t: 1 }, "MedAIBase/AntAngelMed": { n: "AntAngelMed", i: 0, o: 0, c: 32768, t: 1, r: 1 }, "meituan-longcat/LongCat-Flash-Lite": { n: "LongCat Flash Lite", i: 0, o: 0, c: 262144, t: 1 }, "MiniMax/MiniMax-M1-80k": { n: "MiniMax M1 80K", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "MiniMax/MiniMax-M3": { n: "MiniMax M3", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "mistralai/Mistral-Large-Instruct-2407": { n: "Mistral Large 3", i: 0, o: 0, c: 256e3, t: 1 }, "opencompass/CompassJudger-1-32B-Instruct": { n: "CompassJudger 1 32B Instruct", i: 0, o: 0, c: 32768, t: 1 }, "OpenGVLab/InternVL3_5-241B-A28B": { n: "InternVL3 5 241B A28B", i: 0, o: 0, c: 40960, v: 1, t: 1 }, "PaddlePaddle/ERNIE-4.5-0.3B-PT": { n: "ERNIE 4.5 0.3B PT", i: 0, o: 0, c: 32768, t: 1 }, "PaddlePaddle/ERNIE-4.5-21B-A3B-PT": { n: "ERNIE 4.5 21B A3B PT", i: 0, o: 0, c: 131072, t: 1 }, "PaddlePaddle/ERNIE-4.5-300B-A47B-PT": { n: "ERNIE 4.5 300B A47B PT", i: 0, o: 0, c: 131072, t: 1 }, "PaddlePaddle/ERNIE-4.5-VL-28B-A3B-PT": { n: "ERNIE 4.5 VL 28B A3B PT", i: 0, o: 0, c: 131072, v: 1, t: 1, r: 1 }, "Qwen/Qwen3-14B": { n: "Qwen3 14B", i: 0, o: 0, c: 40960, t: 1, r: 1 }, "Qwen/Qwen3-235B-A22B": { n: "Qwen3 235B A22B", i: 0, o: 0, c: 40960, t: 1, r: 1 }, "Qwen/Qwen3-235B-A22B-Instruct-2507": { n: "Qwen3 235B A22B Instruct 2507", i: 0, o: 0, c: 262144, t: 1 }, "Qwen/Qwen3-235B-A22B-Thinking-2507": { n: "Qwen3 235B A22B Thinking 2507", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "Qwen/Qwen3-30B-A3B": { n: "Qwen3 30B A3B FP8", i: 0.051, o: 0.335, c: 131072, t: 1, r: 1 }, "Qwen/Qwen3-30B-A3B-Thinking-2507": { n: "Qwen3 30B A3B Thinking 2507", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "Qwen/Qwen3-4B": { n: "Qwen3 4B", i: 0, o: 0, c: 40960, t: 1, r: 1 }, "Qwen/Qwen3-8B": { n: "Qwen3 8B", i: 0, o: 0, c: 40960, t: 1, r: 1 }, "Qwen/Qwen3-Coder-30B-A3B-Instruct": { n: "Qwen3 Coder 30B A3B Instruct", i: 0, o: 0, c: 262144, t: 1 }, "Qwen/Qwen3-Next-80B-A3B-Instruct": { n: "Qwen3 Next 80B A3B Instruct", i: 0, o: 0, c: 262144, t: 1 }, "Qwen/Qwen3-Next-80B-A3B-Thinking": { n: "Qwen3 Next 80B A3B Thinking", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "Qwen/Qwen3-VL-235B-A22B-Instruct": { n: "Qwen3 VL 235B A22B Instruct", i: 0, o: 0, c: 262144, v: 1, t: 1 }, "Qwen/Qwen3-VL-8B-Instruct": { n: "Qwen3 VL 8B Instruct", i: 0, o: 0, c: 262144, v: 1, t: 1 }, "Qwen/Qwen3-VL-8B-Thinking": { n: "Qwen3 VL 8B Thinking", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "Qwen/Qwen3.5-122B-A10B": { n: "Qwen3.5 122B A10B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "Qwen/Qwen3.5-27B": { n: "Qwen3.5 27B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "Qwen/Qwen3.5-35B-A3B": { n: "Qwen3.5 35B A3B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "Qwen/Qwen3.5-397B-A17B": { n: "Qwen3.5 397B A17B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "Qwen/Qwen3.8-27B": { n: "Qwen3.8 27B", i: 0.33, o: 2.4, c: 262e3, v: 1, t: 1, r: 1 }, "Qwen/Qwen3.8-Flash-Next": { n: "Qwen3.8 Flash Next", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "Shanghai_AI_Laboratory/Intern-S1": { n: "Intern S1", i: 0, o: 0, c: 65536, v: 1, t: 1, r: 1 }, "Shanghai_AI_Laboratory/Intern-S1-mini": { n: "Intern S1 Mini", i: 0, o: 0, c: 65536, v: 1, t: 1, r: 1 }, "Shanghai_AI_Laboratory/Intern-S2-Preview": { n: "Intern S2 Preview", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "stepfun-ai/Step-3.5-Flash": { n: "Step 3.5 Flash", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "stepfun-ai/Step-3.7-Flash": { n: "StepFun Step 3.7 Flash", i: 0.26, o: 1.5, c: 128e3, v: 1, t: 1, r: 1 }, "Tencent-Hunyuan/Hy3": { n: "Hy3", i: 0.13, o: 0.53, c: 256e3, t: 1, r: 1 }, "XGenerationLab/XiYanSQL-QwenCoder-32B-2412": { n: "XiYanSQL QwenCoder 32B 2412", i: 0, o: 0, c: 32768, t: 1 }, "XGenerationLab/XiYanSQL-QwenCoder-32B-2504": { n: "XiYanSQL QwenCoder 32B 2504", i: 0, o: 0, c: 32768, t: 1 }, "ZhipuAI/GLM-4.7-Flash": { n: "GLM 4.7 Flash", i: 0.06, o: 0.4, c: 131072, t: 1, r: 1 }, "ZhipuAI/GLM-5.2": { n: "GLM 5.2", i: 0, o: 0, c: 205e3, t: 1, r: 1 }, "nex-agi/Nex-N2.5-mini": { n: "Nex-N2.5-Mini", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "nex-agi/Nex-N2.5-Pro": { n: "Nex-N2.5-Pro", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "deepseek-ai/DeepSeek-V4.1-Flash": { n: "DeepSeek V4.1 Flash", i: 0.3, o: 1.2, c: 1048576, v: 1, t: 1, r: 1 }, "ZhipuAI/GLM-5.3-Flash": { n: "GLM 5.3 Flash", i: 0.1, o: 0.35, c: 1310720, t: 1 }, "ACE-Step/acestep-v15-xl-sft": { n: "ACE-Step 1.5 XL SFT", i: 0, o: 0, c: 32768, t: 1 }, "deepseek-ai/DeepSeek-V4.1-Flash-1017": { n: "DeepSeek V4.1 Flash 1017", i: 0.3, o: 1.2, c: 1048576, v: 1, t: 1, r: 1 }, "stepfun-ai/Step-5-Preview": { n: "StepFun Step 5 Preview", i: 1, o: 2.7, c: 1e6, t: 1 }, "moonshotai/Kimi-K3.1-Pro": { n: "Kimi K3.1 Pro", i: 2, o: 10, c: 1048576, t: 1 } } }, naga: { name: "NagaAI", api: "https://api.naga.ac/v1", models: { "nvidia/nemotron-3.5-super-vl:free": { n: "Nemotron 3.5 Super VL", i: 0.1, o: 0.4, c: 1e6, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-lightning:free": { n: "Nemotron 3.5 Lightning", i: 0.07, o: 0.2, c: 262144, t: 1, r: 1 }, "nvidia/nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0.65, o: 3.25, c: 512288, t: 1, r: 1 }, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 131072, v: 1, t: 1, r: 1 }, "google/gemma-4-26b-a4b-it:free": { n: "Gemma 4 26B", i: 0.098, o: 0.334, c: 256e3, v: 1, t: 1, r: 1 }, "google/gemma-4-31b-it:free": { n: "Gemma 4 31B", i: 0.2, o: 0.4, c: 128e3, v: 1, t: 1, r: 1 }, "baidu/ernie-5.5-flash-preview:free": { n: "ERNIE 5.5 Flash Preview", i: 0.28, o: 1.13, c: 1024e3, t: 1, r: 1 }, "particle-ai/particle-1:free": { n: "Particle-1", i: 0.05, o: 0.5, c: 1048576, v: 1, t: 1, r: 1 }, "scaledown/toolcall:free": { n: "Toolcall", i: 0, o: 0, c: 1e6, t: 1 } } }, nararouter: { name: "Nara Router", api: "https://router.bynara.id/v1", models: { "agnes-2.0-flash": { n: "Agnes 2.0 Flash", i: 0.03, o: 0.11, c: 512e3, v: 1, t: 1, r: 1 }, "stepfun-3.7-flash": { n: "Step 3.7 Flash", i: 0.04, o: 0.23, c: 262e3, v: 1, t: 1, r: 1 }, "mistral-medium-3-5": { n: "Mistral Medium 3.5", i: 0.3, o: 1.5, c: 256e3, v: 1, t: 1, r: 1 }, "mistral-large": { n: "Mistral Large", i: 0.15, o: 0.45, c: 252e3, v: 1, t: 1 }, "agnes-2.5-flash": { n: "Agnes 2.5 Flash", i: 0.06, o: 0.18, c: 512e3, v: 1, t: 1, r: 1 }, "laguna-s-2.1": { n: "Poolside Laguna S 2.1", i: 0.1, o: 0.2, c: 262e3, t: 1, r: 1 }, "ling-3.0-flash-free": { n: "Ling 3.0 Flash", i: 0.02, o: 0.06, c: 262e3, t: 1 }, "nemotron-3-ultra": { n: "Nemotron 3 Ultra", i: 0.65, o: 3.25, c: 1e6, t: 1, r: 1 }, "muse-spark-1.2-contributor-free": { n: "Muse Spark 1.2 Contributor", i: 0.1, o: 0.2, c: 1e6, v: 1, t: 1, r: 1 }, "minimax-m3-free": { n: "MiniMax M3", i: 0.45, o: 1.2, c: 1e6, v: 1, t: 1, r: 1 }, "agnes-3-flash": { n: "Agnes 3 Flash", i: 0, o: 0, c: 512e3, v: 1, t: 1, r: 1 }, "ling-3.0-flash-sante-free": { n: "Ling 3.0 Flash Sante", i: 0, o: 0, c: 262e3, t: 1, r: 1 }, "longcat-2.5": { n: "LongCat 2.5", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "nemotron-3-super-free": { n: "Nemotron 3 Super", i: 0, o: 0, c: 262e3, t: 1, r: 1 }, "nemotron-3-ultra-free": { n: "Nemotron 3 Ultra", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "nemotron-3.5-lightning-free": { n: "Nemotron 3.5 Lightning", i: 0.07, o: 0.2, c: 1e6, t: 1, r: 1 }, "space-bunny-alpha": { n: "Space Bunny Alpha", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "space-bunny-alpha-bynara": { n: "Space Bunny Alpha byNara", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "ling-3.0-flash-fin-free": { n: "Ling 3.0 Flash Fin", i: 0, o: 0, c: 262e3, t: 1, r: 1 }, "exo-stealh": { n: "Exo Stealh", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "minimax-m3.1-flash:free": { n: "MiniMax M3.1 Flash", i: 0.15, o: 0.6, c: 1e6, v: 1, t: 1, r: 1 } } }, numes: { name: "Numes", api: "https://api.numes.ai/api/v1", models: { "deepseek/deepseek-v4.1-flash:free": { n: "DeepSeek V4.1 Flash", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "moonshotai/kimi-k3.1-pro:free": { n: "Kimi K3.1 Pro", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "nvidia/nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "z-ai/glm-5.3-flash:free": { n: "GLM 5.3 Flash", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "z-ai/glm-5.3:free": { n: "GLM 5.3", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "dealignai/deepseek-v4.1-flash-uncensored-fp8:free": { n: "DeepSeek V4.1 Flash Uncensored (free)", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "dealignai/glm-5.3-flash-uncensored-fp8:free": { n: "GLM 5.3 Flash Uncensored (free)", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "dealignai/glm-5.3-uncensored-fp8:free": { n: "GLM 5.3 Uncensored (free)", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "uniboshi/kimi-k3-abliterated-v1:free": { n: "Kimi K3 Abliterated (free)", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 } } }, nvidia: { name: "Nvidia", api: "https://integrate.api.nvidia.com/v1", models: { "bigcode/starcoder2-15b": { n: "Starcoder2 15B", i: 0, o: 0, c: 16384, t: 1 }, "google/gemma-3-12b-it": { n: "Gemma 3 12B IT", i: 0.05, o: 0.15, c: 128e3, v: 1, t: 1 }, "google/gemma-3-4b-it": { n: "Gemma 3 4B IT", i: 0.05, o: 0.1, c: 131072, v: 1, t: 1 }, "nvidia/cosmos-reason2-8b": { n: "Cosmos Reason2 8B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3-ultra-550b-a55b": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "nvidia/nemotron-3.5-lightning-30b-a3b": { n: "Nemotron 3.5 Lightning 30B", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "poolside/laguna-xs-2.1": { n: "Poolside Laguna XS 2.1", i: 0.06, o: 0.12, c: 262144, t: 1, r: 1 }, "z-ai/glm-5.3-flash": { n: "GLM 5.3 Flash", i: 0.1, o: 0.35, c: 1048576, v: 1, t: 1, r: 1 }, "stepfun-ai/step-5-preview": { n: "StepFun Step 5 Preview", i: 1, o: 2.7, c: 1048576, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-super-vl-120b-a12b": { n: "Nemotron 3.5 Super VL 120B", i: 0.1, o: 0.4, c: 262144, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-bolt-e4b": { n: "Nemotron 3.5 Bolt E4b", i: 0, o: 0, c: 131072, t: 1 }, "minimaxai/minimax-m3.1-flash": { n: "MiniMax M3.1 Flash", i: 0.15, o: 0.6, c: 1e6, t: 1 }, "mistralai/mistral-large-4-1t-a52b": { n: "Mistral Large 4 1T A52B", i: 0, o: 0, c: 32768, t: 1 }, "moonshotai/kimi-k3.1-pro": { n: "Kimi K3.1 Pro", i: 2, o: 10, c: 1048576, t: 1 }, "fastino/gliner2-pii": { n: "Gliner2 Pii", i: 0, o: 0 }, "thinkingmachines/inkling-2-small": { n: "Inkling 2 Small", i: 0.3, o: 1, c: 1048576 } } }, ollama: { name: "Ollama", api: "https://ollama.com/v1", models: { "kimi-k3": { n: "Kimi K3", i: 0.192, o: 16, c: 1048576, v: 1, t: 1, r: 1 }, "nemotron-3-super": { n: "Nemotron 3 Super", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "minimax-m3": { n: "MiniMax M3", i: 0.45, o: 1.8, c: 512e3, v: 1, t: 1, r: 1 }, "glm-5.2": { n: "GLM 5.2", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "kimi-k2.6": { n: "Kimi K2.6", i: 0.95, o: 4, c: 262144, v: 1, t: 1, r: 1 }, "gpt-oss:20b": { n: "GPT-OSS 120B", i: 0.6, o: 2.4, c: 131072, t: 1, r: 1 }, "gemma4:31b": { n: "Gemma 4 31B", i: 0.1, o: 0.34, c: 262144, v: 1, t: 1, r: 1 }, "deepseek-v4-pro:0813": { n: "DeepSeek V4 Pro", i: 0.63, o: 1.88, c: 1048576, t: 1, r: 1 }, "kimi-k2.7-code": { n: "Kimi K2.7 Code", i: 0.95, o: 4, c: 262144, v: 1, t: 1, r: 1 }, "gpt-oss:120b": { n: "GPT-OSS 120B", i: 0.15, o: 0.6, c: 131072, t: 1, r: 1 }, "nemotron-3-ultra": { n: "Nemotron 3 Ultra", i: 0.65, o: 3.25, c: 262144, t: 1, r: 1 }, "glm-5.3-flash": { n: "GLM 5.3 Flash", i: 0.0399, o: 0.0784, c: 1048576, v: 1, t: 1, r: 1 }, "glm-5.3": { n: "GLM 5.3", i: 0.0699, o: 1.4, c: 1048576, t: 1, r: 1 }, "deepseek-v4.1-flash": { n: "DeepSeek V4.1 Flash", i: 0.3, o: 1.2, c: 1048576, v: 1, t: 1, r: 1 }, "mistral-large-4": { n: "Mistral Large 4", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "muse-spark-open": { n: "Muse Spark Open", i: 1.25, o: 4.25, c: 1048576, v: 1, t: 1, r: 1 }, "clef:27b": { n: "Clef 27B", c: 32768, t: 1 }, beam: { n: "Beam 1.0", i: 1, o: 3, c: 1048576, t: 1, r: 1 }, "deepseek-v4.1-flash:1017": { n: "DeepSeek V4.1 Flash", i: 0.3, o: 1.2, c: 1048576, v: 1, t: 1, r: 1 }, "mimo-v2.6-flash": { n: "MiMo V2.6 Flash", i: 0.155, o: 0.31, c: 2e5, t: 1 }, "mimo-v2.6-pro": { n: "MiMo V2.6 Pro", i: 0.435, o: 0.87, c: 1048576, t: 1, r: 1 }, "kimi-k3.1-pro": { n: "Kimi K3.1 Pro", i: 2, o: 10, c: 1048576, t: 1 }, "inkling-2-small": { n: "Inkling 2 Small", i: 0.3, o: 1, c: 1048576, t: 1, r: 1 }, hy4: { n: "Hy4", i: 0.83, o: 2.5, c: 1e6 }, "glm-5.4": { n: "GLM 5.4", i: 1.4, o: 4.4 } } }, oneaiapikey: { name: "One AI API Key", api: "https://api.oneaiapikey.com/v1", models: { "deepseek-deepseek-v4.1-flash:free": { n: "DeepSeek V4.1 Flash", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "moonshotai-kimi-k3.1-pro:free": { n: "Kimi K3.1 Pro", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "z-ai-glm-5.3:free": { n: "GLM 5.3", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "z-ai-glm-5.3-flash:free": { n: "GLM 5.3 Flash", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "gpt-6-luna:free": { n: "GPT-6 Luna", i: 0, o: 0, c: 105e4, v: 1, t: 1 }, "grok-4.7-fast:free": { n: "Grok 4.7 Fast", i: 0, o: 0, c: 5e5, t: 1, r: 1 }, "nvidia-nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "qwen-qwen3.8-27b:free": { n: "Qwen3.8 27B", i: 0, o: 0, c: 262e3, v: 1, t: 1, r: 1 }, "minimaxai-minimax-m3-1-flash:free": { n: "MiniMax M3.1 Flash", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "deepseek-v4-flash-0731-thinking:free": { n: "DeepSeek V4 Flash 0731 (Thinking)", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "nvidia-mistral-large-4-1t-a52b:free": { n: "Mistral Large 4 (1T)", i: 0, o: 0, c: 1048576, t: 1 }, "k2-horizon-375b-a23b:free": { n: "K2 Horizon 375B", i: 0, o: 0, t: 1, r: 1 }, "ernie-5.5-flash-preview:free": { n: "ERNIE 5.5 Flash Preview", i: 0, o: 0, c: 1024e3, t: 1, r: 1 }, "longcat-2.5:free": { n: "LongCat 2.5", i: 0, o: 0, c: 1e6, v: 1, t: 1 }, "gemma-4-31b-it:free": { n: "Gemma 4 31B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "llama-3.3-70b-instruct:free": { n: "Llama 3.3 70B Instruct", i: 0, o: 0, c: 128e3, t: 1 }, "glm-4.7-flash:free": { n: "GLM 4.7 Flash", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "glm-4.6v-flash:free": { n: "GLM 4.6V Flash", i: 0, o: 0, c: 128e3, v: 1, t: 1, r: 1 }, "hy4-flash:free": { n: "Hy4 flash", i: 0, o: 0, c: 1048576, t: 1 }, "nemotron-3.5-lightning:free": { n: "Nemotron 3.5 Lightning", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, opencode: { name: "Opencode", api: "https://opencode.ai/zen/v1", models: { "big-pickle": { n: "Big Pickle", i: 0.65, o: 3.25, c: 2e5, t: 1, r: 1 }, "nemotron-3.5-lightning-free": { n: "Nemotron 3.5 Lightning", i: 0.05, o: 0.2, c: 262144, t: 1, r: 1 }, "jev-1.13-free": { n: "Jev 1.13 Free", i: 0, o: 0, c: 32768, t: 1 }, "mimo-v2.6-flash-free": { n: "MiMo V2.6 Flash", i: 0.155, o: 0.31, c: 2e5, v: 1, t: 1, r: 1 }, "deepseek-v4.1-flash-free": { n: "DeepSeek V4.1 Flash", i: 0.01368, o: 0.891, c: 2e5, v: 1, t: 1, r: 1 }, "nemotron-3.5-super-vl-free": { n: "Nemotron 3.5 Super VL", i: 0.1, o: 0.4, c: 1048576, v: 1, t: 1, r: 1 }, "iceman-free": { n: "Iceman Free", i: 0, o: 0, c: 32768, t: 1 }, "hy4-flash-free": { n: "Hy4 flash", i: 0.035, o: 0.1405, c: 1048576, t: 1 } } }, openrouter: { name: "Openrouter", api: "https://openrouter.ai/api/v1", models: { "google/gemma-4-31b-it:free": { n: "Gemma 4 31B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "openrouter/free": { n: "OpenRouter Free Models Router", i: 0, o: 0, c: 2e5, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-lightning:free": { n: "Nemotron 3.5 Lightning", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "nvidia/nemotron-3-ultra-550b-a55b:free": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "google/gemma-4-26b-a4b-it:free": { n: "Gemma 4 26B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-super-vl:free": { n: "Nemotron 3.5 Super VL", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "scaledown/toolcall:free": { n: "ScaleDown: Toolcall (free)", i: 0, o: 0, c: 1e6, t: 1 }, "recursive/flint-v1.1:free": { n: "Recursive: Flint 1.1 (free)", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "~recursive/flint-latest:free": { n: "Recursive: Flint Latest (free)", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, orcarouter: { name: "OrcaRouter", api: "https://api.orcarouter.ai/v1", models: { "orcarouter/free": { n: "OpenRouter Free Models Router", i: 0.6, o: 2.4, c: 65536, t: 1, r: 1 }, "deepseek/deepseek-v4-flash-free": { n: "DeepSeek V4 Flash", i: 0.15, o: 0.29, c: 1048576, t: 1, r: 1 }, "tencent/hy3-free": { n: "Hy3", i: 0.13, o: 0.53, c: 262144, t: 1, r: 1 }, "z-ai/glm-5.3-flash-free": { n: "GLM 5.3 Flash", i: 1e-4, o: 2e-4, c: 1e6, v: 1, t: 1, r: 1 }, "deepseek/deepseek-v4.1-flash-free": { n: "DeepSeek V4.1 Flash", i: 0.15, o: 0.6, c: 1048576, t: 1, r: 1 }, "tencent/hy4-preview-free": { n: "Tencent: Hy4 preview (Free)", i: 0.83, o: 2.5, c: 1e6, v: 1, t: 1, r: 1 } } }, ovh: { name: "Ovh", api: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", models: { "Qwen3.5-397B-A17B": { n: "Qwen3.5 397B A17B", i: 0.4, o: 1.2, c: 131e3, v: 1, t: 1, r: 1 }, "gpt-oss-120b": { n: "GPT-OSS 120B", i: 0.09, o: 0.43, c: 131e3, t: 1, r: 1 }, "gpt-oss-20b": { n: "GPT-OSS 20B", i: 0.04, o: 0.15, c: 131e3, t: 1, r: 1 }, "Qwen3.6-27B": { n: "Qwen3.6 27B", i: 0.15, o: 0.6, c: 131e3, v: 1, t: 1, r: 1 } } }, pollinations: { name: "Pollinations", api: "https://text.pollinations.ai/openai/v1/", models: { "openai-fast": { n: "OpenAI Fast", i: 0.15, o: 0.6, c: 128e3, t: 1, r: 1 } } }, poolside: { name: "Poolside", api: "https://inference.poolside.ai/v1", models: { "poolside/laguna-xs-2.1": { n: "Poolside Laguna XS 2.1", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "poolside/laguna-s-2.1": { n: "Poolside Laguna S 2.1", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, requesty: { name: "Requesty", api: "https://router.requesty.ai/v1", models: { "google/gemma-4-31b-it": { n: "Gemma 4 31B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3.5-lightning-30b-a3b": { n: "Nemotron 3.5 Lightning 30B", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": { n: "Nemotron 3 Nano Omni 30B A3B Reasoning", i: 0, o: 0, c: 131072, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3-ultra-550b-a55b": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1048576, t: 1, r: 1 } } }, routeway: { name: "Routeway", api: "https://api.routeway.ai/v1", models: { "deepseek-v4-flash:free": { n: "DeepSeek V4 Flash", i: 0, o: 0, c: 42e3, t: 1, r: 1 }, "minimax-m2.7:free": { n: "MiniMax M2.7", i: 0, o: 0, c: 42e3, t: 1, r: 1 }, "muse-glimmer-30b:free": { n: "Muse Glimmer 30B", i: 0, o: 0, c: 131072, v: 1, t: 1, r: 1 }, "deepseek-v4.1-flash:free": { n: "DeepSeek V4.1 Flash", i: 0.3, o: 1.2, c: 42e3, t: 1, r: 1 }, "minimax-m3.1-flash:free": { n: "MiniMax M3.1 Flash", i: 0.15, o: 0.6, c: 42e3, v: 1, t: 1, r: 1 } } }, sambanova: { name: "Sambanova", api: "https://api.sambanova.ai/v1", models: { "gpt-oss-120b": { n: "GPT-OSS 120B", i: 0.22, o: 0.59, c: 131072, t: 1, r: 1 }, "gemma-4-31B-it": { n: "Gemma 4 31B", i: 0.38, o: 1.15, c: 131072, v: 1, t: 1, r: 1 } } }, scnet: { name: "SCNet", api: "https://api.scnet.cn/v1", models: { "deepseek-v4-flash": { n: "DeepSeek V4 Flash", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "deepseek-v4-pro": { n: "DeepSeek V4 Pro", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "deepseek-v4-pro-0813": { n: "DeepSeek V4 Pro 0813", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "glm-5.3": { n: "GLM 5.3", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "qwen3.8-flash": { n: "Qwen3.8 Flash", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "qwen3.8-max": { n: "Qwen3.8 Max", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "kimi-k2.7-code": { n: "Kimi K2.7 Code", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "kimi-k2.6": { n: "Kimi K2.6", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "kimi-k2.5": { n: "Kimi K2.5", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "minimax-m3": { n: "MiniMax M3", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "minimax-m2.5": { n: "MiniMax M2.5", i: 0, o: 0, c: 2e5, t: 1, r: 1 }, "minimax-m2.7": { n: "MiniMax M2.7", i: 0, o: 0, c: 2e5, t: 1, r: 1 } } }, speka: { name: "Speka", api: "https://speka.me/v1", models: { "deepseek-ai/deepseek-v4-flash": { n: "DeepSeek V4 Flash", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "deepseek-ai/deepseek-v4-pro": { n: "DeepSeek V4 Pro", i: 0, o: 0, c: 1048576, t: 1, r: 1 }, "meta/llama-3.3-70b-instruct": { n: "Llama 3.3 70B Instruct", i: 0, o: 0, c: 128e3, t: 1 }, "meta/llama-3.2-90b-vision-instruct": { n: "Llama 3.2 90B Vision Instruct", i: 0, o: 0, c: 128e3, v: 1, t: 1 }, "mistralai/mistral-large-4-1t-a52b": { n: "Mistral Large 4 1T A52B", i: 0, o: 0, c: 1048576, t: 1 }, "mistralai/mistral-medium-3.5-128b": { n: "Mistral Medium 3.5 (128B)", i: 0, o: 0, c: 256e3, v: 1, t: 1, r: 1 }, "nvidia/nemotron-3-super-120b-a12b": { n: "Nemotron 3 Super 120B A12B", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "nvidia/nemotron-3-ultra-550b-a55b": { n: "Nemotron 3 Ultra 550B", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "nvidia/nemotron-3.5-lightning-30b-a3b": { n: "Nemotron 3.5 Lightning 30B", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "openai/gpt-oss-120b": { n: "GPT-OSS 120B", i: 0, o: 0, c: 131072, t: 1, r: 1 }, "openai/gpt-oss-20b": { n: "GPT-OSS 20B", i: 0, o: 0, c: 131072, t: 1, r: 1 }, "stepfun-ai/step-5-preview": { n: "StepFun Step 5 Preview", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "stepfun-ai/step-3.7-flash": { n: "StepFun Step 3.7 Flash", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "minimaxai/minimax-m3": { n: "MiniMax M3", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "z-ai/glm-5.2": { n: "GLM 5.2", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "poolside/laguna-xs-2.1": { n: "Poolside Laguna XS 2.1", i: 0, o: 0, c: 262144, t: 1, r: 1 } } }, synap: { name: "Synap by Linkrra", api: "https://synap402.com/v1", models: { "qwen3-coder-30b": { n: "Qwen3 Coder 30B", i: 0, o: 0, c: 98304, t: 1 } } }, tokenharbor: { name: "Token Harbor", api: "https://tokenharbor.ai/v1", models: { "mimo-v2.5:free": { n: "MiMo V2.5", i: 0, o: 0, c: 1048576, t: 1 }, "mimo-v2.6-flash:free": { n: "MiMo V2.6 Flash", i: 0, o: 0, c: 1048576, t: 1 }, "deepseek-v4-flash:free": { n: "DeepSeek V4 Flash", i: 0, o: 0, c: 1e6, t: 1 }, "deepseek-v4.1-flash:free": { n: "DeepSeek V4.1 Flash", i: 0, o: 0, c: 1048576, t: 1 } } }, tokenrouter: { name: "Token Router", api: "https://api.tokenrouter.com/v1", models: { "deepseek/deepseek-v4.1-flash-1017-free": { n: "DeepSeek V4.1 Flash 1017", i: 0, o: 0 } } }, typhoon: { name: "Typhoon", api: "https://api.opentyphoon.ai/v1", models: { "typhoon-v2.5-30b-a3b-instruct": { n: "typhoon-v2.5-30b-a3b-instruct", i: 0, o: 0, c: 256e3, t: 1, r: 1 } } }, vlmrun: { name: "VLM Run", api: "https://gateway.vlm.run/v1/openai", models: { "qwen/qwen3.8-27b": { n: "Qwen3.8 27B", i: 0.35, o: 2.55, c: 168e3, v: 1, t: 1, r: 1 } } }, xkiro: { name: "xKiro", api: "https://api.xkiro.com/v1", models: { "qwen/qwen3.7-plus:free": { n: "Qwen3.7 Plus", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "qwen/qwen3.8-max:free": { n: "Qwen3.8 Max", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "qwen/qwen3.7-max:free": { n: "Qwen3.7 Max", i: 0, o: 0, c: 1e6, t: 1, r: 1 }, "qwen/qwen3.6-plus:free": { n: "Qwen3.6 Plus", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "qwen/qwen3.6-max-preview:free": { n: "Qwen3.6 Max Preview (Free)", i: 0, o: 0, c: 262144, t: 1, r: 1 }, "qwen/qwen3.6-27b:free": { n: "Qwen3.6 27B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3.5-plus:free": { n: "Qwen3.5 Plus (Free)", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "qwen/qwen3.5-omni-plus:free": { n: "Qwen3.5 Omni Plus (Free)", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3.6-35b-a3b:free": { n: "Qwen3.6 35B A3B (Free)", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3.5-flash:free": { n: "Qwen3.5 Flash (Free)", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "qwen/qwen3.5-397b-a17b:free": { n: "Qwen3.5 397B A17B", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3.5-omni-flash:free": { n: "Qwen3.5 Omni Flash (Free)", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3-max:free": { n: "Qwen3 Max (Free)", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen-plus-2025-07-28:free": { n: "Qwen Plus 0728 (Free)", i: 0, o: 0, c: 131072, v: 1, t: 1, r: 1 }, "qwen/qwen3-coder-plus:free": { n: "Qwen3 Coder Plus (Free)", i: 0, o: 0, c: 1048576, v: 1, t: 1, r: 1 }, "qwen/qwen3-vl-plus:free": { n: "Qwen3 VL Plus (Free)", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3-omni-flash:free": { n: "Qwen3 Omni Flash (Free)", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "sensenova/sensenova-6.8-flash-lite": { n: "SenseNova 6.8 Flash-Lite", i: 0, o: 0, c: 262144, v: 1, t: 1, r: 1 }, "qwen/qwen3.7-flash:free": { n: "Qwen3.7 Flash", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "qwen/qwen3.8-omni-flash:free": { n: "Qwen3.8 Omni Flash", i: 0, o: 0, c: 1e6, v: 1, t: 1, r: 1 }, "cohere/command-r-plus-08-2024": { n: "Command R+", i: 0, o: 0, c: 128e3, t: 1 }, "cohere/command-r7b-12-2024": { n: "Command R7B (12-2024)", i: 0, o: 0, c: 132e3, t: 1 }, "cohere/aya-vision-32b": { n: "Aya Vision 32B", i: 0, o: 0, c: 16384, v: 1, t: 1 }, "cohere/command-a-vision": { n: "Command A Vision", i: 0, o: 0, c: 128e3, v: 1, t: 1 }, "cohere/north-mini-code": { n: "North Mini Code", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "cohere/command-a-reasoning": { n: "Command A Reasoning", i: 0, o: 0, c: 288768, t: 1, r: 1 }, "cohere/command-a": { n: "Command A", i: 0, o: 0, c: 288e3, t: 1 }, "cohere/command-r-08-2024": { n: "Command R", i: 0, o: 0, c: 128e3, t: 1 }, "cohere/aya-expanse-32b": { n: "Aya Expanse 32B", i: 0, o: 0, c: 128e3, t: 1 }, "cohere/command-a-plus": { n: "Command A+", i: 0, o: 0, c: 436e3, v: 1, t: 1, r: 1 }, "qwen/qwen3.8-max-preview:free": { n: "Qwen3.8 Max Preview (Free)", i: 2, o: 6, c: 1e6, v: 1, t: 1, r: 1 }, "stealth/glyph-cluster:free": { n: "Glyph Cluster (Free)", i: 0, o: 0, c: 256e3, t: 1, r: 1 }, "deepseek/deepseek-v4.1-flash-free": { n: "DeepSeek V4.1 Flash Free", i: 0.045, o: 0.25, c: 1e6, v: 1, t: 1, r: 1 }, "z-ai/glm-5.3-flash-free": { n: "GLM 5.3 Flash Free", i: 0.105, o: 0.34, c: 1e6, v: 1, t: 1, r: 1 }, "minimax/minimax-m3.1-flash-free": { n: "MiniMax M3.1 Flash Free", i: 0.075, o: 0.3, c: 1e6, v: 1, t: 1, r: 1 } } }, zenmux: { name: "Zenmux", api: "https://zenmux.ai/api/v1", models: { "dots-studio/dots3-note-prev": { n: "Dots Studio: Dots3-Note Preview (Free)", i: 0, o: 0, c: 393100, t: 1, r: 1 }, "sapiens-ai/agnes-2.5-flash": { n: "Sapiens AI: Agnes 2.5 Flash", i: 0.6, o: 2.4, c: 524288, v: 1, t: 1, r: 1 }, "z-ai/glm-4.7-flash-free": { n: "GLM 4.7 Flash", i: 0.6, o: 2.4, c: 2e5, t: 1, r: 1 }, "z-ai/glm-4.6v-flash-free": { n: "GLM 4.6V Flash", i: 0.06, o: 0.18, c: 2e5, v: 1, t: 1, r: 1 }, "inclusionai/lingsante-3.1-air-vl": { n: "inclusionAI: LingSante-3.1-air-VL", i: 0.06, o: 0.18, c: 262144, r: 1 } } }, zhipu: { name: "Zhipu", api: "https://open.bigmodel.cn/api/paas/v4", models: { "glm-4.7-flash": { n: "GLM 4.7 Flash", i: 0.06, o: 0.4, c: 2e5, t: 1, r: 1 }, "glm-4.6v-flash": { n: "GLM 4.6V Flash", i: 0.06, o: 0.18, c: 128e3, v: 1, t: 1, r: 1 } } } } };
 
 // src/known.js
-var DEFAULT_CATALOG_URL = "https://tiermux.cv/catalog";
+var DEFAULT_CATALOG_URL = "https://tiermux.cv/providers";
 var BUNDLED = known_default && known_default.providers || {};
 var PROVIDERS = BUNDLED;
 function buildByKey(providers2) {
@@ -12322,6 +12326,81 @@ function sameModelPairsFor(ids) {
   return out;
 }
 __name(sameModelPairsFor, "sameModelPairsFor");
+
+// src/catalog-config.js
+function num2(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+__name(num2, "num");
+function modelRow(m) {
+  const pricing = m && m.pricing || {};
+  const caps = m && m.capabilities || {};
+  const input = pricing.input === null || pricing.input === void 0 ? null : Number(pricing.input);
+  const output = pricing.output === null || pricing.output === void 0 ? null : Number(pricing.output);
+  const priced = Number.isFinite(input) && input >= 0 || Number.isFinite(output) && output >= 0;
+  const free = pricing.free === true || priced && (input === 0 || input === null) && (output === 0 || output === null);
+  const limits = m && m.limits || {};
+  const row = {
+    model_id: String(m.model_id),
+    display_name: String(m.display_name || m.model_id).slice(0, 120),
+    key: normalizeModelKey(m.model_id),
+    free,
+    tools: !!caps.tools,
+    vision: !!caps.vision,
+    reasoning: !!caps.reasoning,
+    context_window: Math.round(num2(m.context_window)),
+    input_price: Number.isFinite(input) && input >= 0 ? input : 0,
+    output_price: Number.isFinite(output) && output >= 0 ? output : 0,
+    rpm: Math.round(num2(limits.rpm)) || 0,
+    rpd: Math.round(num2(limits.rpd)) || 0,
+    recommended: !!m.recommended
+  };
+  if (Array.isArray(m.tags) && m.tags.length) row.tags = m.tags.map(String);
+  return row;
+}
+__name(modelRow, "modelRow");
+function providerRow(p, models) {
+  const row = {
+    provider_id: String(p.provider_id),
+    display_name: String(p.display_name || p.provider_id).slice(0, 60),
+    base_url: String(p.base_url),
+    keyless: !!p.keyless,
+    api: "openai",
+    models: models.map(modelRow)
+  };
+  if (p.key_url) row.key_url = String(p.key_url);
+  if (p.docs_url) row.docs_url = String(p.docs_url);
+  return row;
+}
+__name(providerRow, "providerRow");
+function catalogConfig(providers2, models) {
+  const grouped = /* @__PURE__ */ new Map();
+  for (const m of Array.isArray(models) ? models : []) {
+    if (!m || typeof m !== "object" || !m.provider_id || !m.model_id) continue;
+    if (m.enabled === false) continue;
+    const list = grouped.get(m.provider_id) || [];
+    list.push(m);
+    grouped.set(m.provider_id, list);
+  }
+  const out = [];
+  for (const p of Array.isArray(providers2) ? providers2 : []) {
+    if (!p || typeof p !== "object" || !p.provider_id || !p.base_url) continue;
+    if (p.enabled === false) continue;
+    const own = Array.isArray(p.models) ? p.models.filter((m) => m && m.model_id && m.enabled !== false) : null;
+    out.push(providerRow(p, own || grouped.get(p.provider_id) || []));
+  }
+  return out;
+}
+__name(catalogConfig, "catalogConfig");
+function modelsUrlFor(providersUrl) {
+  const url = new URL(providersUrl);
+  url.pathname = url.pathname.replace(/\/providers\/?$/, "/models");
+  if (url.pathname === new URL(providersUrl).pathname) url.pathname = url.pathname.replace(/\/[^/]*$/, "/models");
+  url.search = "";
+  return url.href;
+}
+__name(modelsUrlFor, "modelsUrlFor");
 
 // src/panel/styles.js
 var STYLES = `
@@ -13389,6 +13468,13 @@ textarea { resize:vertical; min-height:96px; line-height:1.6; font-family:var(--
 .mmt-secondary { margin-bottom:14px; }
 .mmt-secondary .filter { font-size:12px; padding:6px 11px; }
 .mmt-secondary select { padding:6px 10px; }
+.mgroups { display:flex; flex-direction:column; gap:18px; }
+.mgroup { border:1px solid var(--hairline); border-radius:var(--radius); background:var(--surface); padding:12px 14px 14px; }
+.mgroup-head { display:flex; align-items:center; gap:10px; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--hairline); }
+.mgroup-id { min-width:0; flex:1 1 auto; }
+.mgroup-name { font-size:13.5px; font-weight:600; letter-spacing:-.01em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mgroup-count { font-family:var(--mono); font-size:11px; color:var(--text-faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mgroup-acts { display:flex; align-items:center; gap:6px; flex:0 0 auto; }
 .mcards { display:grid; grid-template-columns:repeat(auto-fill,minmax(268px,1fr)); gap:12px; }
 .mcard { border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); padding:13px 14px;
   display:flex; flex-direction:column; gap:9px; box-shadow:var(--shadow-sm);
@@ -15228,8 +15314,32 @@ var CLIENT = String.raw`
     // this service carry"; the operator's question is "what can a caller ask
     // for, what does it cost, and is it on" -- and the same answer can be
     // asked by several services, which is the whole point of a router.
-    h += '<div class="mcards">';
+    // One section per service: the Models tab answers "what does this
+    // service carry and which of its models are on", so the provider is the
+    // heading and its models sit under it, with one switch for the whole list.
+    var groups = [], byPid = {};
     shown.forEach(function (r) {
+      var pid = r.provider.provider_id;
+      if (!byPid[pid]) { byPid[pid] = { provider: r.provider, rows: [] }; groups.push(byPid[pid]); }
+      byPid[pid].rows.push(r);
+    });
+    h += '<div class="mgroups">';
+    groups.forEach(function (g) {
+      var onCount = g.rows.filter(function (r) { return r.enabled; }).length;
+      var gst = serviceState(g.provider);
+      h += '<section class="mgroup">';
+      h += '<div class="mgroup-head">' +
+        '<span class="avatar ' + gst.tone + '">' + esc(initials(g.provider.display_name)) + '</span>' +
+        '<div class="mgroup-id"><div class="mgroup-name">' + esc(g.provider.display_name) +
+          (g.provider.custom ? ' <span class="svc-tag">custom</span>' : '') + '</div>' +
+          '<div class="mgroup-count">' + esc(g.provider.base_url) + '</div></div>' +
+        '<div class="mgroup-acts">' +
+          '<span class="eyebrow">' + onCount + ' of ' + g.rows.length + ' on</span>' +
+          '<button class="svc-act" data-models-bulk="' + esc(g.provider.provider_id) + '" data-on="1" title="Switch every model of this service on">All on</button>' +
+          '<button class="svc-act" data-models-bulk="' + esc(g.provider.provider_id) + '" data-on="0" title="Switch every model of this service off">All off</button>' +
+        '</div></div>';
+      h += '<div class="mcards">';
+      g.rows.forEach(function (r) {
       var st = serviceState(r.provider);
       var caps = [];
       if (r.custom) caps.push('YOURS');
@@ -15266,6 +15376,8 @@ var CLIENT = String.raw`
         (r.names && r.names.length ? '<div class="mcard-also">in ' + '<button type="button" class="linkish" data-model-refs="' + esc(r.provider.provider_id) + '" data-model="' + esc(r.model_id) + '" ' +
           'title="See this model in your own models, or add it to one">' + esc(r.names.join(', ')) + '</button></div>' : '') +
       '</article>';
+      });
+      h += '</div></section>';
     });
     h += '</div>';
     h += '</div>';
@@ -17271,7 +17383,7 @@ var CLIENT = String.raw`
     if (st === 'general') {
       var cat = d.catalog || {};
       h += '<div class="panel"><div class="panel-head"><h3>Catalog</h3><span class="eyebrow">providers &amp; models reference</span></div><div class="panel-pad" style="padding-top:0">' +
-        '<div class="row-form"><label class="field" style="flex:1;min-width:280px">Catalog URL<input id="catalogUrl" value="' + esc(cat.url || 'https://tiermux.cv/catalog') + '" placeholder="https://tiermux.cv/catalog"></label>' +
+        '<div class="row-form"><label class="field" style="flex:1;min-width:280px">Catalog URL<input id="catalogUrl" value="' + esc(cat.url || 'https://tiermux.cv/providers') + '" placeholder="https://tiermux.cv/providers"></label>' +
         '<button class="primary" id="btnSyncCatalog">Sync now</button></div>' +
         '<p class="hint tight">' + esc(cat.providers || 0) + ' providers · ' + esc(cat.models || 0) + ' models · ' + (cat.synced_at ? 'synced ' + esc(cat.synced_at) : 'bundled snapshot') + '.</p>' +
         '<div class="row-form" style="margin-top:12px"><label class="field" style="max-width:320px">Auto-sync<select id="catalogAutoSync">' +
@@ -17810,6 +17922,21 @@ var CLIENT = String.raw`
         api('/panel/api/models/toggle', { method: 'POST', body: { provider: provider, model: model } })
           .then(function (r) { toast(model + (r.enabled ? ' switched on' : ' switched off')); return load(); })
           .catch(function (e) { toast(e.message, true); sw.disabled = false; });
+      });
+    });
+
+    each('[data-models-bulk]', function (b) {
+      b.addEventListener('click', function () {
+        var pid = b.getAttribute('data-models-bulk');
+        var on = b.getAttribute('data-on') === '1';
+        var d = state.data || {};
+        var p = (d.providers || []).filter(function (x) { return x.provider_id === pid; })[0];
+        var pairs = ((p && p.models) || []).map(function (m) { return [pid, m.model_id]; });
+        if (!pairs.length) { toast('This service carries no models', true); return; }
+        b.disabled = true;
+        api('/panel/api/models/toggle-batch', { method: 'POST', body: { pairs: pairs, on: on } })
+          .then(function (r) { toast(pid + ': ' + r.changed + ' model' + (r.changed === 1 ? '' : 's') + (on ? ' switched on' : ' switched off')); return load(); })
+          .catch(function (e) { toast(e.message, true); b.disabled = false; });
       });
     });
 
@@ -20858,9 +20985,9 @@ async function handleWebhook(store, access, rawBody, signature) {
 __name(handleWebhook, "handleWebhook");
 
 // src/build-info.js
-var BUILD_HASH = "6e9198f00020948a";
-var BUILD_COMMIT = "18496dd";
-var BUILT_AT = "2026-12-31T09:03:00.552Z";
+var BUILD_HASH = "eefffb5e9dc33874";
+var BUILD_COMMIT = "5454855";
+var BUILT_AT = "2026-12-31T09:11:09.929Z";
 
 // src/app.js
 var VERSION = "0.2.0";
@@ -22234,8 +22361,8 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     }
     if (body.hedge_after_ms !== void 0) {
       const v = String(body.hedge_after_ms == null ? "" : body.hedge_after_ms).trim().toLowerCase();
-      const num2 = Number(v);
-      if (v !== "" && v !== "0" && v !== "off" && !(Number.isFinite(num2) && num2 >= 250 && num2 <= 6e4)) {
+      const num3 = Number(v);
+      if (v !== "" && v !== "0" && v !== "off" && !(Number.isFinite(num3) && num3 >= 250 && num3 <= 6e4)) {
         return c.json({ error: "hedge_after_ms must be empty (adaptive), 0 (off), or 250\u201360000 milliseconds" }, 400);
       }
       await setSetting(store, "hedge_after_ms", v === "off" ? "0" : v);
@@ -23066,6 +23193,36 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     await setSetting(store, "disabled_models", JSON.stringify([...off2].flatMap(([p, ms]) => [...ms].map((m) => [p, m]))));
     bump("models");
     return c.json({ ok: true, enabled: !inner.has(model) });
+  });
+  app2.post("/panel/api/models/toggle-batch", async (c) => {
+    const store = c.get("store");
+    const body = await c.req.json().catch(() => ({}));
+    const pairs = Array.isArray(body.pairs) ? body.pairs : [];
+    if (!pairs.length) return c.json({ error: "pairs is required" }, 400);
+    const on2 = body.on === true || body.on === "1" || body.on === "true";
+    const settings = await getSettings(store);
+    const off2 = disabledModelMap(settings);
+    let changed = 0;
+    for (const pair of pairs) {
+      const pid2 = String(Array.isArray(pair) ? pair[0] : pair && pair.provider || "").trim();
+      const mid = String(Array.isArray(pair) ? pair[1] : pair && pair.model || "").trim();
+      if (!pid2 || !mid) continue;
+      const inner = off2.get(pid2) || /* @__PURE__ */ new Set();
+      const isOff = inner.has(mid);
+      if (on2 && isOff) {
+        inner.delete(mid);
+        changed++;
+      } else if (!on2 && !isOff) {
+        inner.add(mid);
+        changed++;
+      } else continue;
+      if (inner.size) off2.set(pid2, inner);
+      else off2.delete(pid2);
+    }
+    if (!changed) return c.json({ ok: true, changed: 0, on: on2 });
+    await setSetting(store, "disabled_models", JSON.stringify([...off2].flatMap(([p, ms]) => [...ms].map((m) => [p, m]))));
+    bump("models");
+    return c.json({ ok: true, changed, on: on2 });
   });
   app2.post("/panel/api/keys/revoke-all", async (c) => {
     const store = c.get("store");
@@ -23985,32 +24142,59 @@ async function syncCatalog(store, rawUrl) {
   if (!url || url.protocol !== "http:" && url.protocol !== "https:") {
     throw new CatalogSyncError("Catalog URL must be a valid http(s) URL", 400);
   }
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 2e4);
-  let res;
-  try {
-    res = await fetch(url.href, { headers: { accept: "application/json" }, signal: ctl.signal });
-  } catch (err) {
-    throw new CatalogSyncError("Could not fetch the catalog: " + (err && err.message ? err.message : String(err)), 502);
-  } finally {
-    clearTimeout(timer);
+  const getJson = /* @__PURE__ */ __name(async (target, label) => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 2e4);
+    let res;
+    try {
+      res = await fetch(target, { headers: { accept: "application/json" }, signal: ctl.signal });
+    } catch (err) {
+      throw new CatalogSyncError("Could not fetch the " + label + ": " + (err && err.message ? err.message : String(err)), 502);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) throw new CatalogSyncError("The " + label + " answered HTTP " + res.status, 502);
+    try {
+      return await res.json();
+    } catch {
+      throw new CatalogSyncError("The " + label + " did not return JSON", 502);
+    }
+  }, "getJson");
+  const raw2 = await getJson(url.href, "catalog");
+  const providersList = raw2 && Array.isArray(raw2.providers) ? raw2.providers : null;
+  if (!providersList) throw new CatalogSyncError("Catalog carried no providers array", 400);
+  let modelsList = null;
+  const nested = providersList.some((p) => p && Array.isArray(p.models));
+  if (!nested) {
+    const modelsRaw = await getJson(modelsUrlFor(url.href), "model list");
+    modelsList = modelsRaw && Array.isArray(modelsRaw.models) ? modelsRaw.models : null;
+    if (!modelsList) throw new CatalogSyncError("The model list carried no models array", 400);
   }
-  if (!res.ok) throw new CatalogSyncError("Catalog answered HTTP " + res.status, 502);
-  let raw2;
-  try {
-    raw2 = await res.json();
-  } catch {
-    throw new CatalogSyncError("Catalog did not return JSON", 502);
-  }
-  const list = raw2 && Array.isArray(raw2.providers) ? raw2.providers : null;
-  if (!list) throw new CatalogSyncError("Catalog carried no providers array", 400);
-  const built = buildKnownSnapshot(list);
-  const providerTotal = Object.keys(built.providers).length;
-  if (!providerTotal) {
+  const merged = modelsList ? providersList.map((p) => ({
+    ...p,
+    models: modelsList.filter((m) => m && String(m.provider_id) === String(p.provider_id))
+  })) : providersList;
+  const built = buildKnownSnapshot(merged);
+  const configured = catalogConfig(providersList, modelsList);
+  if (!configured.length) {
     throw new CatalogSyncError("Catalog carried no usable providers (every entry needs a base URL and at least one model)", 400);
   }
-  const modelTotal = Object.values(built.providers).reduce((n, p) => n + Object.keys(p.models).length, 0);
+  const providerTotal = configured.length;
+  const modelTotal = configured.reduce((n, p) => n + p.models.length, 0);
   const syncedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const keepAliases = [];
+  try {
+    const current = await getConfig(store);
+    if (current && Array.isArray(current.aliases)) keepAliases.push(...current.aliases);
+  } catch (_) {
+  }
+  await putConfig(store, {
+    version: 1,
+    generated_at: syncedAt,
+    providers: configured,
+    aliases: keepAliases
+  });
+  resetConfigCache();
   await setSetting(store, "catalog_snapshot", JSON.stringify(built.providers));
   await setSetting(store, "catalog_url", url.href);
   await setSetting(store, "catalog_synced_at", syncedAt);
@@ -24018,8 +24202,10 @@ async function syncCatalog(store, rawUrl) {
   const { list: routeList, joined } = autoJoinRoutes(settings);
   if (joined.length) {
     await setSetting(store, "routes", JSON.stringify(routeList));
-    bump("catalog");
   }
+  bump("catalog");
+  bump("providers");
+  bump("models");
   return {
     ok: true,
     source: url.href,

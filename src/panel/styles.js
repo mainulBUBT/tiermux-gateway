@@ -1080,6 +1080,13 @@ textarea { resize:vertical; min-height:96px; line-height:1.6; font-family:var(--
 .mmt-secondary { margin-bottom:14px; }
 .mmt-secondary .filter { font-size:12px; padding:6px 11px; }
 .mmt-secondary select { padding:6px 10px; }
+.mgroups { display:flex; flex-direction:column; gap:18px; }
+.mgroup { border:1px solid var(--hairline); border-radius:var(--radius); background:var(--surface); padding:12px 14px 14px; }
+.mgroup-head { display:flex; align-items:center; gap:10px; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--hairline); }
+.mgroup-id { min-width:0; flex:1 1 auto; }
+.mgroup-name { font-size:13.5px; font-weight:600; letter-spacing:-.01em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mgroup-count { font-family:var(--mono); font-size:11px; color:var(--text-faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mgroup-acts { display:flex; align-items:center; gap:6px; flex:0 0 auto; }
 .mcards { display:grid; grid-template-columns:repeat(auto-fill,minmax(268px,1fr)); gap:12px; }
 .mcard { border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); padding:13px 14px;
   display:flex; flex-direction:column; gap:9px; box-shadow:var(--shadow-sm);

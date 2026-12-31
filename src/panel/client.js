@@ -1719,8 +1719,32 @@ export const CLIENT = String.raw`
     // this service carry"; the operator's question is "what can a caller ask
     // for, what does it cost, and is it on" -- and the same answer can be
     // asked by several services, which is the whole point of a router.
-    h += '<div class="mcards">';
+    // One section per service: the Models tab answers "what does this
+    // service carry and which of its models are on", so the provider is the
+    // heading and its models sit under it, with one switch for the whole list.
+    var groups = [], byPid = {};
     shown.forEach(function (r) {
+      var pid = r.provider.provider_id;
+      if (!byPid[pid]) { byPid[pid] = { provider: r.provider, rows: [] }; groups.push(byPid[pid]); }
+      byPid[pid].rows.push(r);
+    });
+    h += '<div class="mgroups">';
+    groups.forEach(function (g) {
+      var onCount = g.rows.filter(function (r) { return r.enabled; }).length;
+      var gst = serviceState(g.provider);
+      h += '<section class="mgroup">';
+      h += '<div class="mgroup-head">' +
+        '<span class="avatar ' + gst.tone + '">' + esc(initials(g.provider.display_name)) + '</span>' +
+        '<div class="mgroup-id"><div class="mgroup-name">' + esc(g.provider.display_name) +
+          (g.provider.custom ? ' <span class="svc-tag">custom</span>' : '') + '</div>' +
+          '<div class="mgroup-count">' + esc(g.provider.base_url) + '</div></div>' +
+        '<div class="mgroup-acts">' +
+          '<span class="eyebrow">' + onCount + ' of ' + g.rows.length + ' on</span>' +
+          '<button class="svc-act" data-models-bulk="' + esc(g.provider.provider_id) + '" data-on="1" title="Switch every model of this service on">All on</button>' +
+          '<button class="svc-act" data-models-bulk="' + esc(g.provider.provider_id) + '" data-on="0" title="Switch every model of this service off">All off</button>' +
+        '</div></div>';
+      h += '<div class="mcards">';
+      g.rows.forEach(function (r) {
       var st = serviceState(r.provider);
       var caps = [];
       if (r.custom) caps.push('YOURS');
@@ -1757,6 +1781,8 @@ export const CLIENT = String.raw`
         (r.names && r.names.length ? '<div class="mcard-also">in ' + '<button type="button" class="linkish" data-model-refs="' + esc(r.provider.provider_id) + '" data-model="' + esc(r.model_id) + '" ' +
           'title="See this model in your own models, or add it to one">' + esc(r.names.join(', ')) + '</button></div>' : '') +
       '</article>';
+      });
+      h += '</div></section>';
     });
     h += '</div>';
     h += '</div>';
@@ -3762,7 +3788,7 @@ export const CLIENT = String.raw`
     if (st === 'general') {
       var cat = d.catalog || {};
       h += '<div class="panel"><div class="panel-head"><h3>Catalog</h3><span class="eyebrow">providers &amp; models reference</span></div><div class="panel-pad" style="padding-top:0">' +
-        '<div class="row-form"><label class="field" style="flex:1;min-width:280px">Catalog URL<input id="catalogUrl" value="' + esc(cat.url || 'https://tiermux.cv/catalog') + '" placeholder="https://tiermux.cv/catalog"></label>' +
+        '<div class="row-form"><label class="field" style="flex:1;min-width:280px">Catalog URL<input id="catalogUrl" value="' + esc(cat.url || 'https://tiermux.cv/providers') + '" placeholder="https://tiermux.cv/providers"></label>' +
         '<button class="primary" id="btnSyncCatalog">Sync now</button></div>' +
         '<p class="hint tight">' + esc(cat.providers || 0) + ' providers · ' + esc(cat.models || 0) + ' models · ' + (cat.synced_at ? 'synced ' + esc(cat.synced_at) : 'bundled snapshot') + '.</p>' +
         '<div class="row-form" style="margin-top:12px"><label class="field" style="max-width:320px">Auto-sync<select id="catalogAutoSync">' +
@@ -4301,6 +4327,21 @@ export const CLIENT = String.raw`
         api('/panel/api/models/toggle', { method: 'POST', body: { provider: provider, model: model } })
           .then(function (r) { toast(model + (r.enabled ? ' switched on' : ' switched off')); return load(); })
           .catch(function (e) { toast(e.message, true); sw.disabled = false; });
+      });
+    });
+
+    each('[data-models-bulk]', function (b) {
+      b.addEventListener('click', function () {
+        var pid = b.getAttribute('data-models-bulk');
+        var on = b.getAttribute('data-on') === '1';
+        var d = state.data || {};
+        var p = (d.providers || []).filter(function (x) { return x.provider_id === pid; })[0];
+        var pairs = ((p && p.models) || []).map(function (m) { return [pid, m.model_id]; });
+        if (!pairs.length) { toast('This service carries no models', true); return; }
+        b.disabled = true;
+        api('/panel/api/models/toggle-batch', { method: 'POST', body: { pairs: pairs, on: on } })
+          .then(function (r) { toast(pid + ': ' + r.changed + ' model' + (r.changed === 1 ? '' : 's') + (on ? ' switched on' : ' switched off')); return load(); })
+          .catch(function (e) { toast(e.message, true); b.disabled = false; });
       });
     });
 
