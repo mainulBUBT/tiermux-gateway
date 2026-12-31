@@ -16,6 +16,7 @@ import { normalizeModelKey } from './config.js';
 import { clampBand } from './plans.js';
 import { freeClassOf } from './lib/free.js';
 import { clockNow } from './lib/clock.js';
+import { POLICY_KEYS, ROUTER_POLICY_IDS, policyWeights } from './router-policy.js';
 import {
   circuitAllows, modelAllows, quotaAllows, quotaHeadroom, providerState, toolDemotion, toolsOnly,
   successRate, latencyOf, throughputOf, usableKeyCount, readyKeyCount, usageShare,
@@ -452,7 +453,19 @@ export function scoreCandidate(c, opts, weights) {
 // Ranks the whole catalog when the caller did not name a model. Exported so
 // `/v1/models` can list what `auto` would pick, in the order it would pick it.
 export function rankAuto(index, opts = {}, profile = 'balanced', { stable = false } = {}) {
-  const w = weightsFor(profile);
+  // An operator-saved router replaces the profile's weights with the ones its
+  // ordered policy list produces (first policy counts most). No router saved
+  // means the profile weights stand, so nothing changes until someone saves.
+  const rc = opts.router && opts.router.enabled ? opts.router : null;
+  let w = weightsFor(profile);
+  if (rc) {
+    const pw = policyWeights(rc.policies);
+    w = Object.assign({}, w);
+    for (const id of ROUTER_POLICY_IDS) {
+      for (const k of POLICY_KEYS[id]) w[k] = 0;
+    }
+    Object.assign(w, pw);
+  }
   // Asking for the reasoning profile IS asking for reasoning, whatever the
   // request body says.
   const o = profile === 'reasoning' ? Object.assign({}, opts, { wantReasoning: true }) : opts;
@@ -560,7 +573,51 @@ export function rankAuto(index, opts = {}, profile = 'balanced', { stable = fals
   const head = fairHead(ordered, o, stable);
   const inHead = new Set(head);
   const rest = fairTail(ordered.filter((x) => !inHead.has(x.c)).map((x) => x.c), o, stable);
-  return head.concat(rest);
+  const out = head.concat(rest);
+
+  if (rc) {
+    // Selector: weighted-random picks the head in proportion to its score
+    // instead of always taking the best one; the rest of the order is kept.
+    if (rc.selector === 'weighted-random' && out.length > 1) {
+      const top = scored[0].score;
+      const pool = out.slice(0, Math.min(out.length, 8));
+      const shares = pool.map((c) => {
+        const entry = scored.find((x) => x.c === c);
+        const s = entry ? Math.max(0.0001, entry.score - top + 10) : 1;
+        return s;
+      });
+      const total = shares.reduce((a, b2) => a + b2, 0);
+      let r = (clockNow() % 1000003) / 1000003 * total;
+      let pick = 0;
+      for (let i = 0; i < pool.length; i++) { r -= shares[i]; if (r <= 0) { pick = i; break; } }
+      if (pick > 0) {
+        const chosen = pool[pick];
+        out.splice(out.indexOf(chosen), 1);
+        out.unshift(chosen);
+      }
+    }
+    // Fallback abort: only the chosen candidate is tried, the failure is the
+    // provider's answer rather than the next best model.
+    if (rc.fallback === 'abort' && out.length > 1) out.length = 1;
+  }
+  if (o.trace) {
+    out.trace = {
+      profile,
+      router: rc ? { policies: rc.policies, selector: rc.selector, fallback: rc.fallback } : null,
+      weights: w,
+      top: scored.slice(0, 8).map((x) => ({
+        provider: x.c.provider.provider_id,
+        model: x.c.model.model_id,
+        score: Math.round(x.score * 10) / 10,
+        tier: tierOf(x.c.model),
+        free: isFreeModel(x.c.model),
+        tools: !!x.c.model.tools,
+        vision: !!x.c.model.vision,
+        context_window: Number(x.c.model.context_window) || 0
+      }))
+    };
+  }
+  return out;
 }
 
 // The failover tail, smoothed. A chain is walked one attempt at a time, and on
@@ -761,6 +818,7 @@ export function resolve(index, requested, opts = {}) {
   if (isRetiredDynamicName(name)) throw new NoRouteError(requested);
 
   let candidates = null;
+  let autoTrace = null;
   let via = '';
   // An alias whose strategy names an order is an instruction, not a ranking:
   // spreadByProvider must not reshuffle it.
@@ -837,6 +895,7 @@ export function resolve(index, requested, opts = {}) {
     } else {
       ranked = rankAuto(index, opts, profile);
     }
+    autoTrace = (ranked && ranked.trace) || null;
     const seenCand = new Set();
     candidates = [];
     for (const c of tagged.concat(ranked)) {
@@ -1023,7 +1082,7 @@ export function resolve(index, requested, opts = {}) {
   // to be able to walk one whole tagged chain and still reach the next
   // tagged model behind it (see inference.js).
   const taggedCount = taggedSet ? ordered.filter((c) => taggedSet.has(c)).length : 0;
-  return { via, profile, candidates: ordered, sticky, taggedCount };
+  return { via, profile, candidates: ordered, sticky, taggedCount, trace: autoTrace };
 }
 
 function keepsSession(c, opts) {

@@ -12,6 +12,8 @@ import { Hono } from 'hono';
 import { migrate } from './store/migrate.js';
 import * as repo from './store/repo.js';
 import { loadConfig, normalizeModelKey, resetConfigCache } from './config.js';
+import { parseRouterConfig, policyWeights, ROUTER_POLICY_IDS, ROUTER_POLICY_INFO, SELECTORS, FALLBACKS, DEFAULT_ROUTER } from './router-policy.js';
+import { recentRouterTraces, clearRouterTraces } from './router-trace.js';
 import { buildIndex, matchPatterns, rankAuto, resolve as resolveRoute, isReachable, tierOf, isOrdered, autoProfile, TIERS, isFreeModel, freeSourceOf } from './router.js';
 import { parseBandRules, parseQualityMap, effectiveBand, suggestBandFor } from './bands.js';
 import { execute, UpstreamError, AllCandidatesFailedError } from './inference.js';
@@ -360,7 +362,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     const promptTokens = estimatePromptTokens(body);
     applyAccountLimits(apiKey, body, 'openai', promptTokens);
 
-    const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context(store);
+    const { cfg, index, providerKeys, hedge, hide, keyRotation, router } = await context(store);
     const hostedKey = isHostedCustomer(apiKey);
     const shown = shownModel(apiKey, body.model, hide);
     let result;
@@ -384,7 +386,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
           ownOnly: cfg.ownOnly,
-          ...planRouteOpts(apiKey, c, { promptTokens })
+          ...planRouteOpts(apiKey, c, { promptTokens, router })
         }
       });
     } catch (err) {
@@ -449,7 +451,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     const promptTokens = estimateTokens(body);
     applyAccountLimits(apiKey, body, 'anthropic', promptTokens);
 
-    const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context(store);
+    const { cfg, index, providerKeys, hedge, hide, keyRotation, router } = await context(store);
     const hostedKey = isHostedCustomer(apiKey);
     const shown = shownModel(apiKey, body.model, hide);
 
@@ -487,7 +489,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
           ownOnly: cfg.ownOnly,
-          ...planRouteOpts(apiKey, c, { promptTokens })
+          ...planRouteOpts(apiKey, c, { promptTokens, router })
         }
       });
     } catch (err) {
@@ -561,13 +563,13 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     if (!body.model) throw new HttpError(400, 'model is required', 'invalid_request');
     if (body.input == null) throw new HttpError(400, 'input is required', 'invalid_request');
     assertHostedModel(apiKey, body.model);
-    const { index, providerKeys, hide, keyRotation } = await context(store);
+    const { index, providerKeys, hide, keyRotation, router } = await context(store);
     const hostedKey = isHostedCustomer(apiKey);
     const shown = shownModel(apiKey, body.model, hide);
 
     let resolved;
     try {
-      resolved = resolveRoute(index, body.model, { providerKeys, kind: 'embedding', ...planRouteOpts(apiKey, c, { promptTokens: Math.max(1, Math.ceil(JSON.stringify(body.input || '').length / 4)) }) });
+      resolved = resolveRoute(index, body.model, { providerKeys, kind: 'embedding', ...planRouteOpts(apiKey, c, { promptTokens: Math.max(1, Math.ceil(JSON.stringify(body.input || '').length / 4)), router }) });
     } catch (err) {
       logFailure(c, store, apiKey, body.model, err, { stream: false, format: 'embeddings' });
       throw err;
@@ -713,7 +715,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     const promptTokens = estimatePromptTokens(body);
     applyAccountLimits(apiKey, body, 'responses', promptTokens);
 
-    const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context(store);
+    const { cfg, index, providerKeys, hedge, hide, keyRotation, router } = await context(store);
     const hostedKey = isHostedCustomer(apiKey);
     const shown = shownModel(apiKey, body.model, hide);
     // Which tools were declared freeform decides how a tool call is shaped on
@@ -742,7 +744,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
           ownOnly: cfg.ownOnly,
-          ...planRouteOpts(apiKey, c, { promptTokens })
+          ...planRouteOpts(apiKey, c, { promptTokens, router })
         }
       });
     } catch (err) {
@@ -806,7 +808,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     const promptTokens = estimatePromptTokens({ contents: body.contents, system: body.systemInstruction, tools: body.tools });
     applyAccountLimits(apiKey, body, 'gemini', promptTokens);
 
-    const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context(store);
+    const { cfg, index, providerKeys, hedge, hide, keyRotation, router } = await context(store);
     const wantStream = action === 'streamGenerateContent' || body.stream === true;
     const hostedKey = isHostedCustomer(apiKey);
     const shown = shownModel(apiKey, requestedModel, hide);
@@ -836,7 +838,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
           ownOnly: cfg.ownOnly,
-          ...planRouteOpts(apiKey, c, { promptTokens })
+          ...planRouteOpts(apiKey, c, { promptTokens, router })
         }
       });
     } catch (err) {
@@ -1400,6 +1402,18 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
         // behind it (see servedHeaders).
         hide_upstream: settings.hide_upstream === '1'
       },
+      router: (() => {
+        const saved = parseRouterConfig(settings.router);
+        const cfg = saved || DEFAULT_ROUTER;
+        return {
+          saved: !!saved,
+          config: cfg,
+          weights: policyWeights(cfg.policies),
+          policies: ROUTER_POLICY_IDS.map((id) => ({ id, ...ROUTER_POLICY_INFO[id], on: cfg.policies.includes(id) })),
+          selectors: SELECTORS,
+          fallbacks: FALLBACKS
+        };
+      })(),
       catalog: {
         url: settings.catalog_url || DEFAULT_CATALOG_URL,
         synced_at: settings.catalog_synced_at || null,
@@ -1583,6 +1597,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
       routeOpts: {
         needTools: false, needVision: false, wantReasoning: false,
         reasoningEffort,
+        router: ctx.router,
         // Estimated like the API surfaces, so a Playground test of bare
         // `auto` earns the same band a real request of this size would.
         promptTokens: estimatePromptTokens({ messages: history }), fallbackAlias: ctx.cfg.fallbackAlias, ownOnly: ctx.cfg.ownOnly
@@ -2278,6 +2293,55 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
   app.get('/panel/api/known-providers', (c) => c.json({ ok: true, providers: knownProviders() }));
   app.get('/panel/api/known-models', (c) => {
     return c.json({ ok: true, models: knownModelRows(String(c.req.query('provider') || '')) });
+  });
+
+  // The operator's router: an ordered policy list (order is weight), a
+  // selector for the head, and what happens when the chosen model fails.
+  app.get('/panel/api/router', async (c) => {
+    const store = c.get('store');
+    const settings = await repo.getSettings(store);
+    const saved = parseRouterConfig(settings.router);
+    const config = saved || DEFAULT_ROUTER;
+    return c.json({
+      ok: true,
+      saved: !!saved,
+      config,
+      weights: policyWeights(config.policies),
+      policies: ROUTER_POLICY_IDS.map((id) => ({ id, ...ROUTER_POLICY_INFO[id], on: config.policies.includes(id) })),
+      selectors: SELECTORS,
+      fallbacks: FALLBACKS,
+      traces: recentRouterTraces()
+    });
+  });
+
+  app.post('/panel/api/router', async (c) => {
+    const store = c.get('store');
+    const body = await c.req.json().catch(() => ({}));
+    const policies = Array.isArray(body.policies)
+      ? body.policies.map(String).filter((id, i, a) => ROUTER_POLICY_IDS.includes(id) && a.indexOf(id) === i)
+      : null;
+    if (!policies || !policies.length) return c.json({ error: 'policies must name at least one policy' }, 400);
+    const cfg = {
+      enabled: body.enabled !== false,
+      policies,
+      selector: SELECTORS.includes(body.selector) ? body.selector : 'argmax',
+      fallback: FALLBACKS.includes(body.fallback) ? body.fallback : 'next-best'
+    };
+    await repo.setSetting(store, 'router', JSON.stringify(cfg));
+    bump('router');
+    return c.json({ ok: true, config: cfg, weights: policyWeights(cfg.policies) });
+  });
+
+  app.post('/panel/api/router/reset', async (c) => {
+    const store = c.get('store');
+    await repo.setSetting(store, 'router', '');
+    bump('router');
+    return c.json({ ok: true, config: DEFAULT_ROUTER });
+  });
+
+  app.post('/panel/api/router/traces/clear', async (c) => {
+    clearRouterTraces();
+    return c.json({ ok: true });
   });
 
   // Verifies an account service's token by minting its next session. The
@@ -3110,7 +3174,9 @@ async function context(store) {
     // Keep the upstream to ourselves: the caller is answered under the name it
     // asked for, with no provider, no real model id and no hop count. An
     // install that never set it behaves exactly as before.
-    hide: settings.hide_upstream === '1'
+    hide: settings.hide_upstream === '1',
+    // The operator's saved router (null = the built-in profile weights).
+    router: parseRouterConfig(settings.router)
   };
 }
 
@@ -3519,6 +3585,7 @@ const DENY_CUSTOMER_PAID = { async reserve() { return { ok: false, reason: 'wall
 
 function planRouteOpts(apiKey, c, opts = {}) {
   const out = {};
+  if (opts.router) out.router = opts.router;
   const a = apiKey && apiKey.account ? apiKey.account.access : null;
   if (apiKey && apiKey.strictBands) {
     out.allowedBands = apiKey.allowedBands;

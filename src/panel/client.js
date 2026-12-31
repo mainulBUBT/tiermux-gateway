@@ -48,7 +48,10 @@ export const CLIENT = String.raw`
     pastedKey: '',
     // The Playground: one real request through the gateway from the panel, so
     // "does any of this work" is answerable before a client is configured.
-    play: { model: 'prism', prompt: '', system: '', maxTokens: 1024, temperature: '', reasoningEffort: '', pickerOpen: false, pickerQuery: '', pickerFocus: false, busy: false, showOpts: false, messages: [], atBottom: true, unseen: 0 }
+    play: { model: 'prism', prompt: '', system: '', maxTokens: 1024, temperature: '', reasoningEffort: '', pickerOpen: false, pickerQuery: '', pickerFocus: false, busy: false, showOpts: false, messages: [], atBottom: true, unseen: 0 },
+    // The Router tab's unsaved draft, and the last decisions the worker took.
+    routerDraft: null,
+    routerTraces: null
   };
 
   function esc(s) {
@@ -3348,6 +3351,94 @@ export const CLIENT = String.raw`
   // The thread lives in state.play.messages so it survives a re-render, and the
   // whole thread is sent on every turn: a model that cannot see the earlier
   // turns is not the model a client gets.
+  // The router: which policy decides which model, in the operator's order, ar
+  // ki hoy jokhon bachha model ta fail kore. Nyay: order = weight.
+  function viewRouter(d) {
+    var info = d.router || {};
+    if (!state.routerDraft) {
+      var c0 = info.config || {};
+      state.routerDraft = {
+        policies: (c0.policies || []).slice(),
+        selector: c0.selector || 'argmax',
+        fallback: c0.fallback || 'next-best'
+      };
+    }
+    var draft = state.routerDraft;
+    var all = info.policies || [];
+    var on = draft.policies;
+    var off = all.filter(function (p) { return on.indexOf(p.id) === -1; });
+    function row(p, idx) {
+      return '<div class="rt-policy">' +
+        '<span class="rt-rank">' + (idx + 1) + '</span>' +
+        '<div class="rt-body"><strong>' + esc(p.label) + '</strong><span class="hint tight">' + esc(p.hint) + '</span></div>' +
+        '<div class="rt-acts">' +
+        '<button class="ricon" data-rup="' + esc(p.id) + '"' + (idx === 0 ? ' disabled' : '') + ' title="Move up">\u2191</button>' +
+        '<button class="ricon" data-rdown="' + esc(p.id) + '"' + (idx === on.length - 1 ? ' disabled' : '') + ' title="Move down">\u2193</button>' +
+        '<button class="ricon" data-rremove="' + esc(p.id) + '" title="Remove this policy">\u2715</button>' +
+        '</div></div>';
+    }
+    var h = '<div class="page-head"><div><h2>Router</h2><p class="sub">Which policy decides which model for <code class="inline">prism</code>, and what happens when the chosen model fails.</p></div></div>';
+
+    h += '<div class="grid-2"><div class="panel"><div class="panel-head"><h3>Policies</h3>' +
+      infoBtn('Each policy scores every candidate; the policy on top weighs most. Order is weight — first counts most.') + '</div>' +
+      '<div class="panel-pad">';
+    if (!on.length) h += empty('No policies', 'Add at least one policy: without one the profile weights decide and prism is the old prism.');
+    on.forEach(function (id) {
+      var p = all.filter(function (x) { return x.id === id; })[0] || { id: id, label: id, hint: '' };
+      h += row(p, on.indexOf(id));
+    });
+    h += '</div></div>';
+
+    h += '<div class="panel"><div class="panel-head"><h3>Selection</h3></div><div class="panel-pad">' +
+      selectHtml('routerSelector', 'Head selector', 'Best score', [['argmax', 'Best score — always the top candidate'], ['weighted-random', 'Weighted random — score decides the odds (A/B)']], draft.selector) +
+      selectHtml('routerFallback', 'When it fails', 'Next best', [['next-best', 'Next best model (failover)'], ['retry-after-cooldown', 'Another provider, then back off'], ['abort', 'Abort after the first choice']], draft.fallback) +
+      '<p class="hint tight">A request that names a model directly is never re-ranked by the router.</p>' +
+      '<div class="row-form" style="margin-top:12px">' +
+      '<button class="primary" id="btnRouterSave">Save router</button>' +
+      '<button class="secondary" id="btnRouterReset">Reset to default</button>' +
+      (info.saved ? '<span class="eyebrow">custom</span>' : '<span class="eyebrow">built-in default</span>') +
+      '</div></div></div></div>';
+
+    // Policies not in the stack yet: click to add.
+    if (off.length) {
+      h += '<div class="panel"><div class="panel-head"><h3>Available policies</h3></div><div class="panel-pad">' +
+        '<div class="rt-off">' + off.map(function (p) {
+          return '<button class="filter" data-radd="' + esc(p.id) + '" title="' + esc(p.hint) + '">+ ' + esc(p.label) + '</button>';
+        }).join(' ') + '</div></div></div>';
+    }
+
+    // Weights actually applied, so the operator can see the arithmetic.
+    if (info.weights) {
+      var wk = Object.keys(info.weights).filter(function (k) { return info.weights[k] > 0; });
+      h += '<div class="panel"><div class="panel-head"><h3>Weights in effect</h3></div><div class="panel-pad"><div class="rt-weights">' +
+        wk.map(function (k) { return '<span class="rt-w"><code>' + esc(k) + '</code> ' + Math.round(info.weights[k] * 10) / 10 + '</span>'; }).join('') +
+        '</div></div></div>';
+    }
+
+    var traces = state.routerTraces || [];
+    h += '<div class="panel"><div class="panel-head"><h3>Recent decisions</h3>' +
+      '<button class="secondary" id="btnRouterTraces" style="margin-left:auto">Refresh</button></div><div class="panel-pad">';
+    if (!traces.length) h += '<p class="hint tight">No routing decisions yet in this worker — send a prism request and refresh.</p>';
+    traces.slice(0, 12).forEach(function (t) {
+      var tr = t.trace || {};
+      h += '<div class="rt-trace"><div class="rt-trace-head"><span class="mono">' + esc(t.requested || '') + '</span> ' +
+        '<span class="eyebrow">' + esc(t.via || '') + '</span>' +
+        '<span class="eyebrow">' + esc(t.profile || '') + '</span>' +
+        '<span class="faint" style="margin-left:auto">' + esc(new Date(t.at || 0).toLocaleTimeString()) + '</span></div>' +
+        '<div class="rt-trace-picked">picked <code>' + esc(t.picked || '—') + '</code> of ' + esc(String(t.candidates || 0)) + ' candidates' +
+        (tr.router ? ' · policies: ' + esc((tr.router.policies || []).join(' > ')) : ' · profile weights') + '</div>' +
+        (tr.top && tr.top.length ? '<div class="rt-trace-top">' + tr.top.slice(0, 4).map(function (x, i) {
+          return '<div class="rt-top-row"><span class="rt-rank">' + (i + 1) + '</span>' +
+            '<span class="mono">' + esc(x.provider + '/' + x.model) + '</span>' +
+            '<span class="faint">' + esc(x.tier || 'mid') + (x.free ? ' · free' : '') + '</span>' +
+            '<span class="rt-score">' + esc(String(x.score)) + '</span></div>';
+        }).join('') + '</div>' : '') +
+        '</div>';
+    });
+    h += '</div></div>';
+    return h;
+  }
+
   function viewPlay(d) {
     var p = state.play;
     var ready = d.providers.filter(function (x) { return x.enabled && (x.keyless || x.key_count); });
@@ -4062,7 +4153,7 @@ export const CLIENT = String.raw`
     // "routes" opens the same page as the nav's "mapping" entry: the Models tab
     // links here ("in deepseek") and needs a name for it.
     var tab = state.tab === 'routes' ? 'mapping' : state.tab;
-    var fn = { overview: viewOverview, services: viewServices, models: viewModels, mapping: viewMyModels, playground: viewPlay, connect: viewConnect, users: viewUsers, activity: viewActivity, reports: viewReports, settings: viewSettings }[tab] || viewOverview;
+    var fn = { overview: viewOverview, services: viewServices, models: viewModels, mapping: viewMyModels, router: viewRouter, playground: viewPlay, connect: viewConnect, users: viewUsers, activity: viewActivity, reports: viewReports, settings: viewSettings }[tab] || viewOverview;
     // A re-render replaces every node, which quietly resets both scroll
     // positions to the top. On the Models page that meant every toggle
     // action (load() after it) threw the operator back to the header, and in
@@ -4097,7 +4188,7 @@ export const CLIENT = String.raw`
   // The tab lives in the URL as well as in memory, so a reload lands where the
   // operator was instead of on the Overview. replaceState, not a hash: no
   // history entry per click, no jump, and the server never sees it.
-  var TABS = ['overview', 'services', 'models', 'mapping', 'playground', 'connect', 'users', 'activity', 'reports', 'settings'];
+  var TABS = ['overview', 'services', 'models', 'mapping', 'router', 'playground', 'connect', 'users', 'activity', 'reports', 'settings'];
   function tabFromUrl() {
     var m = /[?&]tab=([a-z]+)/.exec(location.search || '');
     return m && TABS.indexOf(m[1]) !== -1 ? m[1] : '';
@@ -4119,8 +4210,25 @@ export const CLIENT = String.raw`
     document.getElementById('backdrop').classList.remove('visible');
     if (tab === 'activity' && !state.logs.length) refreshLogs();
     if (tab === 'reports') refreshReports();
+    if (tab === 'router') refreshRouterTraces();
     render();
     window.scrollTo(0, 0);
+  }
+
+  function refreshRouterTraces() {
+    return api('/panel/api/router').then(function (r) {
+      state.routerTraces = r.traces || [];
+      state.routerDraft = null;
+      render();
+    }).catch(function () {});
+  }
+
+  function saveRouter() {
+    var d = state.routerDraft;
+    if (!d) return;
+    api('/panel/api/router', { method: 'POST', body: d })
+      .then(function () { state.routerDraft = null; toast('Router saved'); return load(); })
+      .catch(function (e) { toast(e.message, true); });
   }
 
   function wire() {
@@ -4329,6 +4437,51 @@ export const CLIENT = String.raw`
           .catch(function (e) { toast(e.message, true); sw.disabled = false; });
       });
     });
+
+    // Router tab: policy order and on/off, saved as one document.
+    function routerToggle(id, add) {
+      var d = state.routerDraft;
+      if (!d) return;
+      var at = d.policies.indexOf(id);
+      if (add && at === -1) d.policies.push(id);
+      if (!add && at !== -1) d.policies.splice(at, 1);
+      render();
+    }
+    each('[data-rup]', function (b) {
+      b.addEventListener('click', function () {
+        var d = state.routerDraft; if (!d) return;
+        var id = b.getAttribute('data-rup'), i = d.policies.indexOf(id);
+        if (i > 0) { d.policies.splice(i, 1); d.policies.splice(i - 1, 0, id); render(); }
+      });
+    });
+    each('[data-rdown]', function (b) {
+      b.addEventListener('click', function () {
+        var d = state.routerDraft; if (!d) return;
+        var id = b.getAttribute('data-rdown'), i = d.policies.indexOf(id);
+        if (i > -1 && i < d.policies.length - 1) { d.policies.splice(i, 1); d.policies.splice(i + 1, 0, id); render(); }
+      });
+    });
+    each('[data-rremove]', function (b) {
+      b.addEventListener('click', function () { routerToggle(b.getAttribute('data-rremove'), false); });
+    });
+    each('[data-radd]', function (b) {
+      b.addEventListener('click', function () { routerToggle(b.getAttribute('data-radd'), true); });
+    });
+    each('#routerSelector', function (el) {
+      el.addEventListener('change', function () { if (state.routerDraft) state.routerDraft.selector = el.value; });
+    });
+    each('#routerFallback', function (el) {
+      el.addEventListener('change', function () { if (state.routerDraft) state.routerDraft.fallback = el.value; });
+    });
+    each('#btnRouterSave', function (b) { b.addEventListener('click', saveRouter); });
+    each('#btnRouterReset', function (b) {
+      b.addEventListener('click', function () {
+        api('/panel/api/router/reset', { method: 'POST', body: {} })
+          .then(function () { state.routerDraft = null; toast('Router reset to the built-in default'); return load(); })
+          .catch(function (e) { toast(e.message, true); });
+      });
+    });
+    each('#btnRouterTraces', function (b) { b.addEventListener('click', refreshRouterTraces); });
 
     each('[data-models-bulk]', function (b) {
       b.addEventListener('click', function () {

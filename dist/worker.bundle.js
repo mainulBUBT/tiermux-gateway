@@ -4873,6 +4873,88 @@ function modelKeyOf(id12, stripPath) {
 }
 __name(modelKeyOf, "modelKeyOf");
 
+// src/router-policy.js
+var ROUTER_POLICY_IDS = ["health", "performance", "cheapest", "quality", "context", "capability", "fairness", "headroom"];
+var ROUTER_POLICY_INFO = {
+  health: { label: "Health", hint: "Prefer models that have been answering without failures or rate limits" },
+  performance: { label: "Performance", hint: "Prefer the models with the fastest recent first byte" },
+  cheapest: { label: "Cheapest", hint: "Prefer free models and the lowest price per token" },
+  quality: { label: "Quality band", hint: "Prefer the stronger band: frontier > strong > mid > small" },
+  context: { label: "Context", hint: "Prefer a larger context window" },
+  capability: { label: "Capability", hint: "Only consider models that can take this request (vision, tools)" },
+  fairness: { label: "Fairness", hint: "Spread traffic instead of piling onto one model at once" },
+  headroom: { label: "Quota headroom", hint: "Prefer models whose daily allowance is not near spent" }
+};
+var POLICY_KEYS = {
+  health: ["health", "failure", "rate"],
+  performance: ["latency", "throughput", "risk", "explore"],
+  cheapest: ["price", "free"],
+  quality: ["tier", "recommended", "reasoningWanted", "reasoningUnwanted"],
+  context: ["context"],
+  capability: [],
+  fairness: ["load"],
+  headroom: ["headroom"]
+};
+var SELECTORS = ["argmax", "weighted-random"];
+var FALLBACKS = ["next-best", "retry-after-cooldown", "abort"];
+var DEFAULT_ROUTER = {
+  enabled: true,
+  policies: ["health", "performance", "cheapest", "quality", "context", "capability"],
+  selector: "argmax",
+  fallback: "next-best"
+};
+function parseRouterConfig(raw2) {
+  let v = raw2;
+  if (typeof raw2 === "string") {
+    try {
+      v = raw2.trim() ? JSON.parse(raw2) : null;
+    } catch {
+      v = null;
+    }
+  }
+  if (!v || typeof v !== "object") return null;
+  const policies = Array.isArray(v.policies) ? v.policies.map(String).filter((id12, i, a) => ROUTER_POLICY_IDS.includes(id12) && a.indexOf(id12) === i) : null;
+  return {
+    enabled: v.enabled !== false,
+    policies: policies && policies.length ? policies : DEFAULT_ROUTER.policies.slice(),
+    selector: SELECTORS.includes(v.selector) ? v.selector : "argmax",
+    fallback: FALLBACKS.includes(v.fallback) ? v.fallback : "next-best"
+  };
+}
+__name(parseRouterConfig, "parseRouterConfig");
+function policyWeights(policies) {
+  const list = (Array.isArray(policies) ? policies : DEFAULT_ROUTER.policies).filter((id12) => Object.prototype.hasOwnProperty.call(POLICY_KEYS, id12));
+  const n = list.length;
+  if (!n) return {};
+  const total = n * (n + 1) / 2;
+  const w = {};
+  list.forEach((id12, i) => {
+    const share = 100 * (n - i) / total;
+    const keys = POLICY_KEYS[id12];
+    for (const k of keys) w[k] = (w[k] || 0) + share / keys.length;
+  });
+  return w;
+}
+__name(policyWeights, "policyWeights");
+
+// src/router-trace.js
+var MAX = 25;
+var buf = [];
+function pushRouterTrace(entry) {
+  if (!entry || !entry.requested) return;
+  buf.push(entry);
+  while (buf.length > MAX) buf.shift();
+}
+__name(pushRouterTrace, "pushRouterTrace");
+function recentRouterTraces() {
+  return buf.slice().reverse();
+}
+__name(recentRouterTraces, "recentRouterTraces");
+function clearRouterTraces() {
+  buf.length = 0;
+}
+__name(clearRouterTraces, "clearRouterTraces");
+
 // src/plans.js
 var ACCESS_DEFAULTS = {
   // The name the public site carries. Set it to the brand this gateway is sold
@@ -6363,7 +6445,16 @@ function scoreCandidate(c, opts, weights) {
 }
 __name(scoreCandidate, "scoreCandidate");
 function rankAuto(index, opts = {}, profile3 = "balanced", { stable = false } = {}) {
-  const w = weightsFor(profile3);
+  const rc = opts.router && opts.router.enabled ? opts.router : null;
+  let w = weightsFor(profile3);
+  if (rc) {
+    const pw = policyWeights(rc.policies);
+    w = Object.assign({}, w);
+    for (const id12 of ROUTER_POLICY_IDS) {
+      for (const k of POLICY_KEYS[id12]) w[k] = 0;
+    }
+    Object.assign(w, pw);
+  }
   const o = profile3 === "reasoning" ? Object.assign({}, opts, { wantReasoning: true }) : opts;
   const freePool = w.freeOnly ? index.all.filter((c) => isFreeModel(c.model)) : index.all;
   const allowed = Array.isArray(o.allowedBands) && o.allowedBands.length ? o.allowedBands : null;
@@ -6410,7 +6501,52 @@ function rankAuto(index, opts = {}, profile3 = "balanced", { stable = false } = 
   const head = fairHead(ordered, o, stable);
   const inHead = new Set(head);
   const rest = fairTail(ordered.filter((x) => !inHead.has(x.c)).map((x) => x.c), o, stable);
-  return head.concat(rest);
+  const out = head.concat(rest);
+  if (rc) {
+    if (rc.selector === "weighted-random" && out.length > 1) {
+      const top = scored[0].score;
+      const pool2 = out.slice(0, Math.min(out.length, 8));
+      const shares = pool2.map((c) => {
+        const entry = scored.find((x) => x.c === c);
+        const s = entry ? Math.max(1e-4, entry.score - top + 10) : 1;
+        return s;
+      });
+      const total = shares.reduce((a, b2) => a + b2, 0);
+      let r = clockNow() % 1000003 / 1000003 * total;
+      let pick = 0;
+      for (let i = 0; i < pool2.length; i++) {
+        r -= shares[i];
+        if (r <= 0) {
+          pick = i;
+          break;
+        }
+      }
+      if (pick > 0) {
+        const chosen = pool2[pick];
+        out.splice(out.indexOf(chosen), 1);
+        out.unshift(chosen);
+      }
+    }
+    if (rc.fallback === "abort" && out.length > 1) out.length = 1;
+  }
+  if (o.trace) {
+    out.trace = {
+      profile: profile3,
+      router: rc ? { policies: rc.policies, selector: rc.selector, fallback: rc.fallback } : null,
+      weights: w,
+      top: scored.slice(0, 8).map((x) => ({
+        provider: x.c.provider.provider_id,
+        model: x.c.model.model_id,
+        score: Math.round(x.score * 10) / 10,
+        tier: tierOf(x.c.model),
+        free: isFreeModel(x.c.model),
+        tools: !!x.c.model.tools,
+        vision: !!x.c.model.vision,
+        context_window: Number(x.c.model.context_window) || 0
+      }))
+    };
+  }
+  return out;
 }
 __name(rankAuto, "rankAuto");
 function fairTail(list, o, stable) {
@@ -6543,6 +6679,7 @@ function resolve(index, requested, opts = {}) {
   if (!name) throw new NoRouteError(requested);
   if (isRetiredDynamicName(name)) throw new NoRouteError(requested);
   let candidates = null;
+  let autoTrace = null;
   let via = "";
   let explicitOrder = false;
   let profile3 = null;
@@ -6584,6 +6721,7 @@ function resolve(index, requested, opts = {}) {
     } else {
       ranked = rankAuto(index, opts, profile3);
     }
+    autoTrace = ranked && ranked.trace || null;
     const seenCand = /* @__PURE__ */ new Set();
     candidates = [];
     for (const c of tagged.concat(ranked)) {
@@ -6697,7 +6835,7 @@ function resolve(index, requested, opts = {}) {
     sticky = true;
   }
   const taggedCount = taggedSet ? ordered.filter((c) => taggedSet.has(c)).length : 0;
-  return { via, profile: profile3, candidates: ordered, sticky, taggedCount };
+  return { via, profile: profile3, candidates: ordered, sticky, taggedCount, trace: autoTrace };
 }
 __name(resolve, "resolve");
 function keepsSession(c, opts) {
@@ -7992,9 +8130,9 @@ function tapAnthropicStream(rawBody, { model = null, onUsage = null, onEnd = nul
   __name(noteUsage, "noteUsage");
 }
 __name(tapAnthropicStream, "tapAnthropicStream");
-function lastFrameEnd(buf) {
-  const lf = buf.lastIndexOf("\n\n");
-  const crlf = buf.lastIndexOf("\r\n\r\n");
+function lastFrameEnd(buf2) {
+  const lf = buf2.lastIndexOf("\n\n");
+  const crlf = buf2.lastIndexOf("\r\n\r\n");
   if (lf === -1 && crlf === -1) return -1;
   return Math.max(lf + 2, crlf + 4);
 }
@@ -8041,21 +8179,21 @@ __name(hasAnthropicMeaningful, "hasAnthropicMeaningful");
 async function* sseDataFrames(body) {
   const reader = body.getReader();
   const dec = new TextDecoder();
-  let buf = "";
+  let buf2 = "";
   try {
     for (; ; ) {
       const { done, value } = await reader.read();
       if (done) break;
-      buf += dec.decode(value, { stream: true });
+      buf2 += dec.decode(value, { stream: true });
       let sep;
-      while ((sep = frameEnd(buf)) !== -1) {
-        const frameText = buf.slice(0, sep.at);
-        buf = buf.slice(sep.at + sep.len);
+      while ((sep = frameEnd(buf2)) !== -1) {
+        const frameText = buf2.slice(0, sep.at);
+        buf2 = buf2.slice(sep.at + sep.len);
         const data = dataLines(frameText);
         if (data !== null) yield data;
       }
     }
-    const tail = dataLines(buf);
+    const tail = dataLines(buf2);
     if (tail !== null) yield tail;
   } finally {
     try {
@@ -8065,9 +8203,9 @@ async function* sseDataFrames(body) {
   }
 }
 __name(sseDataFrames, "sseDataFrames");
-function frameEnd(buf) {
-  const lf = buf.indexOf("\n\n");
-  const crlf = buf.indexOf("\r\n\r\n");
+function frameEnd(buf2) {
+  const lf = buf2.indexOf("\n\n");
+  const crlf = buf2.indexOf("\r\n\r\n");
   if (lf === -1 && crlf === -1) return -1;
   if (crlf === -1 || lf !== -1 && lf < crlf) return { at: lf, len: 2 };
   return { at: crlf, len: 4 };
@@ -9418,21 +9556,21 @@ var encoder2 = new TextEncoder();
 var decoder = new TextDecoder();
 async function* sseEvents(body) {
   const reader = body.getReader();
-  let buf = "";
+  let buf2 = "";
   try {
     for (; ; ) {
       const { done, value } = await reader.read();
       if (done) break;
-      buf += decoder.decode(value, { stream: true });
+      buf2 += decoder.decode(value, { stream: true });
       let sep;
-      while ((sep = indexOfFrameEnd(buf)) !== -1) {
-        const frame = buf.slice(0, sep.at);
-        buf = buf.slice(sep.at + sep.len);
+      while ((sep = indexOfFrameEnd(buf2)) !== -1) {
+        const frame = buf2.slice(0, sep.at);
+        buf2 = buf2.slice(sep.at + sep.len);
         const data = dataOf(frame);
         if (data !== null) yield data;
       }
     }
-    const tail = dataOf(buf);
+    const tail = dataOf(buf2);
     if (tail !== null) yield tail;
   } finally {
     try {
@@ -9442,9 +9580,9 @@ async function* sseEvents(body) {
   }
 }
 __name(sseEvents, "sseEvents");
-function indexOfFrameEnd(buf) {
-  const lf = buf.indexOf("\n\n");
-  const crlf = buf.indexOf("\r\n\r\n");
+function indexOfFrameEnd(buf2) {
+  const lf = buf2.indexOf("\n\n");
+  const crlf = buf2.indexOf("\r\n\r\n");
   if (lf === -1 && crlf === -1) return -1;
   if (crlf === -1 || lf !== -1 && lf < crlf) return { at: lf, len: 2 };
   return { at: crlf, len: 4 };
@@ -10183,11 +10321,22 @@ async function execute(o) {
   const paidAuth = o.paidAuthorizer || o.routeOpts && o.routeOpts.paidAuthorizer || EXEMPT;
   const hedgeToPaid = o.hedgeToPaid === true || !!(o.routeOpts && o.routeOpts.hedgeToPaid === true);
   const pinned = affinityFor(o.sessionKey);
-  const { via, profile: profile3, candidates, sticky, taggedCount } = resolve(
+  const { via, profile: profile3, candidates, sticky, taggedCount, trace: trace3 } = resolve(
     o.index,
     o.requestedModel,
-    Object.assign({}, o.routeOpts, { providerKeys: o.providerKeys, hasToolHistory: !!o.hasToolHistory, sticky: pinned })
+    Object.assign({}, o.routeOpts, { providerKeys: o.providerKeys, hasToolHistory: !!o.hasToolHistory, sticky: pinned, trace: true })
   );
+  if (trace3) {
+    pushRouterTrace({
+      at: clockNow(),
+      requested: o.requestedModel,
+      via,
+      profile: profile3,
+      candidates: candidates.length,
+      picked: candidates[0] ? candidates[0].provider.provider_id + "/" + candidates[0].model.model_id : null,
+      trace: trace3
+    });
+  }
   const identity = ownIdentity(o.index, via);
   if (identity && typeof o.buildBody === "function") {
     const innerBuild = o.buildBody;
@@ -13468,6 +13617,21 @@ textarea { resize:vertical; min-height:96px; line-height:1.6; font-family:var(--
 .mmt-secondary { margin-bottom:14px; }
 .mmt-secondary .filter { font-size:12px; padding:6px 11px; }
 .mmt-secondary select { padding:6px 10px; }
+.rt-policy { display:flex; align-items:center; gap:10px; padding:9px 0; border-bottom:1px solid var(--hairline); }
+.rt-policy:last-child { border-bottom:0; }
+.rt-rank { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:6px;
+  background:var(--surface-2); color:var(--text-faint); font-size:11px; font-family:var(--mono); flex:0 0 auto; }
+.rt-body { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.rt-acts { display:flex; gap:4px; flex:0 0 auto; }
+.rt-off { display:flex; flex-wrap:wrap; gap:6px; }
+.rt-weights { display:flex; flex-wrap:wrap; gap:8px 14px; font-size:12px; }
+.rt-w { display:inline-flex; gap:6px; align-items:center; color:var(--text-muted); }
+.rt-trace { border:1px solid var(--hairline); border-radius:var(--radius); padding:10px 12px; margin-bottom:8px; }
+.rt-trace-head { display:flex; align-items:center; gap:8px; font-size:12px; margin-bottom:4px; }
+.rt-trace-picked { font-size:12px; color:var(--text-muted); }
+.rt-trace-top { margin-top:8px; display:flex; flex-direction:column; gap:3px; }
+.rt-top-row { display:flex; align-items:center; gap:8px; font-size:12px; }
+.rt-score { margin-left:auto; font-family:var(--mono); color:var(--text-faint); }
 .mgroups { display:flex; flex-direction:column; gap:18px; }
 .mgroup { border:1px solid var(--hairline); border-radius:var(--radius); background:var(--surface); padding:12px 14px 14px; }
 .mgroup-head { display:flex; align-items:center; gap:10px; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--hairline); }
@@ -13643,7 +13807,10 @@ var CLIENT = String.raw`
     pastedKey: '',
     // The Playground: one real request through the gateway from the panel, so
     // "does any of this work" is answerable before a client is configured.
-    play: { model: 'prism', prompt: '', system: '', maxTokens: 1024, temperature: '', reasoningEffort: '', pickerOpen: false, pickerQuery: '', pickerFocus: false, busy: false, showOpts: false, messages: [], atBottom: true, unseen: 0 }
+    play: { model: 'prism', prompt: '', system: '', maxTokens: 1024, temperature: '', reasoningEffort: '', pickerOpen: false, pickerQuery: '', pickerFocus: false, busy: false, showOpts: false, messages: [], atBottom: true, unseen: 0 },
+    // The Router tab's unsaved draft, and the last decisions the worker took.
+    routerDraft: null,
+    routerTraces: null
   };
 
   function esc(s) {
@@ -16943,6 +17110,94 @@ var CLIENT = String.raw`
   // The thread lives in state.play.messages so it survives a re-render, and the
   // whole thread is sent on every turn: a model that cannot see the earlier
   // turns is not the model a client gets.
+  // The router: which policy decides which model, in the operator's order, ar
+  // ki hoy jokhon bachha model ta fail kore. Nyay: order = weight.
+  function viewRouter(d) {
+    var info = d.router || {};
+    if (!state.routerDraft) {
+      var c0 = info.config || {};
+      state.routerDraft = {
+        policies: (c0.policies || []).slice(),
+        selector: c0.selector || 'argmax',
+        fallback: c0.fallback || 'next-best'
+      };
+    }
+    var draft = state.routerDraft;
+    var all = info.policies || [];
+    var on = draft.policies;
+    var off = all.filter(function (p) { return on.indexOf(p.id) === -1; });
+    function row(p, idx) {
+      return '<div class="rt-policy">' +
+        '<span class="rt-rank">' + (idx + 1) + '</span>' +
+        '<div class="rt-body"><strong>' + esc(p.label) + '</strong><span class="hint tight">' + esc(p.hint) + '</span></div>' +
+        '<div class="rt-acts">' +
+        '<button class="ricon" data-rup="' + esc(p.id) + '"' + (idx === 0 ? ' disabled' : '') + ' title="Move up">\u2191</button>' +
+        '<button class="ricon" data-rdown="' + esc(p.id) + '"' + (idx === on.length - 1 ? ' disabled' : '') + ' title="Move down">\u2193</button>' +
+        '<button class="ricon" data-rremove="' + esc(p.id) + '" title="Remove this policy">\u2715</button>' +
+        '</div></div>';
+    }
+    var h = '<div class="page-head"><div><h2>Router</h2><p class="sub">Which policy decides which model for <code class="inline">prism</code>, and what happens when the chosen model fails.</p></div></div>';
+
+    h += '<div class="grid-2"><div class="panel"><div class="panel-head"><h3>Policies</h3>' +
+      infoBtn('Each policy scores every candidate; the policy on top weighs most. Order is weight — first counts most.') + '</div>' +
+      '<div class="panel-pad">';
+    if (!on.length) h += empty('No policies', 'Add at least one policy: without one the profile weights decide and prism is the old prism.');
+    on.forEach(function (id) {
+      var p = all.filter(function (x) { return x.id === id; })[0] || { id: id, label: id, hint: '' };
+      h += row(p, on.indexOf(id));
+    });
+    h += '</div></div>';
+
+    h += '<div class="panel"><div class="panel-head"><h3>Selection</h3></div><div class="panel-pad">' +
+      selectHtml('routerSelector', 'Head selector', 'Best score', [['argmax', 'Best score — always the top candidate'], ['weighted-random', 'Weighted random — score decides the odds (A/B)']], draft.selector) +
+      selectHtml('routerFallback', 'When it fails', 'Next best', [['next-best', 'Next best model (failover)'], ['retry-after-cooldown', 'Another provider, then back off'], ['abort', 'Abort after the first choice']], draft.fallback) +
+      '<p class="hint tight">A request that names a model directly is never re-ranked by the router.</p>' +
+      '<div class="row-form" style="margin-top:12px">' +
+      '<button class="primary" id="btnRouterSave">Save router</button>' +
+      '<button class="secondary" id="btnRouterReset">Reset to default</button>' +
+      (info.saved ? '<span class="eyebrow">custom</span>' : '<span class="eyebrow">built-in default</span>') +
+      '</div></div></div></div>';
+
+    // Policies not in the stack yet: click to add.
+    if (off.length) {
+      h += '<div class="panel"><div class="panel-head"><h3>Available policies</h3></div><div class="panel-pad">' +
+        '<div class="rt-off">' + off.map(function (p) {
+          return '<button class="filter" data-radd="' + esc(p.id) + '" title="' + esc(p.hint) + '">+ ' + esc(p.label) + '</button>';
+        }).join(' ') + '</div></div></div>';
+    }
+
+    // Weights actually applied, so the operator can see the arithmetic.
+    if (info.weights) {
+      var wk = Object.keys(info.weights).filter(function (k) { return info.weights[k] > 0; });
+      h += '<div class="panel"><div class="panel-head"><h3>Weights in effect</h3></div><div class="panel-pad"><div class="rt-weights">' +
+        wk.map(function (k) { return '<span class="rt-w"><code>' + esc(k) + '</code> ' + Math.round(info.weights[k] * 10) / 10 + '</span>'; }).join('') +
+        '</div></div></div>';
+    }
+
+    var traces = state.routerTraces || [];
+    h += '<div class="panel"><div class="panel-head"><h3>Recent decisions</h3>' +
+      '<button class="secondary" id="btnRouterTraces" style="margin-left:auto">Refresh</button></div><div class="panel-pad">';
+    if (!traces.length) h += '<p class="hint tight">No routing decisions yet in this worker — send a prism request and refresh.</p>';
+    traces.slice(0, 12).forEach(function (t) {
+      var tr = t.trace || {};
+      h += '<div class="rt-trace"><div class="rt-trace-head"><span class="mono">' + esc(t.requested || '') + '</span> ' +
+        '<span class="eyebrow">' + esc(t.via || '') + '</span>' +
+        '<span class="eyebrow">' + esc(t.profile || '') + '</span>' +
+        '<span class="faint" style="margin-left:auto">' + esc(new Date(t.at || 0).toLocaleTimeString()) + '</span></div>' +
+        '<div class="rt-trace-picked">picked <code>' + esc(t.picked || '—') + '</code> of ' + esc(String(t.candidates || 0)) + ' candidates' +
+        (tr.router ? ' · policies: ' + esc((tr.router.policies || []).join(' > ')) : ' · profile weights') + '</div>' +
+        (tr.top && tr.top.length ? '<div class="rt-trace-top">' + tr.top.slice(0, 4).map(function (x, i) {
+          return '<div class="rt-top-row"><span class="rt-rank">' + (i + 1) + '</span>' +
+            '<span class="mono">' + esc(x.provider + '/' + x.model) + '</span>' +
+            '<span class="faint">' + esc(x.tier || 'mid') + (x.free ? ' · free' : '') + '</span>' +
+            '<span class="rt-score">' + esc(String(x.score)) + '</span></div>';
+        }).join('') + '</div>' : '') +
+        '</div>';
+    });
+    h += '</div></div>';
+    return h;
+  }
+
   function viewPlay(d) {
     var p = state.play;
     var ready = d.providers.filter(function (x) { return x.enabled && (x.keyless || x.key_count); });
@@ -17657,7 +17912,7 @@ var CLIENT = String.raw`
     // "routes" opens the same page as the nav's "mapping" entry: the Models tab
     // links here ("in deepseek") and needs a name for it.
     var tab = state.tab === 'routes' ? 'mapping' : state.tab;
-    var fn = { overview: viewOverview, services: viewServices, models: viewModels, mapping: viewMyModels, playground: viewPlay, connect: viewConnect, users: viewUsers, activity: viewActivity, reports: viewReports, settings: viewSettings }[tab] || viewOverview;
+    var fn = { overview: viewOverview, services: viewServices, models: viewModels, mapping: viewMyModels, router: viewRouter, playground: viewPlay, connect: viewConnect, users: viewUsers, activity: viewActivity, reports: viewReports, settings: viewSettings }[tab] || viewOverview;
     // A re-render replaces every node, which quietly resets both scroll
     // positions to the top. On the Models page that meant every toggle
     // action (load() after it) threw the operator back to the header, and in
@@ -17692,7 +17947,7 @@ var CLIENT = String.raw`
   // The tab lives in the URL as well as in memory, so a reload lands where the
   // operator was instead of on the Overview. replaceState, not a hash: no
   // history entry per click, no jump, and the server never sees it.
-  var TABS = ['overview', 'services', 'models', 'mapping', 'playground', 'connect', 'users', 'activity', 'reports', 'settings'];
+  var TABS = ['overview', 'services', 'models', 'mapping', 'router', 'playground', 'connect', 'users', 'activity', 'reports', 'settings'];
   function tabFromUrl() {
     var m = /[?&]tab=([a-z]+)/.exec(location.search || '');
     return m && TABS.indexOf(m[1]) !== -1 ? m[1] : '';
@@ -17714,8 +17969,25 @@ var CLIENT = String.raw`
     document.getElementById('backdrop').classList.remove('visible');
     if (tab === 'activity' && !state.logs.length) refreshLogs();
     if (tab === 'reports') refreshReports();
+    if (tab === 'router') refreshRouterTraces();
     render();
     window.scrollTo(0, 0);
+  }
+
+  function refreshRouterTraces() {
+    return api('/panel/api/router').then(function (r) {
+      state.routerTraces = r.traces || [];
+      state.routerDraft = null;
+      render();
+    }).catch(function () {});
+  }
+
+  function saveRouter() {
+    var d = state.routerDraft;
+    if (!d) return;
+    api('/panel/api/router', { method: 'POST', body: d })
+      .then(function () { state.routerDraft = null; toast('Router saved'); return load(); })
+      .catch(function (e) { toast(e.message, true); });
   }
 
   function wire() {
@@ -17924,6 +18196,51 @@ var CLIENT = String.raw`
           .catch(function (e) { toast(e.message, true); sw.disabled = false; });
       });
     });
+
+    // Router tab: policy order and on/off, saved as one document.
+    function routerToggle(id, add) {
+      var d = state.routerDraft;
+      if (!d) return;
+      var at = d.policies.indexOf(id);
+      if (add && at === -1) d.policies.push(id);
+      if (!add && at !== -1) d.policies.splice(at, 1);
+      render();
+    }
+    each('[data-rup]', function (b) {
+      b.addEventListener('click', function () {
+        var d = state.routerDraft; if (!d) return;
+        var id = b.getAttribute('data-rup'), i = d.policies.indexOf(id);
+        if (i > 0) { d.policies.splice(i, 1); d.policies.splice(i - 1, 0, id); render(); }
+      });
+    });
+    each('[data-rdown]', function (b) {
+      b.addEventListener('click', function () {
+        var d = state.routerDraft; if (!d) return;
+        var id = b.getAttribute('data-rdown'), i = d.policies.indexOf(id);
+        if (i > -1 && i < d.policies.length - 1) { d.policies.splice(i, 1); d.policies.splice(i + 1, 0, id); render(); }
+      });
+    });
+    each('[data-rremove]', function (b) {
+      b.addEventListener('click', function () { routerToggle(b.getAttribute('data-rremove'), false); });
+    });
+    each('[data-radd]', function (b) {
+      b.addEventListener('click', function () { routerToggle(b.getAttribute('data-radd'), true); });
+    });
+    each('#routerSelector', function (el) {
+      el.addEventListener('change', function () { if (state.routerDraft) state.routerDraft.selector = el.value; });
+    });
+    each('#routerFallback', function (el) {
+      el.addEventListener('change', function () { if (state.routerDraft) state.routerDraft.fallback = el.value; });
+    });
+    each('#btnRouterSave', function (b) { b.addEventListener('click', saveRouter); });
+    each('#btnRouterReset', function (b) {
+      b.addEventListener('click', function () {
+        api('/panel/api/router/reset', { method: 'POST', body: {} })
+          .then(function () { state.routerDraft = null; toast('Router reset to the built-in default'); return load(); })
+          .catch(function (e) { toast(e.message, true); });
+      });
+    });
+    each('#btnRouterTraces', function (b) { b.addEventListener('click', refreshRouterTraces); });
 
     each('[data-models-bulk]', function (b) {
       b.addEventListener('click', function () {
@@ -19154,6 +19471,7 @@ var NAV = [
   ["overview", "Overview", '<rect x="2" y="2" width="6" height="6" rx="1.2"/><rect x="10" y="2" width="6" height="6" rx="1.2"/><rect x="2" y="10" width="6" height="6" rx="1.2"/><rect x="10" y="10" width="6" height="6" rx="1.2"/>'],
   ["services", "Services", '<rect x="2" y="2.5" width="14" height="5.5" rx="1.4"/><rect x="2" y="10" width="14" height="5.5" rx="1.4"/><circle cx="5" cy="5.25" r=".9" fill="currentColor" stroke="none"/><circle cx="5" cy="12.75" r=".9" fill="currentColor" stroke="none"/>'],
   ["models", "Models", '<path d="M9 2 2 5.5v7L9 16l7-3.5v-7L9 2Z"/><path d="M2 5.5 9 9l7-3.5"/><path d="M9 9v7"/>'],
+  ["router", "Router", '<circle cx="9" cy="9" r="2.4"/><circle cx="3" cy="4" r="1.5"/><circle cx="15" cy="4" r="1.5"/><circle cx="3" cy="14" r="1.5"/><circle cx="15" cy="14" r="1.5"/><path d="M4.2 5.1 7.2 7.5M13.8 5.1 10.8 7.5M4.2 12.9 7.2 10.5M13.8 12.9 10.8 10.5"/>'],
   ["playground", "Playground", '<path d="M7 2.5 3.5 10h3.6L6 15.5 12.5 7.5H9L10.2 2.5Z"/>'],
   ["connect", "Connect", '<path d="M7.5 10.5 4.8 13.2a2.6 2.6 0 0 1-3.7-3.7l2.7-2.7"/><path d="M10.5 7.5l2.7-2.7a2.6 2.6 0 0 1 3.7 3.7l-2.7 2.7"/><path d="M6.8 11.2l4.4-4.4"/>'],
   ["users", "Users", '<circle cx="6.8" cy="6" r="2.5"/><path d="M2.2 15.2c.5-2.6 2.3-4 4.6-4s4.1 1.4 4.6 4"/><circle cx="13.4" cy="6.6" r="2"/><path d="M13.6 11.2c1.9.2 3.2 1.5 3.6 3.7"/>'],
@@ -20985,9 +21303,9 @@ async function handleWebhook(store, access, rawBody, signature) {
 __name(handleWebhook, "handleWebhook");
 
 // src/build-info.js
-var BUILD_HASH = "eefffb5e9dc33874";
-var BUILD_COMMIT = "5454855";
-var BUILT_AT = "2026-12-31T09:11:09.929Z";
+var BUILD_HASH = "65d81c01c1873d1e";
+var BUILD_COMMIT = "0e8a80f";
+var BUILT_AT = "2026-12-31T09:38:11.184Z";
 
 // src/app.js
 var VERSION = "0.2.0";
@@ -21151,7 +21469,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     if (cached) return c.json(cached.body, cached.status, { "x-tiermux-dedup": "hit" });
     const promptTokens = estimatePromptTokens(body);
     applyAccountLimits(apiKey, body, "openai", promptTokens);
-    const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context2(store);
+    const { cfg, index, providerKeys, hedge, hide, keyRotation, router } = await context2(store);
     const hostedKey = isHostedCustomer(apiKey);
     const shown = shownModel(apiKey, body.model, hide);
     let result;
@@ -21175,7 +21493,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
           ownOnly: cfg.ownOnly,
-          ...planRouteOpts(apiKey, c, { promptTokens })
+          ...planRouteOpts(apiKey, c, { promptTokens, router })
         }
       });
     } catch (err) {
@@ -21219,7 +21537,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     if (cached) return c.json(cached.body, cached.status, { "x-tiermux-dedup": "hit" });
     const promptTokens = estimateTokens(body);
     applyAccountLimits(apiKey, body, "anthropic", promptTokens);
-    const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context2(store);
+    const { cfg, index, providerKeys, hedge, hide, keyRotation, router } = await context2(store);
     const hostedKey = isHostedCustomer(apiKey);
     const shown = shownModel(apiKey, body.model, hide);
     let result;
@@ -21256,7 +21574,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
           ownOnly: cfg.ownOnly,
-          ...planRouteOpts(apiKey, c, { promptTokens })
+          ...planRouteOpts(apiKey, c, { promptTokens, router })
         }
       });
     } catch (err) {
@@ -21316,12 +21634,12 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     if (!body.model) throw new HttpError(400, "model is required", "invalid_request");
     if (body.input == null) throw new HttpError(400, "input is required", "invalid_request");
     assertHostedModel(apiKey, body.model);
-    const { index, providerKeys, hide, keyRotation } = await context2(store);
+    const { index, providerKeys, hide, keyRotation, router } = await context2(store);
     const hostedKey = isHostedCustomer(apiKey);
     const shown = shownModel(apiKey, body.model, hide);
     let resolved;
     try {
-      resolved = resolve(index, body.model, { providerKeys, kind: "embedding", ...planRouteOpts(apiKey, c, { promptTokens: Math.max(1, Math.ceil(JSON.stringify(body.input || "").length / 4)) }) });
+      resolved = resolve(index, body.model, { providerKeys, kind: "embedding", ...planRouteOpts(apiKey, c, { promptTokens: Math.max(1, Math.ceil(JSON.stringify(body.input || "").length / 4)), router }) });
     } catch (err2) {
       logFailure(c, store, apiKey, body.model, err2, { stream: false, format: "embeddings" });
       throw err2;
@@ -21457,7 +21775,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     if (cached) return c.json(cached.body, cached.status, { "x-tiermux-dedup": "hit" });
     const promptTokens = estimatePromptTokens(body);
     applyAccountLimits(apiKey, body, "responses", promptTokens);
-    const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context2(store);
+    const { cfg, index, providerKeys, hedge, hide, keyRotation, router } = await context2(store);
     const hostedKey = isHostedCustomer(apiKey);
     const shown = shownModel(apiKey, body.model, hide);
     const freeform = freeformToolNames(body.tools);
@@ -21482,7 +21800,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
           ownOnly: cfg.ownOnly,
-          ...planRouteOpts(apiKey, c, { promptTokens })
+          ...planRouteOpts(apiKey, c, { promptTokens, router })
         }
       });
     } catch (err) {
@@ -21529,7 +21847,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     }
     const promptTokens = estimatePromptTokens({ contents: body.contents, system: body.systemInstruction, tools: body.tools });
     applyAccountLimits(apiKey, body, "gemini", promptTokens);
-    const { cfg, index, providerKeys, hedge, hide, keyRotation } = await context2(store);
+    const { cfg, index, providerKeys, hedge, hide, keyRotation, router } = await context2(store);
     const wantStream = action === "streamGenerateContent" || body.stream === true;
     const hostedKey = isHostedCustomer(apiKey);
     const shown = shownModel(apiKey, requestedModel, hide);
@@ -21558,7 +21876,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
           promptTokens,
           fallbackAlias: cfg.fallbackAlias,
           ownOnly: cfg.ownOnly,
-          ...planRouteOpts(apiKey, c, { promptTokens })
+          ...planRouteOpts(apiKey, c, { promptTokens, router })
         }
       });
     } catch (err) {
@@ -22034,6 +22352,18 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
         // behind it (see servedHeaders).
         hide_upstream: settings.hide_upstream === "1"
       },
+      router: (() => {
+        const saved = parseRouterConfig(settings.router);
+        const cfg2 = saved || DEFAULT_ROUTER;
+        return {
+          saved: !!saved,
+          config: cfg2,
+          weights: policyWeights(cfg2.policies),
+          policies: ROUTER_POLICY_IDS.map((id12) => ({ id: id12, ...ROUTER_POLICY_INFO[id12], on: cfg2.policies.includes(id12) })),
+          selectors: SELECTORS,
+          fallbacks: FALLBACKS
+        };
+      })(),
       catalog: {
         url: settings.catalog_url || DEFAULT_CATALOG_URL,
         synced_at: settings.catalog_synced_at || null,
@@ -22213,6 +22543,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
         needVision: false,
         wantReasoning: false,
         reasoningEffort,
+        router: ctx.router,
         // Estimated like the API surfaces, so a Playground test of bare
         // `auto` earns the same band a real request of this size would.
         promptTokens: estimatePromptTokens({ messages: history }),
@@ -22879,6 +23210,47 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
   app2.get("/panel/api/known-providers", (c) => c.json({ ok: true, providers: knownProviders() }));
   app2.get("/panel/api/known-models", (c) => {
     return c.json({ ok: true, models: knownModelRows(String(c.req.query("provider") || "")) });
+  });
+  app2.get("/panel/api/router", async (c) => {
+    const store = c.get("store");
+    const settings = await getSettings(store);
+    const saved = parseRouterConfig(settings.router);
+    const config2 = saved || DEFAULT_ROUTER;
+    return c.json({
+      ok: true,
+      saved: !!saved,
+      config: config2,
+      weights: policyWeights(config2.policies),
+      policies: ROUTER_POLICY_IDS.map((id12) => ({ id: id12, ...ROUTER_POLICY_INFO[id12], on: config2.policies.includes(id12) })),
+      selectors: SELECTORS,
+      fallbacks: FALLBACKS,
+      traces: recentRouterTraces()
+    });
+  });
+  app2.post("/panel/api/router", async (c) => {
+    const store = c.get("store");
+    const body = await c.req.json().catch(() => ({}));
+    const policies = Array.isArray(body.policies) ? body.policies.map(String).filter((id12, i, a) => ROUTER_POLICY_IDS.includes(id12) && a.indexOf(id12) === i) : null;
+    if (!policies || !policies.length) return c.json({ error: "policies must name at least one policy" }, 400);
+    const cfg = {
+      enabled: body.enabled !== false,
+      policies,
+      selector: SELECTORS.includes(body.selector) ? body.selector : "argmax",
+      fallback: FALLBACKS.includes(body.fallback) ? body.fallback : "next-best"
+    };
+    await setSetting(store, "router", JSON.stringify(cfg));
+    bump("router");
+    return c.json({ ok: true, config: cfg, weights: policyWeights(cfg.policies) });
+  });
+  app2.post("/panel/api/router/reset", async (c) => {
+    const store = c.get("store");
+    await setSetting(store, "router", "");
+    bump("router");
+    return c.json({ ok: true, config: DEFAULT_ROUTER });
+  });
+  app2.post("/panel/api/router/traces/clear", async (c) => {
+    clearRouterTraces();
+    return c.json({ ok: true });
   });
   app2.post("/panel/api/token-test", async (c) => {
     const body = await c.req.json();
@@ -23640,7 +24012,9 @@ async function context2(store) {
     // Keep the upstream to ourselves: the caller is answered under the name it
     // asked for, with no provider, no real model id and no hop count. An
     // install that never set it behaves exactly as before.
-    hide: settings.hide_upstream === "1"
+    hide: settings.hide_upstream === "1",
+    // The operator's saved router (null = the built-in profile weights).
+    router: parseRouterConfig(settings.router)
   };
 }
 __name(context2, "context");
@@ -23968,6 +24342,7 @@ var EXEMPT_PAID = { exempt: true, async reserve() {
 } };
 function planRouteOpts(apiKey, c, opts = {}) {
   const out = {};
+  if (opts.router) out.router = opts.router;
   const a = apiKey && apiKey.account ? apiKey.account.access : null;
   if (apiKey && apiKey.strictBands) {
     out.allowedBands = apiKey.allowedBands;

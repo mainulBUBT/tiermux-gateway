@@ -1080,6 +1080,21 @@ textarea { resize:vertical; min-height:96px; line-height:1.6; font-family:var(--
 .mmt-secondary { margin-bottom:14px; }
 .mmt-secondary .filter { font-size:12px; padding:6px 11px; }
 .mmt-secondary select { padding:6px 10px; }
+.rt-policy { display:flex; align-items:center; gap:10px; padding:9px 0; border-bottom:1px solid var(--hairline); }
+.rt-policy:last-child { border-bottom:0; }
+.rt-rank { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:6px;
+  background:var(--surface-2); color:var(--text-faint); font-size:11px; font-family:var(--mono); flex:0 0 auto; }
+.rt-body { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.rt-acts { display:flex; gap:4px; flex:0 0 auto; }
+.rt-off { display:flex; flex-wrap:wrap; gap:6px; }
+.rt-weights { display:flex; flex-wrap:wrap; gap:8px 14px; font-size:12px; }
+.rt-w { display:inline-flex; gap:6px; align-items:center; color:var(--text-muted); }
+.rt-trace { border:1px solid var(--hairline); border-radius:var(--radius); padding:10px 12px; margin-bottom:8px; }
+.rt-trace-head { display:flex; align-items:center; gap:8px; font-size:12px; margin-bottom:4px; }
+.rt-trace-picked { font-size:12px; color:var(--text-muted); }
+.rt-trace-top { margin-top:8px; display:flex; flex-direction:column; gap:3px; }
+.rt-top-row { display:flex; align-items:center; gap:8px; font-size:12px; }
+.rt-score { margin-left:auto; font-family:var(--mono); color:var(--text-faint); }
 .mgroups { display:flex; flex-direction:column; gap:18px; }
 .mgroup { border:1px solid var(--hairline); border-radius:var(--radius); background:var(--surface); padding:12px 14px 14px; }
 .mgroup-head { display:flex; align-items:center; gap:10px; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--hairline); }

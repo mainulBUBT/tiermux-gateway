@@ -20,6 +20,7 @@ import * as qoderUp from './providers/qoder.js';
 import { ensureAccountAccess, invalidateAccountToken } from './tokens.js';
 import { peekMeaningful, replayable } from './providers/stream.js';
 import { freeClassOf } from './lib/free.js';
+import { pushRouterTrace } from './router-trace.js';
 
 // A request is attempted against at most this many providers. Without a cap, a
 // catalog outage turns one client request into dozens of upstream calls.
@@ -331,8 +332,19 @@ export async function execute(o) {
   // src/lib/affinity.js): an agent loop that changes models between turns is
   // an agent that stops mid-task.
   const pinned = affinityFor(o.sessionKey);
-  const { via, profile, candidates, sticky, taggedCount } = resolve(o.index, o.requestedModel,
-    Object.assign({}, o.routeOpts, { providerKeys: o.providerKeys, hasToolHistory: !!o.hasToolHistory, sticky: pinned }));
+  const { via, profile, candidates, sticky, taggedCount, trace } = resolve(o.index, o.requestedModel,
+    Object.assign({}, o.routeOpts, { providerKeys: o.providerKeys, hasToolHistory: !!o.hasToolHistory, sticky: pinned, trace: true }));
+  if (trace) {
+    pushRouterTrace({
+      at: clockNow(),
+      requested: o.requestedModel,
+      via,
+      profile,
+      candidates: candidates.length,
+      picked: candidates[0] ? candidates[0].provider.provider_id + '/' + candidates[0].model.model_id : null,
+      trace
+    });
+  }
   // A request for one of this install's own models is answered under that
   // model's name — in the text as well as in the `model` field the surfaces
   // rewrite. Wrapping the body builders here covers every surface, stream
