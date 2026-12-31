@@ -13759,6 +13759,69 @@ textarea { resize:vertical; min-height:96px; line-height:1.6; font-family:var(--
 .chat-composer .send { width:44px; height:44px; display:flex; align-items:center; justify-content:center; padding:0;
   border-radius:var(--radius); }
 .chat-hint { font-size:11px; color:var(--text-faint); text-align:center; padding:0 16px 11px; }
+
+/* ================= design refresh =================
+   One pass over the whole shell so every tab reads the same: one radius
+   scale, one control height, one header rhythm, and an active nav item that
+   is a soft accent pill instead of a grey slab. Everything below overrides
+   the earlier blocks by cascade, so no view markup had to change. */
+:root { --radius-sm:8px; --radius:12px; --radius-lg:16px; --rail-width:236px; }
+
+body { font-size:14px; line-height:1.5; }
+.rail { border-right:1px solid var(--rail-hover); }
+.brand { padding:20px 18px 16px; gap:1px; }
+.brand-eyebrow { font-size:9.5px; letter-spacing:.22em; }
+.brand-name { font-size:15px; font-weight:600; letter-spacing:-.01em; }
+.nav { padding:8px 10px 12px; gap:2px; }
+.nav button { height:36px; padding:0 12px; border-radius:10px; font-size:13px; gap:10px; }
+.nav button.active { background:color-mix(in srgb, var(--rail-accent) 15%, transparent); color:var(--rail-text); font-weight:600; }
+.nav button.active svg { color:var(--rail-accent); }
+.nav .tally { font-size:10.5px; opacity:.8; }
+.rail-foot { padding:14px 16px 16px; gap:10px; }
+.rail-avatar { width:28px; height:28px; border-radius:9px; }
+.ghost { border-radius:9px; padding:5px 11px; }
+
+.phead { padding:28px 34px 22px; gap:24px; align-items:center; }
+.phead h1 { font-size:22px; font-weight:650; letter-spacing:-.025em; }
+.phead p { margin-top:5px; font-size:13px; line-height:1.6; }
+.phead-side { gap:18px; }
+.endpoint code { font-size:18px; }
+
+.body { padding:22px 34px 48px; gap:18px; }
+
+.panel { border-radius:var(--radius-lg); box-shadow:none; }
+.panel-head { padding:17px 22px 12px; align-items:center; }
+.panel-head h3 { font-size:15px; font-weight:600; letter-spacing:-.015em; }
+.panel-pad { padding:18px 22px; }
+
+button.primary, button.secondary, button.danger, .button.secondary { border-radius:9px; font-size:13px; font-weight:550; }
+button.primary { padding:8px 15px; }
+button.secondary, button.danger, .button.secondary { padding:7px 13px; }
+input, select, textarea { border-radius:9px; font-size:13.5px; padding:9px 12px; }
+label.field { gap:6px; }
+.hint { line-height:1.55; }
+.search { border-radius:10px; background:var(--surface); }
+
+.row-head, .row { padding:12px 22px; }
+.row-head { background:transparent; border-top:1px solid var(--border); }
+.cell-name { font-size:13.5px; }
+.mark { width:8px; height:8px; }
+
+.act-stat { border-radius:var(--radius-lg); box-shadow:none; padding:14px 16px; }
+.status-banner { border-radius:var(--radius-lg); }
+.chip, .quota-badge, .act-chip { border-radius:8px; }
+.chip { padding:5px 10px; }
+
+.switch { width:40px; height:22px; }
+.switch::after { width:17px; height:17px; }
+.switch[aria-checked="true"]::after { transform:translateX(18px); }
+
+/* The Router tab: policies are ordered rows, weight shown by rank. */
+.grid-2 { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:18px; align-items:start; }
+.page-head { margin:0 0 18px; }
+.page-head h2 { margin:0; font-size:21px; font-weight:650; letter-spacing:-.025em; }
+.page-head .sub { margin:6px 0 0; font-size:13px; color:var(--text-muted); }
+@media (max-width:1100px) { .grid-2 { grid-template-columns:1fr; } }
 `;
 
 // src/panel/client.js
@@ -17136,8 +17199,10 @@ var CLIENT = String.raw`
         '<button class="ricon" data-rremove="' + esc(p.id) + '" title="Remove this policy">\u2715</button>' +
         '</div></div>';
     }
-    var h = '<div class="page-head"><div><h2>Router</h2><p class="sub">Which policy decides which model for <code class="inline">prism</code>, and what happens when the chosen model fails.</p></div></div>';
-
+    var h = pageHead('Router',
+      'Which policy decides which model for <code class="inline">prism</code>, and what happens when the chosen model fails.',
+      '<span class="eyebrow">' + (info.saved ? 'custom router' : 'built-in default') + '</span>');
+    h += '<div class="body">';
     h += '<div class="grid-2"><div class="panel"><div class="panel-head"><h3>Policies</h3>' +
       infoBtn('Each policy scores every candidate; the policy on top weighs most. Order is weight — first counts most.') + '</div>' +
       '<div class="panel-pad">';
@@ -17195,6 +17260,7 @@ var CLIENT = String.raw`
         '</div>';
     });
     h += '</div></div>';
+    h += '</div>';
     return h;
   }
 
@@ -21303,9 +21369,9 @@ async function handleWebhook(store, access, rawBody, signature) {
 __name(handleWebhook, "handleWebhook");
 
 // src/build-info.js
-var BUILD_HASH = "65d81c01c1873d1e";
-var BUILD_COMMIT = "4dea417";
-var BUILT_AT = "2026-12-31T09:40:48.815Z";
+var BUILD_HASH = "33a2aceb4935c4e9";
+var BUILD_COMMIT = "5626125";
+var BUILT_AT = "2026-12-31T10:44:07.052Z";
 
 // src/app.js
 var VERSION = "0.2.0";

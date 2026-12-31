@@ -3377,8 +3377,10 @@ export const CLIENT = String.raw`
         '<button class="ricon" data-rremove="' + esc(p.id) + '" title="Remove this policy">\u2715</button>' +
         '</div></div>';
     }
-    var h = '<div class="page-head"><div><h2>Router</h2><p class="sub">Which policy decides which model for <code class="inline">prism</code>, and what happens when the chosen model fails.</p></div></div>';
-
+    var h = pageHead('Router',
+      'Which policy decides which model for <code class="inline">prism</code>, and what happens when the chosen model fails.',
+      '<span class="eyebrow">' + (info.saved ? 'custom router' : 'built-in default') + '</span>');
+    h += '<div class="body">';
     h += '<div class="grid-2"><div class="panel"><div class="panel-head"><h3>Policies</h3>' +
       infoBtn('Each policy scores every candidate; the policy on top weighs most. Order is weight — first counts most.') + '</div>' +
       '<div class="panel-pad">';
@@ -3436,6 +3438,7 @@ export const CLIENT = String.raw`
         '</div>';
     });
     h += '</div></div>';
+    h += '</div>';
     return h;
   }
 
