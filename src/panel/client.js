@@ -3541,17 +3541,11 @@ export const CLIENT = String.raw`
         ? '<details class="msg-reason"><summary>Reasoning' +
           (m.stats && m.stats.reasonTok != null ? ' · ' + (m.stats.estimated ? '≈ ' : '') + fmt(m.stats.reasonTok) + ' tokens' : '') +
           '</summary><p>' + esc(m.reasoning) + '</p></details>' : '';
-      var attempts = '';
-      if (err && m.attempts && m.attempts.length) {
-        attempts = '<div class="chat-attempts">' + m.attempts.map(function (a) {
-          return '<div><span class="mono">' + esc(a.provider || '—') + '</span>' +
-            '<span class="mono muted">' + esc(a.model || '—') + '</span>' +
-            '<span class="muted">' + esc(a.reason || (a.status ? 'HTTP ' + a.status : '—')) + '</span></div>';
-        }).join('') + '</div>';
-      }
+      var attempts = attemptsHtml(m.attempts, !err);
+      var sse = sseHtml(m);
       h += '<div class="msg ' + (m.role === 'user' ? 'user' : (err ? 'bot err' : 'bot')) + '">' +
         '<div class="msg-avatar">' + (m.role === 'user' ? 'You' : (err ? '!' : svg('bolt', 13))) + '</div>' +
-        '<div class="msg-body"' + (m.role === 'assistant' && !err ? ' data-play-msg="' + i + '"' : '') + '><div class="msg-text">' + reasoning + esc(m.content) + attempts + meta + '</div>' +
+        '<div class="msg-body"' + (m.role === 'assistant' && !err ? ' data-play-msg="' + i + '"' : '') + '><div class="msg-text">' + reasoning + esc(m.content) + attempts + sse + meta + '</div>' +
         '<div class="msg-tools">' +
         (err ? '' : '<button type="button" class="ghost tiny" data-copy-msg="' + i + '">Copy</button>') +
         '<button type="button" class="ghost tiny" data-del-msg="' + i + '" title="Remove this message">Delete</button>' +
@@ -3605,6 +3599,8 @@ export const CLIENT = String.raw`
     return {
       provider: pg && pg.provider, model: pg && pg.model,
       attempt: pg && pg.attempt, profile: pg && pg.profile,
+      streamed: !!(pg && pg.streamed),
+      attempts: (pg && Array.isArray(pg.attempts)) ? pg.attempts : [],
       ms: ms, ttft: pg && pg.ttft_ms != null ? pg.ttft_ms : null,
       inTok: usage && usage.prompt_tokens != null ? usage.prompt_tokens : null,
       outTok: usage && usage.completion_tokens != null ? usage.completion_tokens : null,
@@ -3626,8 +3622,28 @@ export const CLIENT = String.raw`
     if (tok.length) item('Tokens', tok.join(' · '));
     if (s.reasonTok != null) item('Reasoning', (s.estimated ? '≈ ' : '') + fmt(s.reasonTok) + ' tok');
     if (s.attempt > 1) item('Failover', s.attempt + ' attempts');
+    if (s.streamed) item('Transport', 'SSE stream');
     if (s.profile) item('Profile', s.profile);
     return '<div class="msg-stats">' + parts.join('') + '</div>';
+  }
+
+  // Every service the router tried, including the ones that failed before the
+  // winner answered. Shown for successes too: "failover 3" without names is not
+  // something an operator can act on.
+  function attemptsHtml(list, won) {
+    if (!list || !list.length) return '';
+    return '<div class="chat-attempts">' + list.map(function (a, i) {
+      var ok = won && i === list.length - 1;
+      return '<div' + (ok ? ' class="att-ok"' : '') + '><span class="mono">' + esc(a.provider || '—') + '</span>' +
+        '<span class="mono muted">' + esc(a.model || '—') + '</span>' +
+        '<span class="muted">' + esc(a.reason || (a.status ? 'HTTP ' + a.status : '—')) +
+        (a.ms != null ? ' · ' + fmtMs(a.ms) : '') + (ok ? ' · answered' : '') + '</span></div>';
+    }).join('') + '</div>';
+  }
+  function sseHtml(m) {
+    if (!m || !m.sse || !m.sse.length) return '';
+    return '<details class="msg-reason msg-sse"><summary>SSE events · ' + m.sse.length + '</summary><pre>' +
+      esc(m.sse.join('\n')) + '</pre></details>';
   }
 
   // While a streamed answer is arriving, repaint just its bubble in place --
@@ -3639,7 +3655,8 @@ export const CLIENT = String.raw`
       ? '<details class="msg-reason"' + (m.stats ? '' : ' open') + '><summary>Reasoning' +
         (m.stats && m.stats.reasonTok != null ? ' · ' + (m.stats.estimated ? '≈ ' : '') + fmt(m.stats.reasonTok) + ' tokens' : '') +
         '</summary><p>' + esc(m.reasoning) + '</p></details>' : '';
-    textEl.innerHTML = reasoning + esc(m.content || '') + statsHtml(m.stats);
+    textEl.innerHTML = reasoning + esc(m.content || '') + attemptsHtml(m.attempts, !m.error) +
+      sseHtml(m) + statsHtml(m.stats);
   }
 
   function playSend() {
@@ -3668,8 +3685,10 @@ export const CLIENT = String.raw`
     render();
     scrollChat();
     var startedAt = Date.now();
-    function playStats(pg, usage, reasoningLen, ms) {
-      return makeStats(pg, usage, ms != null ? ms : Date.now() - startedAt, reasoningLen);
+    function playStats(pg, usage, reasoningLen, ms, streamed) {
+      var st = makeStats(pg, usage, ms != null ? ms : Date.now() - startedAt, reasoningLen);
+      if (streamed) st.streamed = true;
+      return st;
     }
     // Stick to the bottom only if the reader was there. A reply landing
     // while they are reading history must not yank the thread away — the
@@ -3685,8 +3704,10 @@ export const CLIENT = String.raw`
         p.messages.push({
           role: 'assistant', content: String(r.text || '').trim() || '(the model returned an empty answer)',
           reasoning: typeof r.reasoning === 'string' ? r.reasoning : '',
+          attempts: Array.isArray(r.attempts) ? r.attempts : [],
           stats: makeStats(
-            { provider: r.provider, model: r.model, attempt: r.attempt, profile: r.profile, ttft_ms: r.ttft_ms },
+            { provider: r.provider, model: r.model, attempt: r.attempt, profile: r.profile, ttft_ms: r.ttft_ms,
+              attempts: Array.isArray(r.attempts) ? r.attempts : [] },
             r.usage, r.ms, typeof r.reasoning === 'string' ? r.reasoning.length : 0)
         });
       } else {
@@ -3722,11 +3743,16 @@ export const CLIENT = String.raw`
         var reader = res.body.getReader();
         var dec = new TextDecoder();
         var buf = '', pg = null, usage = null, lastPaint = 0;
+        // The same frames the browser received, kept for the "SSE events" fold:
+        // an operator debugging a streamed answer should not need devtools.
+        var sseLog = [];
+        msg.sse = sseLog;
+        msg.streamed = true;
         function pump() {
           return reader.read().then(function (r) {
             if (r.done) {
               msg.content = String(msg.content || '').trim() || '(the model returned an empty answer)';
-              msg.stats = playStats(pg, usage, (msg.reasoning || '').length);
+              msg.stats = playStats(pg, usage, (msg.reasoning || '').length, null, true);
               afterMsg();
               return;
             }
@@ -3740,7 +3766,12 @@ export const CLIENT = String.raw`
               if (!data || data === '[DONE]') return;
               var j;
               try { j = JSON.parse(data); } catch (e) { return; }
-              if (j.playground) { pg = j.playground; return; }
+              if (sseLog.length < 200) sseLog.push(data.length > 400 ? data.slice(0, 400) + '…' : data);
+              if (j.playground) {
+                pg = j.playground;
+                if (Array.isArray(pg.attempts) && pg.attempts.length) msg.attempts = pg.attempts;
+                return;
+              }
               if (j.usage) usage = j.usage;
               var d = j.choices && j.choices[0] && j.choices[0].delta;
               if (!d) return;
@@ -3751,7 +3782,7 @@ export const CLIENT = String.raw`
             var now = Date.now();
             if (now - lastPaint > 90) {
               lastPaint = now;
-              msg.stats = playStats(pg, usage, (msg.reasoning || '').length);
+              msg.stats = playStats(pg, usage, (msg.reasoning || '').length, null, true);
               paintMsg(idx, msg);
               if (p.atBottom !== false) scrollChat();
             }

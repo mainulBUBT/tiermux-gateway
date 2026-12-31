@@ -1033,7 +1033,7 @@ async function attemptOne(shared, entry, signal) {
         // back and relays it as received; every other consumer sees OpenAI
         // currency and never notices this field.
         ...(native && nativeReq ? { native: 'anthropic' } : {}),
-        meta: { provider_id: providerId, model_id: cand.model.model_id, model: cand.model, started_at: startedAt, tier: tierOf(cand.model), key_index: picked.index, attempt: attempts.length + 1, latency_ms: clockNow() - started, status: 200, profile }
+        meta: { provider_id: providerId, model_id: cand.model.model_id, model: cand.model, started_at: startedAt, tier: tierOf(cand.model), key_index: picked.index, attempt: attempts.length + 1, latency_ms: clockNow() - started, status: 200, profile, attempts: attempts.slice() }
       }
     };
   }
@@ -1080,7 +1080,7 @@ async function attemptOne(shared, entry, signal) {
       body: native && nativeReq ? raw : (native ? anthropicUp.toOpenAIChunkStream(raw) : (acct ? acct.toOpenAIChunkStream(raw, modelId) : raw)),
       via,
       ...(native && nativeReq ? { native: 'anthropic' } : {}),
-      meta: { provider_id: providerId, model_id: cand.model.model_id, model: cand.model, started_at: startedAt, tier: tierOf(cand.model), key_index: picked.index, attempt: attempts.length + 1, latency_ms: clockNow() - started, status: 200, profile }
+      meta: { provider_id: providerId, model_id: cand.model.model_id, model: cand.model, started_at: startedAt, tier: tierOf(cand.model), key_index: picked.index, attempt: attempts.length + 1, latency_ms: clockNow() - started, status: 200, profile, attempts: attempts.slice() }
     }
   };
 }

@@ -1669,7 +1669,14 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
           attempt: meta.attempt || 1, tier: meta.tier || null, profile: meta.profile || null,
           // Time to first token for this attempt — for a stream, `latency_ms`
           // is measured when the first meaningful byte arrives.
-          ttft_ms: meta.latency_ms != null ? meta.latency_ms : null
+          ttft_ms: meta.latency_ms != null ? meta.latency_ms : null,
+          // Every service that was tried before this one answered, so the
+          // panel can show the failover chain on a success too, not only
+          // when the whole request fails.
+          attempts: (meta.attempts || []).map((a) => ({
+            provider: a.provider_id, model: a.model_id,
+            reason: a.reason || '', status: a.status || null, ms: a.latency_ms || null
+          }))
         }
       }) + '\n\n');
       const withMeta = new TransformStream({
@@ -1706,6 +1713,10 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
         profile: meta.profile || null,
         // 1 means the first provider answered, 2 that one had to fail first.
         attempt: meta.attempt || 1,
+        attempts: (meta.attempts || []).map((a) => ({
+          provider: a.provider_id, model: a.model_id,
+          reason: a.reason || '', status: a.status || null, ms: a.latency_ms || null
+        })),
         usage: (result.json && result.json.usage) || null,
         text: String(text == null ? '' : text),
         ...(reasoning ? { reasoning: String(reasoning) } : {})

@@ -1295,4 +1295,9 @@ label.field { gap:6px; }
 .msg-stat em { font-style:normal; font-family:var(--mono); font-size:9px; letter-spacing:.12em; text-transform:uppercase; color:var(--text-faint); }
 .msg-stat b { font-weight:500; font-family:var(--mono); font-size:11.5px; color:var(--text); overflow-wrap:anywhere; }
 .msg-reason summary { font-family:var(--mono); font-size:11px; letter-spacing:.02em; }
+
+.chat-attempts > div.att-ok { background:color-mix(in srgb, var(--ok) 8%, transparent); }
+.msg-sse pre { margin:6px 0 0; padding:10px 12px; border-radius:9px; background:var(--surface-2); border:1px solid var(--hairline);
+  font-family:var(--mono); font-size:11px; line-height:1.5; max-height:220px; overflow:auto; white-space:pre-wrap; word-break:break-all; color:var(--text-muted); }
+.msg-sse summary { font-family:var(--mono); font-size:11px; }
 `;
