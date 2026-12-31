@@ -16,7 +16,7 @@
 import knownJson from './known.json' with { type: 'json' };
 import { normalizeModelKey } from './config.js';
 
-export const DEFAULT_CATALOG_URL = 'https://tiermux.mainulislam3057.workers.dev/catalog';
+export const DEFAULT_CATALOG_URL = 'https://tiermux.cv/catalog';
 
 const BUNDLED = (knownJson && knownJson.providers) || {};
 let PROVIDERS = BUNDLED;

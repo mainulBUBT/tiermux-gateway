@@ -1,5 +1,5 @@
 // Rebuilds src/known.json from the TierMux catalog
-// (https://tiermux.mainulislam3057.workers.dev/catalog — the public JSON
+// (https://tiermux.cv/catalog — the public JSON
 // behind the TierMux site: enabled providers with base URLs and enabled
 // models with prices, context windows and capability flags). Run by hand
 // when the bundled snapshot should move:

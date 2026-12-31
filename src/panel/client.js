@@ -3762,7 +3762,7 @@ export const CLIENT = String.raw`
     if (st === 'general') {
       var cat = d.catalog || {};
       h += '<div class="panel"><div class="panel-head"><h3>Catalog</h3><span class="eyebrow">providers &amp; models reference</span></div><div class="panel-pad" style="padding-top:0">' +
-        '<div class="row-form"><label class="field" style="flex:1;min-width:280px">Catalog URL<input id="catalogUrl" value="' + esc(cat.url || 'https://tiermux.mainulislam3057.workers.dev/catalog') + '" placeholder="https://tiermux.mainulislam3057.workers.dev/catalog"></label>' +
+        '<div class="row-form"><label class="field" style="flex:1;min-width:280px">Catalog URL<input id="catalogUrl" value="' + esc(cat.url || 'https://tiermux.cv/catalog') + '" placeholder="https://tiermux.cv/catalog"></label>' +
         '<button class="primary" id="btnSyncCatalog">Sync now</button></div>' +
         '<p class="hint tight">' + esc(cat.providers || 0) + ' providers · ' + esc(cat.models || 0) + ' models · ' + (cat.synced_at ? 'synced ' + esc(cat.synced_at) : 'bundled snapshot') + '.</p>' +
         '<div class="row-form" style="margin-top:12px"><label class="field" style="max-width:320px">Auto-sync<select id="catalogAutoSync">' +

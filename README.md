@@ -608,7 +608,7 @@ there it is yours to edit, all of it in the panel:
   base URL, API shape, quality band and capability defaults, then takes your
   key. Below the curated list sits the full provider list from the bundled
   TierMux catalog snapshot (`npm run known:update` refreshes it from
-  tiermux.mainulislam3057.workers.dev/catalog, and the gateway itself never
+  tiermux.cv/catalog, and the gateway itself never
   fetches), each arriving with per-model prices, context windows and
   capability flags already filled, so the Cost and Context filters work even
   where the endpoint's own list says nothing but bare ids. "Custom" is the
