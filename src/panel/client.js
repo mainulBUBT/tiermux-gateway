@@ -749,7 +749,7 @@ export const CLIENT = String.raw`
         'aria-label="' + (open ? 'Collapse ' : 'Expand ') + esc(p.display_name) + '">' + svg('caret', 12) + '</button>' +
         '<span class="avatar ' + st.tone + '">' + esc(initials(p.display_name)) + '</span>' +
         '<div class="svc-id" data-svc-open="' + esc(p.provider_id) + '">' +
-        '<div class="svc-name">' + esc(p.display_name) + '</div>' +
+        '<div class="svc-name">' + esc(p.display_name) + (p.custom ? ' <span class="svc-tag" title="Added by you under Services — not from the catalog">custom</span>' : '') + '</div>' +
         '<div class="svc-url">' + esc(p.base_url) + '</div></div>' +
         '<div class="svc-right">' +
         '<span class="svc-state ' + st.tone + '"' + (st.detail ? ' title="' + esc(st.detail) + '"' : '') + '><span class="mark ' + st.tone + '"></span>' + esc(st.text) + '</span>' +

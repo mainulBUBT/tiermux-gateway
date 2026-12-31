@@ -279,6 +279,7 @@ a:hover { color:var(--accent-hover); text-decoration:underline; }
 .avatar.bad { background:var(--danger-soft); color:var(--danger-text); }
 .svc-id { flex:1 1 auto; min-width:0; cursor:pointer; }
 .svc-name { font-size:14.5px; font-weight:600; letter-spacing:-.01em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.svc-tag { display:inline-block; margin-left:6px; padding:1px 6px; border:1px solid var(--hairline); border-radius:999px; font-size:9.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--text-muted); vertical-align:middle; }
 /* Provider names outside the Services tab open that service's key pool — styled
    to read as plain text (they sit inside table rows) but behave as buttons. */
 .svc-link { border:none; background:transparent; padding:0; font:inherit; font-size:inherit; letter-spacing:inherit; color:inherit; cursor:pointer; text-align:left; }
