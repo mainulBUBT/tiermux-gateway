@@ -21304,8 +21304,8 @@ __name(handleWebhook, "handleWebhook");
 
 // src/build-info.js
 var BUILD_HASH = "65d81c01c1873d1e";
-var BUILD_COMMIT = "0e8a80f";
-var BUILT_AT = "2026-12-31T09:38:11.184Z";
+var BUILD_COMMIT = "4dea417";
+var BUILT_AT = "2026-12-31T09:40:48.815Z";
 
 // src/app.js
 var VERSION = "0.2.0";
