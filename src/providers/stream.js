@@ -400,6 +400,8 @@ export async function peekMeaningful(body, budgetMs = 30000, opts = {}) {
       if (done) return { meaningful: false, buffered, reader, error: null };
       buffered.push(value);
       tail = (tail + decoder.decode(value, { stream: true })).slice(-8192);
+      const errReason = detectStreamFailure(tail);
+      if (errReason) return { meaningful: false, buffered, reader, error: new Error(errReason) };
       if (test(tail)) return { meaningful: true, buffered, reader, error: null };
     }
   } catch (err) {
@@ -430,9 +432,34 @@ export function hasMeaningfulPayload(text) {
     // agent reads an empty answer as "done" -- Codex and Claude Code end the
     // turn and the task stops mid-way. Left uncommitted, the stream runs out,
     // peekMeaningful reports no content and the chain fails over.
-    if (chunk.error) return true;
+    // A fake-200 error frame is NOT a meaningful answer: leave it uncommitted
+    // so detectStreamFailure() triggers silent failover to the next route.
+    if (chunk.error) return false;
   }
   return false;
+}
+
+// Detects fake-200 failure bodies on a stream before commit: HTML challenge
+// pages (e.g. Cloudflare), SSE `event: error`, or `data: {"error": ...}`.
+export function detectStreamFailure(text) {
+  const trimmed = String(text || '').trimStart();
+  if (!trimmed) return null;
+  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
+    return 'upstream returned HTML page instead of event stream';
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (/^event:\s*error\s*$/i.test(line.trim())) return 'upstream sent SSE error event';
+    if (!line.startsWith('data:')) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    let chunk;
+    try { chunk = JSON.parse(payload); } catch (_) { continue; }
+    if (chunk && chunk.error) {
+      const msg = typeof chunk.error === 'string' ? chunk.error : (chunk.error.message || JSON.stringify(chunk.error));
+      return 'upstream stream error: ' + String(msg).slice(0, 160);
+    }
+  }
+  return null;
 }
 
 // Rebuilds a full stream from the chunks peekMeaningful() already consumed plus

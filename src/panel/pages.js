@@ -88,25 +88,52 @@ export function loginPage(error, next) {
 </div>`, THEME_TOGGLE);
 }
 
-const NAV = [
-  ['overview', 'Overview', '<rect x="2" y="2" width="6" height="6" rx="1.2"/><rect x="10" y="2" width="6" height="6" rx="1.2"/><rect x="2" y="10" width="6" height="6" rx="1.2"/><rect x="10" y="10" width="6" height="6" rx="1.2"/>'],
-  ['services', 'Services', '<rect x="2" y="2.5" width="14" height="5.5" rx="1.4"/><rect x="2" y="10" width="14" height="5.5" rx="1.4"/><circle cx="5" cy="5.25" r=".9" fill="currentColor" stroke="none"/><circle cx="5" cy="12.75" r=".9" fill="currentColor" stroke="none"/>'],
-  ['models', 'Models', '<path d="M9 2 2 5.5v7L9 16l7-3.5v-7L9 2Z"/><path d="M2 5.5 9 9l7-3.5"/><path d="M9 9v7"/>'],
-  ['router', 'Router', '<circle cx="9" cy="9" r="2.4"/><circle cx="3" cy="4" r="1.5"/><circle cx="15" cy="4" r="1.5"/><circle cx="3" cy="14" r="1.5"/><circle cx="15" cy="14" r="1.5"/><path d="M4.2 5.1 7.2 7.5M13.8 5.1 10.8 7.5M4.2 12.9 7.2 10.5M13.8 12.9 10.8 10.5"/>'],
-  ['playground', 'Playground', '<path d="M7 2.5 3.5 10h3.6L6 15.5 12.5 7.5H9L10.2 2.5Z"/>'],
-  ['connect', 'Connect', '<path d="M7.5 10.5 4.8 13.2a2.6 2.6 0 0 1-3.7-3.7l2.7-2.7"/><path d="M10.5 7.5l2.7-2.7a2.6 2.6 0 0 1 3.7 3.7l-2.7 2.7"/><path d="M6.8 11.2l4.4-4.4"/>'],
-  ['users', 'Users', '<circle cx="6.8" cy="6" r="2.5"/><path d="M2.2 15.2c.5-2.6 2.3-4 4.6-4s4.1 1.4 4.6 4"/><circle cx="13.4" cy="6.6" r="2"/><path d="M13.6 11.2c1.9.2 3.2 1.5 3.6 3.7"/>'],
-  ['activity', 'Activity', '<path d="M2 10h3l2.2-5.5L10.8 13 13 10h3"/>'],
-  ['reports', 'Reports', '<path d="M3 3v14h14"/><path d="m6 12 3-3 3 2 4-6"/>'],
-  ['settings', 'Settings', '<line x1="2" y1="5" x2="16" y2="5"/><circle cx="6" cy="5" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="9" x2="16" y2="9"/><circle cx="12" cy="9" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="13" x2="16" y2="13"/><circle cx="8" cy="13" r="1.6" fill="currentColor" stroke="none"/>']
+const NAV_GROUPS = [
+  {
+    label: '',
+    items: [
+      ['overview', 'Dashboard', '<rect x="2" y="2" width="6" height="6" rx="1.2"/><rect x="10" y="2" width="6" height="6" rx="1.2"/><rect x="2" y="10" width="6" height="6" rx="1.2"/><rect x="10" y="10" width="6" height="6" rx="1.2"/>']
+    ]
+  },
+  {
+    label: 'Prism Router',
+    items: [
+      ['services', 'Providers', '<rect x="2" y="2.5" width="14" height="5.5" rx="1.4"/><rect x="2" y="10" width="14" height="5.5" rx="1.4"/><circle cx="5" cy="5.25" r=".9" fill="currentColor" stroke="none"/><circle cx="5" cy="12.75" r=".9" fill="currentColor" stroke="none"/>'],
+      ['models', 'Models', '<path d="M9 2 2 5.5v7L9 16l7-3.5v-7L9 2Z"/><path d="M2 5.5 9 9l7-3.5"/><path d="M9 9v7"/>'],
+      ['router', 'Routing', '<circle cx="9" cy="9" r="2.4"/><circle cx="3" cy="4" r="1.5"/><circle cx="15" cy="4" r="1.5"/><circle cx="3" cy="14" r="1.5"/><circle cx="15" cy="14" r="1.5"/><path d="M4.2 5.1 7.2 7.5M13.8 5.1 10.8 7.5M4.2 12.9 7.2 10.5M13.8 12.9 10.8 10.5"/>']
+    ]
+  },
+  {
+    label: 'Access',
+    items: [
+      ['connect', 'API Keys', '<circle cx="6.2" cy="11.8" r="3.4"/><path d="M8.7 9.3 15.5 2.5"/><path d="M12.5 5.5 14.8 7.8"/>'],
+      ['users', 'Users', '<circle cx="6.8" cy="6" r="2.5"/><path d="M2.2 15.2c.5-2.6 2.3-4 4.6-4s4.1 1.4 4.6 4"/><circle cx="13.4" cy="6.6" r="2"/><path d="M13.6 11.2c1.9.2 3.2 1.5 3.6 3.7"/>'],
+      ['playground', 'Playground', '<path d="M7 2.5 3.5 10h3.6L6 15.5 12.5 7.5H9L10.2 2.5Z"/>']
+    ]
+  },
+  {
+    label: 'System',
+    items: [
+      ['activity', 'Logs', '<path d="M2 10h3l2.2-5.5L10.8 13 13 10h3"/>'],
+      ['reports', 'Reports', '<path d="M3 3v14h14"/><path d="m6 12 3-3 3 2 4-6"/>'],
+      ['settings', 'Settings', '<line x1="2" y1="5" x2="16" y2="5"/><circle cx="6" cy="5" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="9" x2="16" y2="9"/><circle cx="12" cy="9" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="13" x2="16" y2="13"/><circle cx="8" cy="13" r="1.6" fill="currentColor" stroke="none"/>']
+    ]
+  }
 ];
 
 function navButtons() {
-  return NAV.map(([tab, label, path], i) =>
-    `<button data-tab="${tab}"${i === 0 ? ' class="active"' : ''}>` +
-    `<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${path}</svg>` +
-    `<span>${label}</span><span class="tally"></span></button>`
-  ).join('');
+  let first = true;
+  return NAV_GROUPS.map(({ label, items }) => {
+    const head = label ? `<div class="nav-group">${label}</div>` : '';
+    const btns = items.map(([tab, name, path]) => {
+      const cls = first ? ' class="active"' : '';
+      first = false;
+      return `<button data-tab="${tab}"${cls}>` +
+        `<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${path}</svg>` +
+        `<span>${name}</span><span class="tally"></span></button>`;
+    }).join('');
+    return `<div class="nav-section">${head}${btns}</div>`;
+  }).join('');
 }
 
 export function dashboardPage() {
@@ -115,8 +142,11 @@ export function dashboardPage() {
   <div class="backdrop" id="backdrop"></div>
   <aside class="rail" id="rail">
     <div class="brand">
-      <div class="brand-eyebrow">TIERMUX</div>
-      <div class="brand-name">Gateway</div>
+      <div class="brand-mark" aria-hidden="true">P</div>
+      <div class="brand-copy">
+        <div class="brand-eyebrow">PRISM ROUTER</div>
+        <div class="brand-name">TierMux</div>
+      </div>
     </div>
     <nav class="nav">${navButtons()}</nav>
     <div class="rail-foot">
@@ -134,7 +164,7 @@ export function dashboardPage() {
   <div class="content">
     <div class="topbar">
       <button class="ghost icon-btn" id="btnMenu" type="button" aria-label="Toggle menu">&#9776;</button>
-      <span class="topbar-title">TierMux Gateway</span>
+      <span class="topbar-title">TierMux</span>
     </div>
     <div id="view"></div>
   </div>

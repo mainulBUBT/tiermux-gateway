@@ -375,7 +375,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
         requestedModel: body.model,
         stream: !!body.stream,
         hasToolHistory: hasOpenAIToolHistory(body.messages),
-        sessionKey: sessionKey('openai', body, { apiKeyId: apiKey.id }),
+        sessionKey: sessionKey('openai', body, { apiKeyId: apiKey.id }, c.req.raw.headers),
         buildBody: (modelId) => sanitizeOpenAIBody(body, modelId),
         chainOnly: cfg.localNames.has(String(body.model || '').trim()),
         routeOpts: {
@@ -465,7 +465,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
         requestedModel: body.model,
         stream: !!body.stream,
         hasToolHistory: hasAnthropicToolHistory(body.messages),
-        sessionKey: sessionKey('anthropic', body, { apiKeyId: apiKey.id }),
+        sessionKey: sessionKey('anthropic', body, { apiKeyId: apiKey.id }, c.req.raw.headers),
         buildBody: (modelId) => anthropic.toOpenAIRequest(body, modelId),
         // A native Anthropic upstream (provider.api === 'anthropic') is served
         // from the caller's own body with only the model rewritten: thinking
@@ -733,7 +733,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
         requestedModel: body.model,
         stream: !!body.stream,
         hasToolHistory: responses.hasToolHistory(body.input),
-        sessionKey: sessionKey('responses', body, { apiKeyId: apiKey.id }),
+        sessionKey: sessionKey('responses', body, { apiKeyId: apiKey.id }, c.req.raw.headers),
         buildBody: (modelId) => responses.toOpenAIRequest(body, modelId),
         chainOnly: cfg.localNames.has(String(body.model || '').trim()),
         routeOpts: {
@@ -827,7 +827,7 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
         requestedModel,
         stream: wantStream,
         hasToolHistory: gemini.hasToolHistory(body.contents),
-        sessionKey: sessionKey('gemini', body, { apiKeyId: apiKey.id }),
+        sessionKey: sessionKey('gemini', body, { apiKeyId: apiKey.id }, c.req.raw.headers),
         buildBody: (modelId) => gemini.toOpenAIRequest(body, modelId),
         chainOnly: cfg.localNames.has(String(body.model || '').trim()),
         routeOpts: {

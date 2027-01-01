@@ -50,12 +50,21 @@ export function forgetAffinity(key) { if (key) sessions.delete(key); }
 
 /* ---------- naming the session ---------- */
 
-export function sessionKey(surface, body, scope) {
+export function sessionKey(surface, body, scope, headers = null) {
   if (!body || typeof body !== 'object') return null;
-  const named = clientSessionId(surface, body);
+  const named = headerSessionId(headers) || clientSessionId(surface, body);
   const basis = named ? 'id:' + named : seedText(surface, body);
   if (!basis) return null;
   return [scope && scope.apiKeyId, String(body.model || ''), surface, fnv1a(basis)].join('|');
+}
+
+function headerSessionId(headers) {
+  if (!headers || typeof headers.get !== 'function') return null;
+  for (const name of ['x-prism-session', 'x-session-id', 'x-conversation-id']) {
+    const v = headers.get(name);
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return null;
 }
 
 function clientSessionId(surface, body) {

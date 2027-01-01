@@ -19,6 +19,7 @@ import * as kiroUp from './providers/kiro.js';
 import * as qoderUp from './providers/qoder.js';
 import { ensureAccountAccess, invalidateAccountToken } from './tokens.js';
 import { peekMeaningful, replayable } from './providers/stream.js';
+import { sanitizeMessagesForRoute, trimMessagesSafely } from './lib/sanitize.js';
 import { freeClassOf } from './lib/free.js';
 import { pushRouterTrace } from './router-trace.js';
 
@@ -53,11 +54,22 @@ export function resetNoUsageOption() { noUsageOption.clear(); }
 // parameters it cannot take at all, and an output budget it has told us to
 // lower. Copies rather than mutating, since buildBody may hand back a body
 // that shares structure with the caller's parsed request.
-function reshape(built, repair, stream) {
+function reshape(built, repair, stream, caps = null) {
   const out = {};
   for (const [k, v] of Object.entries(built)) {
     if (repair.drop.has(k)) continue;
     out[k] = v;
+  }
+  // OpenAI's newer `max_completion_tokens` is rejected by many OpenAI-compatible
+  // upstreams; normalize it to `max_tokens` when the caller did not set one.
+  if (out.max_completion_tokens !== undefined && out.max_tokens === undefined) {
+    out.max_tokens = out.max_completion_tokens;
+    delete out.max_completion_tokens;
+  }
+  if (Array.isArray(out.messages) && caps) {
+    let msgs = sanitizeMessagesForRoute(out.messages, caps);
+    if (caps.maxContextChars > 0) msgs = trimMessagesSafely(msgs, caps.maxContextChars);
+    out.messages = msgs;
   }
   if (repair.cap && out[repair.cap.field] !== undefined) out[repair.cap.field] = repair.cap.value;
   // A streamed answer carries no usage unless the upstream is asked for it,
@@ -725,11 +737,20 @@ async function attemptOne(shared, entry, signal) {
   // Reset per candidate: a limit one provider imposes is no reason to impose
   // it on the next one, which may well be roomier.
   const repair = { drop: new Set(noUsageOption.has(providerId + '|' + modelId) ? ['stream_options'] : []), cap: null };
+  const ctxTokens = Number(cand.model.context_window || 0);
+  const routeCaps = {
+    vision: cand.model.vision !== false,
+    tools: cand.model.tools !== false,
+    // Keep separate leading system messages so the gateway's identity
+    // instruction stays distinct after the caller's own system prompt.
+    mergeSystem: false,
+    maxContextChars: ctxTokens > 0 ? Math.max(16000, Math.floor(ctxTokens * 3.5)) : 0
+  };
   let body = nativeReq
     ? nativeReq
     : (native
       ? anthropicUp.toAnthropicRequest(o.buildBody(modelId), modelId)
-      : reshape(o.buildBody(modelId), repair, o.stream));
+      : reshape(o.buildBody(modelId), repair, o.stream, routeCaps));
   const started = clockNow();
   const startedAt = new Date(started).toISOString();
   noteRequest(providerId, modelId, keyRef);
@@ -992,6 +1013,15 @@ async function attemptOne(shared, entry, signal) {
 
   /* ---- 200 ---- */
 
+  const resContentType = (res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') : '') || '';
+  if (/^\s*text\/html\b/i.test(resContentType)) {
+    try { if (res.body && res.body.cancel) await res.body.cancel(); } catch (_) {}
+    if (cancelled()) return aborted;
+    recordFailure(providerId, keyRef, VERDICT.SERVER, 'upstream returned HTML page', { modelId });
+    attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason: 'upstream returned HTML page instead of API response', latency_ms: clockNow() - started });
+    return refused;
+  }
+
   if (!o.stream) {
     let json;
     try {
@@ -1002,6 +1032,13 @@ async function attemptOne(shared, entry, signal) {
       if (cancelled()) return aborted;
       recordFailure(providerId, keyRef, VERDICT.SERVER, 'malformed JSON', { modelId });
       attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason: 'upstream returned malformed JSON', latency_ms: clockNow() - started });
+      return refused;
+    }
+    if (json && typeof json === 'object' && json.error && (!Array.isArray(json.choices) || !json.choices.length) && !Array.isArray(json.content)) {
+      if (cancelled()) return aborted;
+      const emsg = typeof json.error === 'string' ? json.error : (json.error.message || JSON.stringify(json.error));
+      recordFailure(providerId, keyRef, VERDICT.SERVER, 'fake-200 JSON error: ' + String(emsg).slice(0, 120), { modelId });
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason: 'upstream returned HTTP 200 with error body: ' + String(emsg).slice(0, 120), latency_ms: clockNow() - started });
       return refused;
     }
     recordSuccess(providerId, keyRef, { modelId, latencyMs: clockNow() - started });

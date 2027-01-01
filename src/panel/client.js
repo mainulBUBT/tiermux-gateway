@@ -656,9 +656,9 @@ export const CLIENT = String.raw`
 
   function viewServices(d) {
     var needKey = d.providers.filter(function (p) { return !p.keyless && !p.key_count; }).length;
-    var h = pageHead('Services',
-      'Your keys, your infrastructure. Switching a service off removes it from routing entirely — aliases and wildcards included.',
-      '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end"><span class="eyebrow">' + d.providers.length + ' services · ' + needKey + ' need a key</span>' +
+    var h = pageHead('Providers',
+      'Add API keys and turn providers on or off for <code class="inline">prism</code>.',
+      '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end"><span class="eyebrow">' + d.providers.length + ' providers · ' + needKey + ' need a key</span>' +
       '<button class="primary" id="btnAddCustom">Add provider</button></div>');
 
     h += '<div class="body">';
@@ -822,9 +822,9 @@ export const CLIENT = String.raw`
         // Every model, not a 24-chip sample: "which of my providers carries
         // this model" is the question this row exists to answer, and the one
         // model an operator is looking for used to be the one cut off.
-        h += '<div><div class="eyebrow" style="margin-bottom:10px">Models · all ' + fmt(p.model_count) + '</div>' +
+        h += '<div><div class="eyebrow" style="margin-bottom:10px">Models · all ' + fmt(p.model_count) + ' <span class="faint" style="text-transform:none;letter-spacing:0">· click a model to toggle on/off</span></div>' +
           '<div class="chips" style="max-height:320px;overflow:auto;align-content:flex-start">' +
-          p.models.map(modelChip).join('') +
+          p.models.map(function (m) { return modelChip(m, p.provider_id); }).join('') +
           '</div></div>';
         // The one question after pasting a key. Aimed at the model this service
         // would lead with, so the first request is one click away.
@@ -1587,7 +1587,7 @@ export const CLIENT = String.raw`
     if (first && !first.readOnly) first.focus();
   }
 
-  function modelChip(m) {
+  function modelChip(m, providerId) {
     var flags = '';
     // The band first: it is the catalog's quality judgement and the first thing
     // auto weighs, so it belongs where the eye lands before the capabilities.
@@ -1595,9 +1595,16 @@ export const CLIENT = String.raw`
     if (m.free) flags += '<span class="flag free">FREE</span>';
     if (m.tools) flags += '<span class="flag">TOOLS</span>';
     if (m.vision) flags += '<span class="flag">VISION</span>';
-    // Display only — the Models tab owns the on/off switch. Strict '=== false'
-    // rather than falsy so callers passing plain catalog models stay lit.
-    return '<span class="chip' + (m.enabled === false ? ' off' : '') + '" title="' + esc(m.display_name || m.model_id) + '">' + esc(m.model_id) + flags + '</span>';
+    var isOn = m.enabled !== false;
+    if (providerId) {
+      return '<button type="button" role="switch" aria-checked="' + (isOn ? 'true' : 'false') + '" ' +
+        'class="chip chip-toggle' + (isOn ? '' : ' off') + '" ' +
+        'data-toggle-model="' + esc(providerId) + '" data-model="' + esc(m.model_id) + '" ' +
+        'title="' + esc((isOn ? 'Click to turn OFF · ' : 'Click to turn ON · ') + (m.display_name || m.model_id)) + '">' +
+        '<span class="chip-dot" aria-hidden="true"></span>' +
+        esc(m.model_id) + flags + '</button>';
+    }
+    return '<span class="chip' + (isOn ? '' : ' off') + '" title="' + esc(m.display_name || m.model_id) + '">' + esc(m.model_id) + flags + '</span>';
   }
 
   /* ================= models ================= */
@@ -1605,7 +1612,7 @@ export const CLIENT = String.raw`
   function viewModels(d) {
     var total = d.providers.reduce(function (n, p) { return n + p.models.length; }, 0);
     var h = pageHead('Models',
-      'Every provider and every model this gateway carries. The list is stored in this deployment — nothing is fetched from anywhere. Switching a model off removes it from every routing path: aliases, wildcards, auto and the model list included.',
+      'All models available behind <code class="inline">prism</code>. Toggle any model on or off.',
       '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end">' +
       '<span class="eyebrow">' + d.providers.length + ' providers · ' + fmt(total) + ' models' +
       (d.config ? ' · v' + esc(d.config.version) : '') + '</span>' +
@@ -1932,7 +1939,7 @@ export const CLIENT = String.raw`
     var agent = AGENTS.filter(function (a) { return a[0] === state.agent; })[0] || AGENTS[0];
     var modelCount = d.config ? (d.config.model_count || 0) : 0;
 
-    var h = pageHead('Connect', 'Your endpoint, your key, and the exact fields to fill in each client.');
+    var h = pageHead('API Keys', 'Create keys and connect your apps or coding agents to Prism.');
 
     h += '<div class="body">';
 
@@ -2208,7 +2215,7 @@ export const CLIENT = String.raw`
   /* ================= activity ================= */
 
   function viewActivity() {
-    var h = pageHead('Activity', 'Every request the gateway answered — the name the client asked for, the model that served it, and what it cost. Prompts, responses and keys are never recorded.',
+    var h = pageHead('Logs', 'Recent requests, routed model, latency, and failover status.',
       '<button class="secondary" id="btnRefreshLogs">Refresh</button>');
     h += '<div class="body">';
 
@@ -2505,7 +2512,7 @@ export const CLIENT = String.raw`
 
   function viewReports() {
     var report = state.reports;
-    var h = pageHead('Reports', 'Reliability and estimated cost from this gateway’s own request history.',
+    var h = pageHead('Reports', 'Usage, reliability, and estimated cost over time.',
       '<button class="secondary" id="btnRefreshReports"' + (state.reportBusy ? ' disabled' : '') + '>' +
       (state.reportBusy ? 'Refreshing…' : 'Refresh reports') + '</button>');
     h += '<div class="body">';
@@ -2872,9 +2879,9 @@ export const CLIENT = String.raw`
     });
     map.groupOpen = map.groupOpen || Object.create(null);
 
-    var h = pageHead('My models',
-      'One name of yours, served by every provider you map to it — and only those. In failover order the first provider answers, and a rate limit, a dead key or a server error on it moves the same request to the next one. If the whole chain fails, the request fails: it is never answered by a model you did not map.',
-      '<span class="eyebrow">' + routes.length + ' name' + (routes.length === 1 ? '' : 's') + '</span>');
+    var h = pageHead('Model Groups',
+      'Map one custom name to a failover list of providers.',
+      '<span class="eyebrow">' + routes.length + ' group' + (routes.length === 1 ? '' : 's') + '</span>');
 
     h += '<div class="body">';
     // Aliases first, because an alias resolves before any model name: a caller
@@ -3377,9 +3384,9 @@ export const CLIENT = String.raw`
         '<button class="ricon" data-rremove="' + esc(p.id) + '" title="Remove this policy">\u2715</button>' +
         '</div></div>';
     }
-    var h = pageHead('Router',
-      'Which policy decides which model for <code class="inline">prism</code>, and what happens when the chosen model fails.',
-      '<span class="eyebrow">' + (info.saved ? 'custom router' : 'built-in default') + '</span>');
+    var h = pageHead('Routing',
+      'Set how <code class="inline">prism</code> picks models and fails over on errors.',
+      '<span class="eyebrow">' + (info.saved ? 'custom' : 'default') + '</span>');
     h += '<div class="body">';
     h += '<div class="grid-2"><div class="panel"><div class="panel-head"><h3>Policies</h3>' +
       infoBtn('Each policy scores every candidate; the policy on top weighs most. Order is weight — first counts most.') + '</div>' +
@@ -3466,23 +3473,20 @@ export const CLIENT = String.raw`
       return !pickQuery || (o.label + ' ' + o.value).toLowerCase().indexOf(pickQuery) !== -1;
     });
 
-    var h = pageHead('Playground',
-      'A real conversation through this gateway: the same router, the same keys and the same failover a client gets. Nothing here is metered against a customer.',
-      '<button class="secondary" id="btnPlayNew" type="button"' + (msgs.length ? '' : ' disabled') + '>New chat</button>');
-
-    h += '<div class="chat">';
+    var h = '<div class="chat">';
     if (!ready.length) {
-      h += '<div class="notice">' + svg('warn', 17) +
-        '<div><strong>No service can answer yet.</strong> Add a key under Services — or use a keyless endpoint such as Ollama or LM Studio, which needs none.</div></div>';
+      h += '<div class="notice chat-notice">' + svg('warn', 17) +
+        '<div><strong>No service can answer yet.</strong> Add a key under Providers — or use a keyless endpoint such as Ollama or LM Studio, which needs none.</div></div>';
     }
 
-    // Header: who answers, and the knobs, folded away so the conversation owns
-    // the screen. Kept in one row so nothing below it moves when it opens.
+    // Minimal ChatGPT/Claude-style top bar: model picker on the left, live
+    // readiness + Options + New chat on the right. No chunky banner above.
     h += '<div class="chat-head">' +
-      '<label class="chat-model"><span>Model</span><div class="chat-picker' + (p.pickerOpen ? ' open' : '') + '" id="playPicker">' +
+      '<div class="chat-model"><div class="chat-picker' + (p.pickerOpen ? ' open' : '') + '" id="playPicker">' +
       '<button type="button" class="chat-model-btn" id="playModelBtn" aria-haspopup="listbox" aria-expanded="' + (p.pickerOpen ? 'true' : 'false') + '">' +
+      '<span class="chat-model-dot" aria-hidden="true"></span>' +
       '<span class="chat-model-label">' + esc(playLabel) + '</span><span class="chat-chev">' + svg('down', 14) + '</span></button>' +
-      '<button class="ghost tiny" id="btnPlayRandom" type="button" title="Pick a random one of your models">random</button>' +
+      '<button class="ghost tiny" id="btnPlayRandom" type="button" title="Pick a random one of your models">Random</button>' +
       (p.pickerOpen ?
         '<div class="chat-menu" id="playMenu" role="listbox">' +
         '<input id="playSearch" type="search" placeholder="Search your models…" autocomplete="off" value="' + esc(p.pickerQuery || '') + '">' +
@@ -3494,14 +3498,16 @@ export const CLIENT = String.raw`
           return '<button type="button" class="chat-opt' + (sel ? ' selected' : '') + '" data-playmodel="' + esc(o.value) + '" data-search="' + esc((o.label + ' ' + o.value).toLowerCase()) + '">' +
             '<span>' + esc(o.label) + '</span>' + (sel ? '<span class="chat-opt-check">✓</span>' : '') + '</button>';
         }).join('') +
-        (!own.length ? '<div class="chat-menu-empty">No models yet — add one under My models.</div>' :
+        (!own.length ? '<div class="chat-menu-empty">No models yet — add one under Models.</div>' :
           (!pickList.length ? '<div class="chat-menu-empty">No model matches “' + esc(p.pickerQuery) + '”.</div>' : '')) +
         '<div class="chat-menu-empty q" style="display:none">No model matches.</div>' +
         '</div></div>' : '') +
-      '</div></label>' +
-      '<button class="ghost" id="btnPlayOpts" type="button" aria-expanded="' + (p.showOpts ? 'true' : 'false') + '">' + svg('settings', 14) + 'Options</button>' +
-      '<span class="eyebrow">' + ready.length + ' of ' + d.providers.length + ' services can answer</span>' +
-      '</div>';
+      '</div></div>' +
+      '<div class="chat-head-right">' +
+      '<span class="chat-ready" title="' + ready.length + ' of ' + d.providers.length + ' providers can answer"><span class="chat-ready-dot' + (ready.length ? ' ok' : '') + '"></span>' + ready.length + ' ready</span>' +
+      '<button class="ghost" id="btnPlayOpts" type="button" aria-expanded="' + (p.showOpts ? 'true' : 'false') + '">' + svg('settings', 14) + ' Options</button>' +
+      '<button class="secondary chat-new-btn" id="btnPlayNew" type="button"' + (msgs.length ? '' : ' disabled') + '>+ New chat</button>' +
+      '</div></div>';
 
     if (p.showOpts) {
       h += '<div class="chat-opts">' +
@@ -3522,37 +3528,38 @@ export const CLIENT = String.raw`
       '<div class="chat-scroll" id="chatScroll">';
     if (!msgs.length) {
       h += '<div class="chat-welcome">' +
-        '<span class="chat-mark">' + svg('bolt', 22) + '</span>' +
-        '<h3>Ask this gateway anything</h3>' +
-        '<p>' + esc(p.model === 'prism' ? 'prism picks the service and moves on when one is busy.' : playLabel + ' answers — or 404s, if nothing behind it can serve.') + '</p>' +
+        '<span class="chat-mark">P</span>' +
+        '<h3>What can Prism help you with?</h3>' +
+        '<p>' + esc(p.model === 'prism' ? 'Smart-routed across your healthy providers with automatic failover. Nothing here is metered.' : 'Chatting directly with ' + playLabel + ' through your gateway.') + '</p>' +
         '<div class="chat-suggests">' + [
-          'Say hello in one sentence.',
-          'What model are you?',
-          'Write a Python one-liner that reverses a string.',
-          'Explain streaming vs non-streaming in one paragraph.'
-        ].map(function (t) { return '<button type="button" data-suggest="' + esc(t) + '">' + esc(t) + '</button>'; }).join('') + '</div>' +
+          ['Quick check', 'Say hello in one sentence.'],
+          ['Model identity', 'What model are you?'],
+          ['Coding test', 'Write a Python one-liner that reverses a string.'],
+          ['Streaming test', 'Explain streaming vs non-streaming in one paragraph.']
+        ].map(function (s) {
+          return '<button type="button" class="chat-suggest-card" data-suggest="' + esc(s[1]) + '">' +
+            '<strong>' + esc(s[0]) + '</strong><span>' + esc(s[1]) + '</span></button>';
+        }).join('') + '</div>' +
         '</div>';
     }
     if (msgs.length) h += '<div class="chat-thread">';
     msgs.forEach(function (m, i) {
       var err = !!m.error;
-      var meta = statsHtml(m.stats);
-      var reasoning = (!err && m.reasoning && String(m.reasoning).trim())
-        ? '<details class="msg-reason"><summary>Reasoning' +
-          (m.stats && m.stats.reasonTok != null ? ' · ' + (m.stats.estimated ? '≈ ' : '') + fmt(m.stats.reasonTok) + ' tokens' : '') +
-          '</summary><p>' + esc(m.reasoning) + '</p></details>' : '';
-      var attempts = attemptsHtml(m.attempts, !err);
-      var sse = sseHtml(m);
+      var body = err
+        ? esc(m.content)
+        : thinkingHtml(m, !!m.live) + '<div class="msg-answer md">' + mdHtml(m.content || '') + (m.live && m.content ? '<span class="stream-cursor" aria-hidden="true"></span>' : '') + '</div>';
+      var footer = err ? traceHtml(m, false) : metaRowHtml(m);
       h += '<div class="msg ' + (m.role === 'user' ? 'user' : (err ? 'bot err' : 'bot')) + '">' +
-        '<div class="msg-avatar">' + (m.role === 'user' ? 'You' : (err ? '!' : svg('bolt', 13))) + '</div>' +
-        '<div class="msg-body"' + (m.role === 'assistant' && !err ? ' data-play-msg="' + i + '"' : '') + '><div class="msg-text">' + reasoning + esc(m.content) + attempts + sse + meta + '</div>' +
+        '<div class="msg-avatar">' + (m.role === 'user' ? 'You' : (err ? '!' : 'P')) + '</div>' +
+        '<div class="msg-body"' + (m.role === 'assistant' && !err ? ' data-play-msg="' + i + '"' : '') + '><div class="msg-text">' + body + '</div>' +
+        footer +
         '<div class="msg-tools">' +
         (err ? '' : '<button type="button" class="ghost tiny" data-copy-msg="' + i + '">Copy</button>') +
         '<button type="button" class="ghost tiny" data-del-msg="' + i + '" title="Remove this message">Delete</button>' +
         '</div></div></div>';
     });
     if (p.busy && !p.streaming) {
-      h += '<div class="msg bot"><div class="msg-avatar">' + svg('bolt', 13) + '</div>' +
+      h += '<div class="msg bot"><div class="msg-avatar">P</div>' +
         '<div class="msg-body"><div class="msg-text typing"><span></span><span></span><span></span></div></div></div>';
     }
     if (msgs.length) h += '</div>';
@@ -3560,12 +3567,14 @@ export const CLIENT = String.raw`
       '<button type="button" class="chat-pill" id="btnScrollBottom">' + svg('down', 13) +
       '<span data-pill-label>Latest</span></button></div>';
 
-    // The composer. Enter sends, Shift+Enter is a newline — the ChatGPT habit.
-    h += '<div class="chat-composer">' +
-      '<textarea id="playPrompt" rows="1" placeholder="Message ' + esc(playLabel) + '…" autocomplete="off">' + esc(p.prompt) + '</textarea>' +
+    // Floating pill composer dock. Enter sends, Shift+Enter adds a newline.
+    h += '<div class="chat-composer-wrap">' +
+      '<div class="chat-composer">' +
+      '<textarea id="playPrompt" rows="1" placeholder="Message ' + esc(p.model === 'prism' ? 'Prism' : playLabel) + '…" autocomplete="off">' + esc(p.prompt) + '</textarea>' +
       '<button class="primary send" id="btnPlaySend" type="button"' + (p.busy ? ' disabled' : '') + ' aria-label="Send">' +
       (p.busy ? '…' : svg('send', 16)) + '</button></div>' +
-      '<p class="chat-hint">Enter sends · Shift+Enter for a new line · failures list every service tried</p>';
+      '<p class="chat-hint">Enter to send · Shift+Enter for new line · live failover traces shown under each reply</p>' +
+      '</div>';
     h += '</div>';
     return h;
   }
@@ -3589,7 +3598,7 @@ export const CLIENT = String.raw`
   // unreadable ("23,339 ms · 663 in · 74 out · failover 8" says nothing about
   // which number is which), so each becomes its own labelled chip.
   function fmtMs(ms) {
-    return ms >= 1000 ? (Math.round(ms / 100) / 10) + ' s' : Math.round(ms) + ' ms';
+    return ms >= 1000 ? (Math.round(ms / 100) / 10) + 's' : Math.round(ms) + 'ms';
   }
   function makeStats(pg, usage, ms, reasoningLen) {
     var d = (usage && usage.completion_tokens_details) || {};
@@ -3607,56 +3616,163 @@ export const CLIENT = String.raw`
       reasonTok: rTok, estimated: (rTok != null && (d.reasoning_tokens == null && !(usage && usage.reasoning_tokens != null)))
     };
   }
-  function statsHtml(s) {
-    if (!s) return '';
-    var parts = [];
-    function item(label, value) {
-      parts.push('<span class="msg-stat"><em>' + esc(label) + '</em><b>' + esc(value) + '</b></span>');
+  // ChatGPT / Claude-style collapsible thinking card: open with a pulsing dot
+  // while reasoning tokens are arriving over SSE, then neatly collapsed once
+  // the final answer begins.
+  function thinkingHtml(m, isLive) {
+    if (!m || !m.reasoning || !String(m.reasoning).trim()) return '';
+    var activelyThinking = isLive && !String(m.content || '').trim();
+    var label;
+    if (activelyThinking) {
+      label = '<span class="think-dot"></span><span>Thinking…</span>';
+    } else if (m.thinkMs != null && m.thinkMs >= 100) {
+      label = '<span>Thought for ' + esc(fmtMs(m.thinkMs)) + '</span>';
+    } else {
+      label = '<span>Reasoning</span>';
     }
-    if (s.model || s.provider) item('Served by', [s.provider, s.model].filter(Boolean).join(' / '));
-    if (s.ms != null) item('Time', fmtMs(s.ms));
-    if (s.ttft != null) item('First token', fmtMs(s.ttft));
-    var tok = [];
-    if (s.inTok != null) tok.push(fmt(s.inTok) + ' in');
-    if (s.outTok != null) tok.push(fmt(s.outTok) + ' out');
-    if (tok.length) item('Tokens', tok.join(' · '));
-    if (s.reasonTok != null) item('Reasoning', (s.estimated ? '≈ ' : '') + fmt(s.reasonTok) + ' tok');
-    if (s.attempt > 1) item('Failover', s.attempt + ' attempts');
-    if (s.streamed) item('Transport', 'SSE stream');
-    if (s.profile) item('Profile', s.profile);
-    return '<div class="msg-stats">' + parts.join('') + '</div>';
+    var tokMeta = (m.stats && m.stats.reasonTok > 0)
+      ? '<span class="think-meta">' + (m.stats.estimated ? '≈ ' : '') + fmt(m.stats.reasonTok) + ' tok</span>'
+      : '';
+    return '<details class="msg-think' + (activelyThinking ? ' live' : '') + '"' + (activelyThinking ? ' open' : '') + '>' +
+      '<summary>' + label + tokMeta + '</summary>' +
+      '<div class="msg-think-body">' + esc(m.reasoning) + '</div></details>';
   }
 
-  // Every service the router tried, including the ones that failed before the
-  // winner answered. Shown for successes too: "failover 3" without names is not
-  // something an operator can act on.
-  function attemptsHtml(list, won) {
-    if (!list || !list.length) return '';
-    return '<div class="chat-attempts">' + list.map(function (a, i) {
-      var ok = won && i === list.length - 1;
-      return '<div' + (ok ? ' class="att-ok"' : '') + '><span class="mono">' + esc(a.provider || '—') + '</span>' +
-        '<span class="mono muted">' + esc(a.model || '—') + '</span>' +
-        '<span class="muted">' + esc(a.reason || (a.status ? 'HTTP ' + a.status : '—')) +
-        (a.ms != null ? ' · ' + fmtMs(a.ms) : '') + (ok ? ' · answered' : '') + '</span></div>';
-    }).join('') + '</div>';
+  // Compact single-line meta bar under an assistant reply:
+  //   kilo / upstage/solar-mini-4-5-free · 5.1s · TTFT 1.3s · 54→23 tok · 2 tries
+  function statsHtml(s) {
+    if (!s) return '';
+    var chips = [];
+    if (s.model || s.provider) chips.push('<span class="mc mc-model">' + esc([s.provider, s.model].filter(Boolean).join(' / ')) + '</span>');
+    if (s.ms != null) chips.push('<span class="mc">' + esc(fmtMs(s.ms)) + '</span>');
+    if (s.ttft != null) chips.push('<span class="mc">TTFT ' + esc(fmtMs(s.ttft)) + '</span>');
+    if (s.inTok != null || s.outTok != null) chips.push('<span class="mc">' + esc((s.inTok != null ? fmt(s.inTok) : '?') + '→' + (s.outTok != null ? fmt(s.outTok) : '?') + ' tok') + '</span>');
+    if (s.reasonTok > 0) chips.push('<span class="mc">' + (s.estimated ? '≈' : '') + fmt(s.reasonTok) + ' think</span>');
+    if (s.attempt > 1) chips.push('<span class="mc mc-warn">' + s.attempt + ' tries</span>');
+    return '<div class="msg-meta-bar">' + chips.join('<span class="mc-sep">·</span>') + '</div>';
   }
-  function sseHtml(m) {
-    if (!m || !m.sse || !m.sse.length) return '';
-    return '<details class="msg-reason msg-sse"><summary>SSE events · ' + m.sse.length + '</summary><pre>' +
-      esc(m.sse.join('\n')) + '</pre></details>';
+
+  // Failover attempts and raw SSE frames folded into one compact toggle.
+  function traceHtml(m, won) {
+    var att = (m && Array.isArray(m.attempts)) ? m.attempts : [];
+    var sse = (m && Array.isArray(m.sse)) ? m.sse : [];
+    if (!att.length && !sse.length) return '';
+    var labelParts = [];
+    if (att.length) labelParts.push(att.length + (att.length === 1 ? ' try' : ' tries'));
+    if (sse.length) labelParts.push(sse.length + ' SSE');
+    var attRows = att.length
+      ? '<div class="trace-attempts">' + att.map(function (a, i) {
+          var ok = won && i === att.length - 1;
+          return '<div class="trace-row' + (ok ? ' ok' : ' fail') + '">' +
+            '<span class="trace-dot"></span>' +
+            '<span class="mono">' + esc(a.provider || '—') + '</span>' +
+            '<span class="mono muted">' + esc(a.model || '—') + '</span>' +
+            '<span class="trace-reason">' + esc(a.reason || (a.status ? 'HTTP ' + a.status : '—')) +
+            (a.ms != null ? ' · ' + fmtMs(a.ms) : '') + (ok ? ' · ok' : '') + '</span></div>';
+        }).join('') + '</div>'
+      : '';
+    var sseBlock = sse.length
+      ? '<details class="trace-sse"><summary>Raw SSE (' + sse.length + ')</summary><pre>' + esc(sse.join('\n')) + '</pre></details>'
+      : '';
+    return '<details class="msg-trace"><summary>Trace · ' + esc(labelParts.join(' · ')) + '</summary>' + attRows + sseBlock + '</details>';
+  }
+
+  function metaRowHtml(m) {
+    var st = statsHtml(m.stats);
+    var tr = traceHtml(m, !m.error);
+    if (!st && !tr) return '';
+    return '<div class="msg-footer">' + st + tr + '</div>';
+  }
+
+  // Lightweight, XSS-safe Markdown renderer for assistant replies: fenced code
+  // blocks (with language header + Copy button, including unclosed blocks mid-
+  // stream), inline code, bold/italic, headings and clean paragraph breaks.
+  function mdInline(raw) {
+    var parts = String(raw || '').split(/(\\x60[^\\x60\\n]+\\x60)/g);
+    return parts.map(function (seg) {
+      if (seg.length >= 2 && seg.charAt(0) === '\\x60' && seg.charAt(seg.length - 1) === '\\x60') {
+        return '<code class="md-inline">' + esc(seg.slice(1, -1)) + '</code>';
+      }
+      var s = esc(seg);
+      s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
+      s = s.replace(/(^|[\\s(])\\*([^*\\n]+)\\*(?=[\\s).,!?:;]|$)/g, '$1<em>$2</em>');
+      return s;
+    }).join('');
+  }
+  function mdTextBlock(block) {
+    if (!block) return '';
+    var lines = block.replace(/^\\n+|\\n+$/g, '').split('\\n');
+    var out = [];
+    var i = 0;
+    while (i < lines.length) {
+      var line = lines[i];
+      if (!line.trim()) { i++; continue; }
+      var h = line.match(/^(#{1,3})\\s+(.*)$/);
+      if (h) {
+        var lvl = h[1].length + 2; // h3..h5 inside chat bubble
+        out.push('<h' + lvl + ' class="md-h">' + mdInline(h[2]) + '</h' + lvl + '>');
+        i++; continue;
+      }
+      if (/^\\s*[-*]\\s+/.test(line)) {
+        var items = [];
+        while (i < lines.length && /^\\s*[-*]\\s+/.test(lines[i])) {
+          items.push('<li>' + mdInline(lines[i].replace(/^\\s*[-*]\\s+/, '')) + '</li>');
+          i++;
+        }
+        out.push('<ul class="md-list">' + items.join('') + '</ul>');
+        continue;
+      }
+      var para = [];
+      while (i < lines.length && lines[i].trim() && !/^(#{1,3})\\s+/.test(lines[i]) && !/^\\s*[-*]\\s+/.test(lines[i])) {
+        para.push(mdInline(lines[i]));
+        i++;
+      }
+      out.push('<p class="md-p">' + para.join('<br>') + '</p>');
+    }
+    return out.join('');
+  }
+  function mdHtml(text) {
+    var src = String(text || '');
+    if (!src) return '';
+    // Split out fenced code blocks; also supports a trailing unclosed fence while streaming.
+    var re = /\\x60\\x60\\x60([a-zA-Z0-9_+-]*)[ \\t]*\\r?\\n([\\s\\S]*?)(?:\\x60\\x60\\x60|$)/g;
+    var out = [], last = 0, m;
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > last) out.push(mdTextBlock(src.slice(last, m.index)));
+      var lang = m[1] || 'code';
+      var code = m[2].replace(/\\r?\\n$/, '');
+      out.push(
+        '<div class="md-code">' +
+        '<div class="md-code-head"><span class="md-lang">' + esc(lang) + '</span>' +
+        '<button type="button" class="md-copy" data-copy-code="1">Copy</button></div>' +
+        '<pre><code>' + esc(code) + '</code></pre></div>'
+      );
+      last = re.lastIndex;
+    }
+    if (last < src.length) out.push(mdTextBlock(src.slice(last)));
+    return out.join('');
   }
 
   // While a streamed answer is arriving, repaint just its bubble in place --
   // a full render per token would rebuild the composer around the typist.
   function paintMsg(idx, m) {
-    var textEl = document.querySelector('[data-play-msg="' + idx + '"] .msg-text');
-    if (!textEl) { render(); return; }
-    var reasoning = (m.reasoning && String(m.reasoning).trim())
-      ? '<details class="msg-reason"' + (m.stats ? '' : ' open') + '><summary>Reasoning' +
-        (m.stats && m.stats.reasonTok != null ? ' · ' + (m.stats.estimated ? '≈ ' : '') + fmt(m.stats.reasonTok) + ' tokens' : '') +
-        '</summary><p>' + esc(m.reasoning) + '</p></details>' : '';
-    textEl.innerHTML = reasoning + esc(m.content || '') + attemptsHtml(m.attempts, !m.error) +
-      sseHtml(m) + statsHtml(m.stats);
+    var bodyEl = document.querySelector('[data-play-msg="' + idx + '"]');
+    if (!bodyEl) { render(); return; }
+    var textEl = bodyEl.querySelector('.msg-text');
+    if (textEl) {
+      textEl.innerHTML = thinkingHtml(m, !!m.live) +
+        '<div class="msg-answer md">' + mdHtml(m.content || '') + (m.live && m.content ? '<span class="stream-cursor" aria-hidden="true"></span>' : '') + '</div>';
+    }
+    var oldFoot = bodyEl.querySelector('.msg-footer');
+    var footHtml = metaRowHtml(m);
+    if (oldFoot) {
+      if (footHtml) oldFoot.outerHTML = footHtml;
+      else oldFoot.remove();
+    } else if (footHtml) {
+      var tools = bodyEl.querySelector('.msg-tools');
+      if (tools) tools.insertAdjacentHTML('beforebegin', footHtml);
+      else bodyEl.insertAdjacentHTML('beforeend', footHtml);
+    }
   }
 
   function playSend() {
@@ -3733,7 +3849,7 @@ export const CLIENT = String.raw`
         // Streamed: an assistant bubble goes up now and tokens paint into it
         // as they land — the answer starts in a second instead of arriving
         // whole at the end of a slow generation.
-        var msg = { role: 'assistant', content: '', reasoning: '', stats: null };
+        var msg = { role: 'assistant', content: '', reasoning: '', stats: null, live: true, thinkStart: null, thinkMs: null };
         p.messages.push(msg);
         var idx = p.messages.length - 1;
         p.streaming = true;
@@ -3743,14 +3859,15 @@ export const CLIENT = String.raw`
         var reader = res.body.getReader();
         var dec = new TextDecoder();
         var buf = '', pg = null, usage = null, lastPaint = 0;
-        // The same frames the browser received, kept for the "SSE events" fold:
-        // an operator debugging a streamed answer should not need devtools.
+        // The same frames the browser received, kept for the Trace -> Raw SSE fold.
         var sseLog = [];
         msg.sse = sseLog;
         msg.streamed = true;
         function pump() {
           return reader.read().then(function (r) {
             if (r.done) {
+              msg.live = false;
+              if (msg.thinkStart != null && msg.thinkMs == null) msg.thinkMs = Date.now() - msg.thinkStart;
               msg.content = String(msg.content || '').trim() || '(the model returned an empty answer)';
               msg.stats = playStats(pg, usage, (msg.reasoning || '').length, null, true);
               afterMsg();
@@ -3775,9 +3892,15 @@ export const CLIENT = String.raw`
               if (j.usage) usage = j.usage;
               var d = j.choices && j.choices[0] && j.choices[0].delta;
               if (!d) return;
-              if (d.content) msg.content += d.content;
               var rt = d.reasoning_content || d.reasoning || '';
-              if (rt) msg.reasoning = (msg.reasoning || '') + rt;
+              if (rt) {
+                if (msg.thinkStart == null) msg.thinkStart = Date.now();
+                msg.reasoning = (msg.reasoning || '') + rt;
+              }
+              if (d.content) {
+                if (msg.thinkStart != null && msg.thinkMs == null) msg.thinkMs = Date.now() - msg.thinkStart;
+                msg.content += d.content;
+              }
             });
             var now = Date.now();
             if (now - lastPaint > 90) {
@@ -3863,10 +3986,10 @@ export const CLIENT = String.raw`
     var total = d.users_total || users.length;
 
     var h = pageHead('Users',
-      'Everyone who signed up for a key. Their usage is summed across every key on the account, because a per-key budget is resettable in ten seconds by minting another key.',
+      'Accounts that signed up for API keys and their usage.',
       '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end">' +
       '<span class="eyebrow">' + fmt(total) + ' account' + (total === 1 ? '' : 's') + (total > users.length ? ' · newest ' + users.length + ' shown' : '') + '</span>' +
-      '<a class="button secondary" href="/" target="_blank" rel="noopener">Open the site</a></div>');
+      '<a class="button secondary" href="/" target="_blank" rel="noopener">Open site</a></div>');
 
     h += '<div class="body">';
 
@@ -3942,7 +4065,7 @@ export const CLIENT = String.raw`
   // payload the rest of the panel renders.
   function viewSettings(d) {
     var b = d.behavior || {};
-    var h = pageHead('Settings', 'The provider list and every model live in this deployment. The catalog reference is refreshed on the schedule you set under General — manual-only if you switch it off. No telemetry, no heartbeat and no usage reporting.');
+    var h = pageHead('Settings', 'Prism mode, catalog auto-sync, privacy, and admin password.');
     h += '<div class="body">';
 
     var st = state.settingsTab || 'general';
@@ -4450,6 +4573,19 @@ export const CLIENT = String.raw`
         render();
       });
     });
+    if (!state._copyCodeBound) {
+      state._copyCodeBound = true;
+      document.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-copy-code]') : null;
+        if (!btn) return;
+        var wrap = btn.closest('.md-code');
+        var codeEl = wrap && wrap.querySelector('pre code');
+        if (!codeEl) return;
+        copy(codeEl.textContent || '', 'Code copied');
+        btn.textContent = 'Copied!';
+        setTimeout(function () { btn.textContent = 'Copy'; }, 1200);
+      });
+    }
     // The thread's own scroll memory. This replaces the old unconditional
     // scrollChat() at the end of wire(), which sent the reader to the bottom
     // on every background refresh — the visible 'ping' every 10 seconds.

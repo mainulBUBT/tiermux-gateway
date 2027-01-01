@@ -5258,14 +5258,23 @@ function rememberAffinity(key, providerId, modelId, nowMs = clockNow()) {
   while (sessions.size > AFFINITY_MAX) sessions.delete(sessions.keys().next().value);
 }
 __name(rememberAffinity, "rememberAffinity");
-function sessionKey(surface, body, scope) {
+function sessionKey(surface, body, scope, headers = null) {
   if (!body || typeof body !== "object") return null;
-  const named = clientSessionId(surface, body);
+  const named = headerSessionId(headers) || clientSessionId(surface, body);
   const basis = named ? "id:" + named : seedText(surface, body);
   if (!basis) return null;
   return [scope && scope.apiKeyId, String(body.model || ""), surface, fnv1a(basis)].join("|");
 }
 __name(sessionKey, "sessionKey");
+function headerSessionId(headers) {
+  if (!headers || typeof headers.get !== "function") return null;
+  for (const name of ["x-prism-session", "x-session-id", "x-conversation-id"]) {
+    const v = headers.get(name);
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return null;
+}
+__name(headerSessionId, "headerSessionId");
 function clientSessionId(surface, body) {
   const pick = /* @__PURE__ */ __name((v) => typeof v === "string" && v.trim() ? v.trim() : null, "pick");
   const meta = body.metadata && typeof body.metadata === "object" ? body.metadata : {};
@@ -9903,6 +9912,8 @@ async function peekMeaningful(body, budgetMs = 3e4, opts = {}) {
       if (done) return { meaningful: false, buffered, reader, error: null };
       buffered.push(value);
       tail = (tail + decoder.decode(value, { stream: true })).slice(-8192);
+      const errReason = detectStreamFailure(tail);
+      if (errReason) return { meaningful: false, buffered, reader, error: new Error(errReason) };
       if (test(tail)) return { meaningful: true, buffered, reader, error: null };
     }
   } catch (err) {
@@ -9926,11 +9937,36 @@ function hasMeaningfulPayload(text) {
     if (delta.content) return true;
     if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) return true;
     if (delta.reasoning || delta.reasoning_content) return true;
-    if (chunk.error) return true;
+    if (chunk.error) return false;
   }
   return false;
 }
 __name(hasMeaningfulPayload, "hasMeaningfulPayload");
+function detectStreamFailure(text) {
+  const trimmed = String(text || "").trimStart();
+  if (!trimmed) return null;
+  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
+    return "upstream returned HTML page instead of event stream";
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (/^event:\s*error\s*$/i.test(line.trim())) return "upstream sent SSE error event";
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    let chunk;
+    try {
+      chunk = JSON.parse(payload);
+    } catch (_) {
+      continue;
+    }
+    if (chunk && chunk.error) {
+      const msg = typeof chunk.error === "string" ? chunk.error : chunk.error.message || JSON.stringify(chunk.error);
+      return "upstream stream error: " + String(msg).slice(0, 160);
+    }
+  }
+  return null;
+}
+__name(detectStreamFailure, "detectStreamFailure");
 function replayable(buffered, reader) {
   return new ReadableStream({
     async start(controller) {
@@ -10155,17 +10191,205 @@ function translateToResponsesStream(upstreamBody, { req, model, freeform, onUsag
 }
 __name(translateToResponsesStream, "translateToResponsesStream");
 
+// src/lib/sanitize.js
+function msgChars(m) {
+  if (!m) return 0;
+  let n = 0;
+  if (typeof m.content === "string") n += m.content.length;
+  else if (Array.isArray(m.content)) {
+    for (const p of m.content) {
+      if (typeof p === "string") n += p.length;
+      else if (p && typeof p.text === "string") n += p.text.length;
+      else n += 200;
+    }
+  }
+  if (Array.isArray(m.tool_calls)) n += JSON.stringify(m.tool_calls).length;
+  return n + 20;
+}
+__name(msgChars, "msgChars");
+function totalChars(messages) {
+  let n = 0;
+  for (const m of messages) n += msgChars(m);
+  return n;
+}
+__name(totalChars, "totalChars");
+function flatContent(content) {
+  if (content == null) return "";
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((p) => {
+      if (typeof p === "string") return p;
+      if (!p || typeof p !== "object") return "";
+      if (p.type === "text" || p.type === "input_text") return p.text || "";
+      if (p.type === "image_url" || p.type === "input_image") return "[image omitted]";
+      return "";
+    }).filter(Boolean).join("\n");
+  }
+  return typeof content.text === "string" ? content.text : "";
+}
+__name(flatContent, "flatContent");
+function hasImagePart(content) {
+  return Array.isArray(content) && content.some((p) => p && (p.type === "image_url" || p.type === "input_image"));
+}
+__name(hasImagePart, "hasImagePart");
+function sanitizeMessagesForRoute(messages, caps = {}) {
+  if (!Array.isArray(messages) || !messages.length) return messages;
+  const allowVision = caps.vision !== false;
+  const allowTools = caps.tools !== false;
+  const mergeSystem = caps.mergeSystem !== false;
+  const cleaned = [];
+  for (const raw2 of messages) {
+    if (!raw2 || typeof raw2 !== "object") continue;
+    const m = { ...raw2 };
+    delete m.reasoning_content;
+    delete m.thinking;
+    delete m.signature;
+    if (m.role === "developer") m.role = "system";
+    if (!allowTools) {
+      if (m.role === "tool") {
+        const name = m.name ? ` (${m.name})` : "";
+        cleaned.push({ role: "user", content: `[Tool result${name}]: ${flatContent(m.content)}` });
+        continue;
+      }
+      if (m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+        const txt = flatContent(m.content);
+        const callSummary = m.tool_calls.map((tc) => {
+          const fn = tc && tc.function ? tc.function.name : "tool";
+          return `[Called ${fn}]`;
+        }).join(" ");
+        delete m.tool_calls;
+        m.content = [txt, callSummary].filter(Boolean).join("\n");
+      }
+    }
+    if (!allowVision && hasImagePart(m.content)) {
+      m.content = flatContent(m.content);
+    }
+    cleaned.push(m);
+  }
+  if (!mergeSystem) return cleaned;
+  const leadingSys = [];
+  let i = 0;
+  while (i < cleaned.length && cleaned[i].role === "system") {
+    const t = flatContent(cleaned[i].content).trim();
+    if (t) leadingSys.push(t);
+    i++;
+  }
+  const out = [];
+  if (leadingSys.length) out.push({ role: "system", content: leadingSys.join("\n\n") });
+  for (; i < cleaned.length; i++) {
+    const m = cleaned[i];
+    if (m.role === "system") {
+      const t = flatContent(m.content).trim();
+      if (t) out.push({ role: "user", content: `[System update]: ${t}` });
+    } else {
+      out.push(m);
+    }
+  }
+  return out;
+}
+__name(sanitizeMessagesForRoute, "sanitizeMessagesForRoute");
+function trimMessagesSafely(messages, maxChars) {
+  if (!Array.isArray(messages) || !messages.length) return messages;
+  if (!maxChars || maxChars <= 0) return messages;
+  const systemMsgs = [];
+  const rest = [];
+  for (const m of messages) {
+    if (!m) continue;
+    if (m.role === "system" && rest.length === 0) systemMsgs.push(m);
+    else rest.push(m);
+  }
+  const groups = [];
+  for (let i = 0; i < rest.length; i++) {
+    const m = rest[i];
+    if (m.role === "tool") {
+      continue;
+    }
+    if (m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      const expectedIds = new Set(m.tool_calls.map((tc) => tc && tc.id).filter(Boolean));
+      const toolResults = [];
+      let j = i + 1;
+      while (j < rest.length && rest[j].role === "tool") {
+        const tm = rest[j];
+        if (!expectedIds.size || expectedIds.has(tm.tool_call_id)) {
+          toolResults.push(tm);
+        }
+        j++;
+      }
+      if (!toolResults.length) {
+        const patched = { ...m };
+        delete patched.tool_calls;
+        const txt = flatContent(patched.content);
+        patched.content = txt || "[Tool call omitted]";
+        groups.push([patched]);
+      } else {
+        groups.push([m, ...toolResults]);
+      }
+      i = j - 1;
+      continue;
+    }
+    groups.push([m]);
+  }
+  const repaired = [...systemMsgs, ...groups.flat()];
+  if (totalChars(repaired) <= maxChars) return repaired;
+  let sysOut = systemMsgs.slice();
+  const sysSize = totalChars(sysOut);
+  if (sysSize > maxChars * 0.45 && sysOut.length) {
+    const cap = Math.max(500, Math.floor(maxChars * 0.35));
+    const joined = sysOut.map((m) => flatContent(m.content)).join("\n\n").slice(0, cap) + "\n...[system trimmed]";
+    sysOut = [{ role: "system", content: joined }];
+  }
+  const remaining2 = Math.max(1e3, maxChars - totalChars(sysOut));
+  if (!groups.length) return sysOut;
+  let firstGroup = null;
+  let tailStart = 0;
+  let used = 0;
+  if (groups[0] && groups[0][0] && groups[0][0].role === "user") {
+    const g0Size = totalChars(groups[0]);
+    if (g0Size <= remaining2 * 0.7) {
+      firstGroup = groups[0];
+      used += g0Size;
+      tailStart = 1;
+    }
+  }
+  const tail = [];
+  for (let i = groups.length - 1; i >= tailStart; i--) {
+    const g = groups[i];
+    const gSize = totalChars(g);
+    if (tail.length > 0 && used + gSize > remaining2) break;
+    tail.unshift(g);
+    used += gSize;
+  }
+  const droppedCount = groups.length - tail.length - (firstGroup ? 1 : 0);
+  const out = [...sysOut];
+  if (firstGroup) out.push(...firstGroup);
+  if (droppedCount > 0) {
+    out.push({ role: "user", content: "[Earlier conversation trimmed to fit model context window]" });
+  }
+  for (const g of tail) out.push(...g);
+  return out;
+}
+__name(trimMessagesSafely, "trimMessagesSafely");
+
 // src/inference.js
 var MAX_ATTEMPTS = 3;
 var MAX_ATTEMPTS_AUTO = 8;
 var MAX_ATTEMPTS_PAID = 2;
 var MAX_REPAIRS = 3;
 var noUsageOption = /* @__PURE__ */ new Set();
-function reshape(built, repair, stream) {
+function reshape(built, repair, stream, caps = null) {
   const out = {};
   for (const [k, v] of Object.entries(built)) {
     if (repair.drop.has(k)) continue;
     out[k] = v;
+  }
+  if (out.max_completion_tokens !== void 0 && out.max_tokens === void 0) {
+    out.max_tokens = out.max_completion_tokens;
+    delete out.max_completion_tokens;
+  }
+  if (Array.isArray(out.messages) && caps) {
+    let msgs = sanitizeMessagesForRoute(out.messages, caps);
+    if (caps.maxContextChars > 0) msgs = trimMessagesSafely(msgs, caps.maxContextChars);
+    out.messages = msgs;
   }
   if (repair.cap && out[repair.cap.field] !== void 0) out[repair.cap.field] = repair.cap.value;
   if (stream && out.stream && !repair.drop.has("stream_options")) out.stream_options = { include_usage: true };
@@ -10584,7 +10808,16 @@ async function attemptOne(shared, entry, signal) {
   const acct = cand.provider.api === "kiro" ? kiro_exports : cand.provider.api === "qoder" ? qoder_exports : null;
   const nativeReq = native && o.nativeBody ? o.nativeBody(modelId) : null;
   const repair = { drop: new Set(noUsageOption.has(providerId + "|" + modelId) ? ["stream_options"] : []), cap: null };
-  let body = nativeReq ? nativeReq : native ? toAnthropicRequest(o.buildBody(modelId), modelId) : reshape(o.buildBody(modelId), repair, o.stream);
+  const ctxTokens = Number(cand.model.context_window || 0);
+  const routeCaps = {
+    vision: cand.model.vision !== false,
+    tools: cand.model.tools !== false,
+    // Keep separate leading system messages so the gateway's identity
+    // instruction stays distinct after the caller's own system prompt.
+    mergeSystem: false,
+    maxContextChars: ctxTokens > 0 ? Math.max(16e3, Math.floor(ctxTokens * 3.5)) : 0
+  };
+  let body = nativeReq ? nativeReq : native ? toAnthropicRequest(o.buildBody(modelId), modelId) : reshape(o.buildBody(modelId), repair, o.stream, routeCaps);
   const started = clockNow();
   const startedAt = new Date(started).toISOString();
   noteRequest(providerId, modelId, keyRef);
@@ -10782,6 +11015,17 @@ async function attemptOne(shared, entry, signal) {
       keyHop: nextKeyHop(kind, cand.provider, keys, hop)
     };
   }
+  const resContentType = (res.headers && typeof res.headers.get === "function" ? res.headers.get("content-type") : "") || "";
+  if (/^\s*text\/html\b/i.test(resContentType)) {
+    try {
+      if (res.body && res.body.cancel) await res.body.cancel();
+    } catch (_) {
+    }
+    if (cancelled()) return aborted;
+    recordFailure(providerId, keyRef, VERDICT.SERVER, "upstream returned HTML page", { modelId });
+    attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason: "upstream returned HTML page instead of API response", latency_ms: clockNow() - started });
+    return refused;
+  }
   if (!o.stream) {
     let json;
     try {
@@ -10790,6 +11034,13 @@ async function attemptOne(shared, entry, signal) {
       if (cancelled()) return aborted;
       recordFailure(providerId, keyRef, VERDICT.SERVER, "malformed JSON", { modelId });
       attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason: "upstream returned malformed JSON", latency_ms: clockNow() - started });
+      return refused;
+    }
+    if (json && typeof json === "object" && json.error && (!Array.isArray(json.choices) || !json.choices.length) && !Array.isArray(json.content)) {
+      if (cancelled()) return aborted;
+      const emsg = typeof json.error === "string" ? json.error : json.error.message || JSON.stringify(json.error);
+      recordFailure(providerId, keyRef, VERDICT.SERVER, "fake-200 JSON error: " + String(emsg).slice(0, 120), { modelId });
+      attempts.push({ provider_id: providerId, model_id: cand.model.model_id, key_index: picked.index, status: 200, reason: "upstream returned HTTP 200 with error body: " + String(emsg).slice(0, 120), latency_ms: clockNow() - started });
       return refused;
     }
     recordSuccess(providerId, keyRef, { modelId, latencyMs: clockNow() - started });
@@ -12635,19 +12886,26 @@ a:hover { color:var(--accent-hover); text-decoration:underline; }
 
 /* ---------- shell ---------- */
 .shell { display:flex; min-height:100vh; }
-.rail { width:var(--rail-width); flex:0 0 auto; background:var(--rail); color:var(--rail-text); display:flex; flex-direction:column; position:sticky; top:0; height:100vh; overflow-y:auto; }
-.brand { padding:22px 20px 18px; display:flex; flex-direction:column; gap:2px; }
-.brand-eyebrow { font-family:var(--mono); font-size:10px; letter-spacing:.18em; color:var(--rail-faint); }
-.brand-name { font-size:17px; font-weight:700; letter-spacing:-.02em; }
-.nav { padding:4px 12px; display:flex; flex-direction:column; gap:1px; }
-.nav button { display:flex; align-items:center; gap:11px; width:100%; padding:9px 12px; border:none; background:transparent; cursor:pointer; font:inherit; font-size:13.5px; text-align:left; color:var(--rail-muted); border-radius:7px; transition:color var(--speed), background var(--speed); }
+.rail { width:236px; flex:0 0 auto; background:var(--rail); color:var(--rail-text); display:flex; flex-direction:column; position:sticky; top:0; height:100vh; overflow-y:auto; border-right:1px solid var(--border); }
+.brand { padding:20px 16px 16px; display:flex; align-items:center; gap:11px; border-bottom:1px solid rgba(255,255,255,.05); margin-bottom:8px; }
+.brand-mark { width:32px; height:32px; flex:0 0 auto; border-radius:9px; background:linear-gradient(135deg, #6366f1 0%, #818cf8 100%); color:#ffffff; display:flex; align-items:center; justify-content:center; font-weight:800; font-size:15px; letter-spacing:-.03em; box-shadow:0 4px 12px rgba(99,102,241,.35); }
+.brand-copy { display:flex; flex-direction:column; gap:1px; min-width:0; }
+.brand-eyebrow { font-family:var(--mono); font-size:9.5px; letter-spacing:.16em; color:var(--rail-accent); font-weight:600; }
+.brand-name { font-size:16px; font-weight:700; letter-spacing:-.02em; line-height:1.15; }
+.nav { padding:6px 10px 12px; display:flex; flex-direction:column; gap:10px; }
+.nav-section { display:flex; flex-direction:column; gap:2px; }
+.nav-group { padding:6px 10px 4px; font-family:var(--mono); font-size:9.5px; font-weight:600; letter-spacing:.15em; text-transform:uppercase; color:var(--rail-faint); }
+.nav button { position:relative; display:flex; align-items:center; gap:10px; width:100%; padding:8.5px 11px; border:none; background:transparent; cursor:pointer; font:inherit; font-size:13.5px; text-align:left; color:var(--rail-muted); border-radius:8px; transition:color var(--speed), background var(--speed); }
 .nav button:hover { color:var(--rail-text); background:var(--rail-hover); }
-.nav button.active { color:var(--rail-text); background:var(--rail-hover); font-weight:500; }
+.nav button.active { color:var(--rail-text); background:rgba(129,140,248,.13); font-weight:600; }
+.nav button.active::before { content:""; position:absolute; left:0; top:7px; bottom:7px; width:3px; border-radius:0 3px 3px 0; background:var(--rail-accent); }
 .nav button.active svg { color:var(--rail-accent); }
 .nav button:focus-visible { outline:none; box-shadow:var(--ring); }
-.nav svg { width:16px; height:16px; flex:0 0 auto; color:currentColor; }
-.nav .tally { margin-left:auto; font-family:var(--mono); font-size:11px; color:var(--rail-faint); font-variant-numeric:tabular-nums; }
-.rail-foot { margin-top:auto; padding:16px 20px 20px; border-top:1px solid var(--rail-hover); display:flex; flex-direction:column; gap:11px; }
+.nav svg { width:16px; height:16px; flex:0 0 auto; color:currentColor; opacity:.9; }
+.nav .tally { margin-left:auto; font-family:var(--mono); font-size:10.5px; color:var(--rail-faint); font-variant-numeric:tabular-nums; padding:1px 6px; border-radius:999px; background:rgba(255,255,255,.04); }
+.nav .tally:empty { display:none; }
+.nav button.active .tally { color:var(--rail-accent); background:rgba(129,140,248,.16); }
+.rail-foot { margin-top:auto; padding:14px 16px 18px; border-top:1px solid rgba(255,255,255,.06); display:flex; flex-direction:column; gap:10px; }
 .rail-user { display:flex; align-items:center; gap:9px; min-width:0; }
 .rail-avatar { width:26px; height:26px; flex:0 0 auto; border-radius:7px; background:var(--rail-accent); color:var(--rail); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:12px; text-transform:uppercase; }
 .rail-name { font-size:13px; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -13808,6 +14066,307 @@ label.field { gap:6px; }
 .mark { width:8px; height:8px; }
 
 .act-stat { border-radius:var(--radius-lg); box-shadow:none; padding:14px 16px; }
+
+/* ================= Playground: full-height modern chat view ================= */
+.body:has(.chat) { padding:0; max-width:none; }
+.chat { height:100dvh; min-height:460px; border:none; border-radius:0; box-shadow:none; background:var(--bg); }
+@media (max-width: 900px) { .chat { height:calc(100dvh - 52px); min-height:360px; } }
+
+.chat-notice { margin:12px 20px 0; max-width:780px; width:calc(100% - 40px); align-self:center; }
+
+.chat-head {
+  padding:11px 20px; border-bottom:1px solid var(--border); background:var(--bg);
+  display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:nowrap;
+}
+.chat-model { flex:0 1 auto; display:flex; align-items:center; gap:8px; min-width:0; }
+.chat-model-btn {
+  flex:0 1 auto; padding:7px 12px; border-radius:999px; border:1px solid var(--border);
+  background:var(--surface); font-size:13.5px; font-weight:600; gap:8px;
+}
+.chat-model-dot { width:8px; height:8px; border-radius:50%; background:var(--accent); flex:0 0 auto; box-shadow:0 0 0 3px var(--accent-soft); }
+.chat-head-right { display:flex; align-items:center; gap:8px; flex:0 0 auto; }
+.chat-ready {
+  display:inline-flex; align-items:center; gap:6px; font-family:var(--mono); font-size:11px;
+  color:var(--text-muted); padding:4px 10px; border-radius:999px; background:var(--surface); border:1px solid var(--border);
+}
+.chat-ready-dot { width:6px; height:6px; border-radius:50%; background:var(--text-faint); }
+.chat-ready-dot.ok { background:var(--ok); }
+.chat-new-btn { padding:6px 12px !important; font-size:12.5px !important; border-radius:999px !important; }
+@media (max-width: 640px) { .chat-ready { display:none; } .chat-head { padding:10px 14px; } }
+
+.chat-opts {
+  max-width:820px; width:100%; margin:0 auto; padding:12px 20px;
+  border-bottom:1px solid var(--border); background:var(--surface);
+  border-radius:0 0 var(--radius) var(--radius);
+}
+
+.chat-scroll { padding:24px 20px 18px; }
+.chat-thread { max-width:780px; width:100%; margin:auto auto 0; display:flex; flex-direction:column; gap:20px; }
+
+.chat-welcome {
+  max-width:680px; width:100%; margin:auto; padding:32px 16px;
+  display:flex; flex-direction:column; align-items:center; text-align:center; gap:12px;
+}
+.chat-mark {
+  width:52px; height:52px; border-radius:16px;
+  background:linear-gradient(135deg, #6366f1 0%, #818cf8 100%);
+  color:#fff; font-weight:800; font-size:24px; border:none;
+  box-shadow:0 8px 24px rgba(99,102,241,.32);
+}
+.chat-welcome h3 { font-size:24px; font-weight:700; letter-spacing:-.025em; margin:4px 0 0; }
+.chat-welcome p { font-size:14px; color:var(--text-muted); max-width:460px; margin:0; }
+
+.chat-suggests {
+  display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px;
+  width:100%; max-width:580px; margin-top:14px;
+}
+@media (max-width: 600px) { .chat-suggests { grid-template-columns:1fr; } }
+.chat-suggests .chat-suggest-card {
+  display:flex; flex-direction:column; align-items:flex-start; gap:3px; text-align:left;
+  padding:13px 15px; border-radius:14px; background:var(--surface); border:1px solid var(--border);
+  transition:border-color var(--speed), background var(--speed), transform var(--speed);
+}
+.chat-suggests .chat-suggest-card strong { font-size:12.5px; font-weight:600; color:var(--text); }
+.chat-suggests .chat-suggest-card span { font-size:12px; color:var(--text-muted); line-height:1.4; }
+.chat-suggests .chat-suggest-card:hover { border-color:var(--accent-border); background:var(--surface-hover); transform:translateY(-1px); }
+
+.msg { gap:12px; }
+.msg.user .msg-avatar { display:none; }
+.msg.user .msg-body { max-width:78%; }
+.msg.user .msg-text {
+  background:var(--accent-soft); border:1px solid var(--accent-border); color:var(--text);
+  border-radius:18px 18px 4px 18px; padding:10px 15px; font-size:14.5px; line-height:1.55;
+}
+.msg.bot .msg-avatar {
+  flex:0 0 28px; width:28px; height:28px; border-radius:9px;
+  background:linear-gradient(135deg, #6366f1 0%, #818cf8 100%); color:#fff; border:none;
+}
+.msg.bot .msg-text { font-size:14.5px; line-height:1.7; padding-top:2px; }
+.msg.err .msg-avatar { background:var(--danger-soft); color:var(--danger-text); border:1px solid var(--danger); }
+
+.chat-composer-wrap {
+  padding:10px 20px 14px; background:linear-gradient(to top, var(--bg) 78%, transparent);
+  display:flex; flex-direction:column; align-items:center; gap:7px;
+}
+.chat-composer {
+  width:100%; max-width:780px; padding:7px 7px 7px 16px; border-top:none;
+  border:1px solid var(--border-strong); border-radius:22px; background:var(--surface);
+  box-shadow:0 6px 24px rgba(0,0,0,.22); align-items:flex-end; gap:8px;
+  transition:border-color var(--speed), box-shadow var(--speed);
+}
+.chat-composer:focus-within { border-color:var(--accent-border); box-shadow:0 0 0 3px rgba(129,140,248,.18), 0 8px 28px rgba(0,0,0,.28); }
+.chat-composer textarea {
+  background:transparent; border:none; box-shadow:none !important; border-radius:0;
+  padding:9px 4px; min-height:38px; font-size:14.5px; line-height:1.5;
+}
+.chat-composer .send {
+  width:38px; height:38px; flex:0 0 38px; border-radius:50%;
+  background:var(--accent); color:var(--on-accent);
+}
+.chat-composer .send:hover:not(:disabled) { background:var(--accent-hover); }
+.chat-hint { padding:0; margin:0; font-size:11px; color:var(--text-faint); }
+
+/* ---- Compact reply footer, collapsed Trace, and live Thinking card ---- */
+.msg-answer { white-space:pre-wrap; overflow-wrap:anywhere; }
+.msg-answer.md { white-space:normal; }
+.md-p { margin:0 0 10px; line-height:1.68; }
+.md-p:last-child { margin-bottom:0; }
+.md-h { margin:14px 0 6px; font-weight:650; letter-spacing:-.015em; color:var(--text); }
+.md-h:first-child { margin-top:0; }
+.md-list { margin:4px 0 10px 18px; padding:0; display:flex; flex-direction:column; gap:4px; }
+.md-inline {
+  font-family:var(--mono); font-size:12.5px; padding:1.5px 5.5px;
+  border-radius:6px; background:var(--surface-2); border:1px solid var(--border); color:var(--accent-text);
+}
+.md-code {
+  margin:10px 0 12px; border:1px solid var(--border-strong); border-radius:12px;
+  background:#0a0b0e; overflow:hidden; box-shadow:0 2px 10px rgba(0,0,0,.22);
+}
+:root[data-theme="light"] .md-code { background:#0f172a; border-color:#1e293b; }
+.md-code-head {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:6px 12px; background:rgba(255,255,255,.04); border-bottom:1px solid rgba(255,255,255,.08);
+}
+.md-lang {
+  font-family:var(--mono); font-size:11px; font-weight:600; letter-spacing:.03em;
+  color:#9aa3b2; text-transform:lowercase;
+}
+.md-copy {
+  background:transparent; border:1px solid rgba(255,255,255,.14); color:#cbd5e1;
+  font-family:var(--mono); font-size:10.5px; padding:2px 8px; border-radius:6px;
+  cursor:pointer; transition:background var(--speed), color var(--speed), border-color var(--speed);
+}
+.md-copy:hover { background:rgba(255,255,255,.1); color:#fff; border-color:rgba(255,255,255,.28); }
+.md-code pre {
+  margin:0; padding:12px 14px; overflow-x:auto; font-family:var(--mono);
+  font-size:13px; line-height:1.6; color:#e5e7eb; white-space:pre;
+}
+.md-code code { font-family:inherit; background:none; border:none; padding:0; color:inherit; }
+.stream-cursor {
+  display:inline-block; width:7px; height:15px; margin-left:2px; vertical-align:-2px;
+  border-radius:2px; background:var(--accent); animation:blink 1s steps(1) infinite;
+}
+@keyframes blink { 0%,49% { opacity:1; } 50%,100% { opacity:0; } }
+
+.msg-think {
+  margin:0 0 10px; border:1px solid var(--border); border-radius:12px;
+  background:var(--surface); overflow:hidden;
+}
+.msg-think.live { border-color:var(--accent-border); background:var(--accent-soft); }
+.msg-think summary {
+  list-style:none; cursor:pointer; padding:7px 12px; display:flex; align-items:center; gap:8px;
+  font-size:12.5px; font-weight:600; color:var(--text-muted); user-select:none;
+}
+.msg-think summary::-webkit-details-marker { display:none; }
+.msg-think summary::after { content:"\u25B8"; margin-left:auto; font-size:11px; opacity:.6; transition:transform var(--speed); }
+.msg-think[open] summary::after { transform:rotate(90deg); }
+.msg-think.live summary { color:var(--accent-text); }
+.think-dot {
+  width:7px; height:7px; border-radius:50%; background:var(--accent); flex:0 0 7px;
+  animation:tpulse 1.2s infinite ease-in-out;
+}
+@keyframes tpulse { 0%,100% { opacity:1; transform:scale(1); } 50% { opacity:.35; transform:scale(.75); } }
+.think-meta { font-family:var(--mono); font-size:11px; font-weight:400; color:var(--text-faint); margin-left:4px; }
+.msg-think-body {
+  padding:2px 12px 11px; font-size:12.5px; line-height:1.55; color:var(--text-muted);
+  white-space:pre-wrap; overflow-wrap:anywhere; max-height:240px; overflow-y:auto;
+  border-top:1px solid var(--hairline);
+}
+
+.msg-footer {
+  display:flex; flex-direction:column; gap:5px; margin-top:6px;
+}
+.msg-meta-bar {
+  display:flex; flex-wrap:wrap; align-items:center; gap:5px;
+  font-family:var(--mono); font-size:11px; color:var(--text-faint); line-height:1.4;
+}
+.mc { white-space:nowrap; }
+.mc-model { color:var(--text-muted); font-weight:500; }
+.mc-warn { color:var(--warn); }
+.mc-sep { opacity:.45; }
+
+.msg-trace { width:100%; }
+.msg-trace > summary {
+  list-style:none; cursor:pointer; display:inline-flex; align-items:center; gap:5px;
+  font-family:var(--mono); font-size:10.5px; color:var(--text-faint);
+  padding:2px 8px; border-radius:999px; border:1px solid var(--border); background:var(--surface);
+  user-select:none; transition:color var(--speed), border-color var(--speed);
+}
+.msg-trace > summary::-webkit-details-marker { display:none; }
+.msg-trace > summary:hover { color:var(--text); border-color:var(--border-strong); }
+.msg-trace[open] > summary { color:var(--accent-text); border-color:var(--accent-border); background:var(--accent-soft); }
+
+.trace-attempts {
+  margin-top:6px; border:1px solid var(--border); border-radius:10px;
+  background:var(--surface); overflow:hidden;
+}
+.trace-row {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px;
+  padding:6px 10px; font-size:11.5px; border-top:1px solid var(--hairline);
+}
+.trace-row:first-child { border-top:none; }
+.trace-dot { width:6px; height:6px; border-radius:50%; flex:0 0 6px; background:var(--danger); }
+.trace-row.ok .trace-dot { background:var(--ok); }
+.trace-reason { color:var(--text-faint); font-size:11px; margin-left:auto; }
+@media (max-width: 600px) { .trace-reason { margin-left:0; width:100%; } }
+
+.trace-sse { margin-top:6px; }
+.trace-sse > summary { cursor:pointer; font-family:var(--mono); font-size:10.5px; color:var(--text-faint); padding:2px 4px; }
+.trace-sse pre {
+  margin:4px 0 0; padding:8px 10px; border-radius:8px; background:var(--bg-sunken);
+  border:1px solid var(--border); font-family:var(--mono); font-size:10.5px; line-height:1.45;
+  max-height:200px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--text-muted);
+}
+
+.msg-tools { margin-top:2px; gap:4px; }
+
+/* ================= Services / Providers: responsive polish ================= */
+.svc {
+  border-radius:14px; margin-bottom:10px;
+  border:1px solid var(--border); background:var(--surface);
+  transition:border-color var(--speed), box-shadow var(--speed);
+}
+.svc:hover { border-color:var(--border-strong); }
+.svc.open { border-color:var(--accent-border); box-shadow:0 6px 20px rgba(0,0,0,.18); }
+
+.svc-head { padding:14px 16px 12px 12px; gap:12px; align-items:center; }
+.svc-name { display:flex; align-items:center; gap:7px; flex-wrap:wrap; white-space:normal; font-size:14.5px; }
+.svc-tag { margin-left:0; background:var(--surface-2); border-color:var(--border); }
+.svc-url { font-size:11.5px; max-width:100%; }
+
+.svc-strip {
+  padding:9px 16px 9px 16px; gap:8px 12px;
+  background:var(--surface-2); border-top:1px solid var(--hairline);
+}
+.svc-facts { gap:6px; align-items:center; }
+.svc-fact {
+  padding:2px 8px; border-radius:999px; background:var(--surface);
+  border:1px solid var(--border); font-size:11.5px; line-height:1.4;
+}
+.svc-fact + .svc-fact::before { content:none; margin:0; }
+.svc-fact.warn { border-color:color-mix(in srgb, var(--warn) 35%, transparent); background:var(--warn-soft); }
+.svc-fact.bad { border-color:color-mix(in srgb, var(--danger) 35%, transparent); background:var(--danger-soft); }
+
+.svc-err {
+  margin-left:0; padding:2px 8px; border-radius:8px; max-width:100%;
+  background:var(--warn-soft); color:var(--warn); font-size:11px;
+  border:1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+}
+.svc-actions { gap:6px; flex-wrap:wrap; }
+.svc-act {
+  height:30px; padding:0 10px; border-radius:8px;
+  border:1px solid var(--border); background:var(--surface); font-size:12px;
+}
+.svc-act:hover { background:var(--surface-hover); border-color:var(--border-strong); }
+.svc-act.del:hover { border-color:color-mix(in srgb, var(--danger) 40%, transparent); }
+
+@media (max-width: 900px) {
+  .phead { padding:20px 18px 16px; flex-direction:column; align-items:stretch; gap:14px; }
+  .phead-side { justify-content:flex-start; flex-wrap:wrap; gap:10px; }
+  .body { padding:16px 18px 36px; gap:14px; }
+  .svc-strip { padding:10px 14px; }
+  .svc-body { padding:14px; gap:14px; }
+}
+
+@media (max-width: 640px) {
+  .phead { padding:16px 14px 14px; }
+  .phead h1 { font-size:20px; }
+  .body { padding:12px 12px 32px; gap:12px; }
+
+  .toolbar, .filters, .row-form { flex-wrap:wrap; gap:8px; }
+  .search { width:100%; min-width:0; }
+
+  .svc { border-radius:12px; }
+  .svc-head {
+    display:grid; grid-template-columns:24px 34px minmax(0, 1fr) auto;
+    gap:10px; padding:12px 12px 10px 10px; align-items:center;
+  }
+  .avatar { width:34px; height:34px; font-size:12px; border-radius:9px; }
+  .svc-id { min-width:0; }
+  .svc-url { white-space:normal; word-break:break-all; font-size:11px; }
+  .svc-right { flex-direction:column; align-items:flex-end; gap:6px; }
+  .svc-state { font-size:11px; }
+
+  .svc-strip { flex-direction:column; align-items:stretch; gap:9px; padding:10px 12px; }
+  .svc-facts { width:100%; gap:5px; }
+  .svc-err { width:100%; white-space:normal; word-break:break-word; }
+  .svc-actions { width:100%; margin-left:0; display:grid; grid-template-columns:repeat(auto-fit, minmax(84px, 1fr)); gap:6px; }
+  .svc-act { width:100%; justify-content:center; height:34px; font-size:12.5px; }
+
+  .svc-body { padding:12px; overflow-x:auto; }
+  .svc-body table { min-width:480px; }
+}
+
+.chip-toggle {
+  cursor:pointer; font:inherit; font-family:var(--mono); font-size:11.5px;
+  display:inline-flex; align-items:center; gap:6px;
+  border:1px solid var(--border); background:var(--surface); color:var(--text);
+  transition:border-color var(--speed), background var(--speed), opacity var(--speed);
+}
+.chip-toggle:hover { border-color:var(--accent-border); background:var(--surface-hover); }
+.chip-toggle .chip-dot { width:6px; height:6px; border-radius:50%; background:var(--ok); flex:0 0 6px; }
+.chip-toggle.off { opacity:.52; text-decoration:line-through; }
+.chip-toggle.off .chip-dot { background:var(--text-faint); }
 .status-banner { border-radius:var(--radius-lg); }
 .chip, .quota-badge, .act-chip { border-radius:8px; }
 .chip { padding:5px 10px; }
@@ -14493,9 +15052,9 @@ var CLIENT = String.raw`
 
   function viewServices(d) {
     var needKey = d.providers.filter(function (p) { return !p.keyless && !p.key_count; }).length;
-    var h = pageHead('Services',
-      'Your keys, your infrastructure. Switching a service off removes it from routing entirely — aliases and wildcards included.',
-      '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end"><span class="eyebrow">' + d.providers.length + ' services · ' + needKey + ' need a key</span>' +
+    var h = pageHead('Providers',
+      'Add API keys and turn providers on or off for <code class="inline">prism</code>.',
+      '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end"><span class="eyebrow">' + d.providers.length + ' providers · ' + needKey + ' need a key</span>' +
       '<button class="primary" id="btnAddCustom">Add provider</button></div>');
 
     h += '<div class="body">';
@@ -14659,9 +15218,9 @@ var CLIENT = String.raw`
         // Every model, not a 24-chip sample: "which of my providers carries
         // this model" is the question this row exists to answer, and the one
         // model an operator is looking for used to be the one cut off.
-        h += '<div><div class="eyebrow" style="margin-bottom:10px">Models · all ' + fmt(p.model_count) + '</div>' +
+        h += '<div><div class="eyebrow" style="margin-bottom:10px">Models · all ' + fmt(p.model_count) + ' <span class="faint" style="text-transform:none;letter-spacing:0">· click a model to toggle on/off</span></div>' +
           '<div class="chips" style="max-height:320px;overflow:auto;align-content:flex-start">' +
-          p.models.map(modelChip).join('') +
+          p.models.map(function (m) { return modelChip(m, p.provider_id); }).join('') +
           '</div></div>';
         // The one question after pasting a key. Aimed at the model this service
         // would lead with, so the first request is one click away.
@@ -15424,7 +15983,7 @@ var CLIENT = String.raw`
     if (first && !first.readOnly) first.focus();
   }
 
-  function modelChip(m) {
+  function modelChip(m, providerId) {
     var flags = '';
     // The band first: it is the catalog's quality judgement and the first thing
     // auto weighs, so it belongs where the eye lands before the capabilities.
@@ -15432,9 +15991,16 @@ var CLIENT = String.raw`
     if (m.free) flags += '<span class="flag free">FREE</span>';
     if (m.tools) flags += '<span class="flag">TOOLS</span>';
     if (m.vision) flags += '<span class="flag">VISION</span>';
-    // Display only — the Models tab owns the on/off switch. Strict '=== false'
-    // rather than falsy so callers passing plain catalog models stay lit.
-    return '<span class="chip' + (m.enabled === false ? ' off' : '') + '" title="' + esc(m.display_name || m.model_id) + '">' + esc(m.model_id) + flags + '</span>';
+    var isOn = m.enabled !== false;
+    if (providerId) {
+      return '<button type="button" role="switch" aria-checked="' + (isOn ? 'true' : 'false') + '" ' +
+        'class="chip chip-toggle' + (isOn ? '' : ' off') + '" ' +
+        'data-toggle-model="' + esc(providerId) + '" data-model="' + esc(m.model_id) + '" ' +
+        'title="' + esc((isOn ? 'Click to turn OFF · ' : 'Click to turn ON · ') + (m.display_name || m.model_id)) + '">' +
+        '<span class="chip-dot" aria-hidden="true"></span>' +
+        esc(m.model_id) + flags + '</button>';
+    }
+    return '<span class="chip' + (isOn ? '' : ' off') + '" title="' + esc(m.display_name || m.model_id) + '">' + esc(m.model_id) + flags + '</span>';
   }
 
   /* ================= models ================= */
@@ -15442,7 +16008,7 @@ var CLIENT = String.raw`
   function viewModels(d) {
     var total = d.providers.reduce(function (n, p) { return n + p.models.length; }, 0);
     var h = pageHead('Models',
-      'Every provider and every model this gateway carries. The list is stored in this deployment — nothing is fetched from anywhere. Switching a model off removes it from every routing path: aliases, wildcards, auto and the model list included.',
+      'All models available behind <code class="inline">prism</code>. Toggle any model on or off.',
       '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end">' +
       '<span class="eyebrow">' + d.providers.length + ' providers · ' + fmt(total) + ' models' +
       (d.config ? ' · v' + esc(d.config.version) : '') + '</span>' +
@@ -15769,7 +16335,7 @@ var CLIENT = String.raw`
     var agent = AGENTS.filter(function (a) { return a[0] === state.agent; })[0] || AGENTS[0];
     var modelCount = d.config ? (d.config.model_count || 0) : 0;
 
-    var h = pageHead('Connect', 'Your endpoint, your key, and the exact fields to fill in each client.');
+    var h = pageHead('API Keys', 'Create keys and connect your apps or coding agents to Prism.');
 
     h += '<div class="body">';
 
@@ -16045,7 +16611,7 @@ var CLIENT = String.raw`
   /* ================= activity ================= */
 
   function viewActivity() {
-    var h = pageHead('Activity', 'Every request the gateway answered — the name the client asked for, the model that served it, and what it cost. Prompts, responses and keys are never recorded.',
+    var h = pageHead('Logs', 'Recent requests, routed model, latency, and failover status.',
       '<button class="secondary" id="btnRefreshLogs">Refresh</button>');
     h += '<div class="body">';
 
@@ -16342,7 +16908,7 @@ var CLIENT = String.raw`
 
   function viewReports() {
     var report = state.reports;
-    var h = pageHead('Reports', 'Reliability and estimated cost from this gateway’s own request history.',
+    var h = pageHead('Reports', 'Usage, reliability, and estimated cost over time.',
       '<button class="secondary" id="btnRefreshReports"' + (state.reportBusy ? ' disabled' : '') + '>' +
       (state.reportBusy ? 'Refreshing…' : 'Refresh reports') + '</button>');
     h += '<div class="body">';
@@ -16709,9 +17275,9 @@ var CLIENT = String.raw`
     });
     map.groupOpen = map.groupOpen || Object.create(null);
 
-    var h = pageHead('My models',
-      'One name of yours, served by every provider you map to it — and only those. In failover order the first provider answers, and a rate limit, a dead key or a server error on it moves the same request to the next one. If the whole chain fails, the request fails: it is never answered by a model you did not map.',
-      '<span class="eyebrow">' + routes.length + ' name' + (routes.length === 1 ? '' : 's') + '</span>');
+    var h = pageHead('Model Groups',
+      'Map one custom name to a failover list of providers.',
+      '<span class="eyebrow">' + routes.length + ' group' + (routes.length === 1 ? '' : 's') + '</span>');
 
     h += '<div class="body">';
     // Aliases first, because an alias resolves before any model name: a caller
@@ -17214,9 +17780,9 @@ var CLIENT = String.raw`
         '<button class="ricon" data-rremove="' + esc(p.id) + '" title="Remove this policy">\u2715</button>' +
         '</div></div>';
     }
-    var h = pageHead('Router',
-      'Which policy decides which model for <code class="inline">prism</code>, and what happens when the chosen model fails.',
-      '<span class="eyebrow">' + (info.saved ? 'custom router' : 'built-in default') + '</span>');
+    var h = pageHead('Routing',
+      'Set how <code class="inline">prism</code> picks models and fails over on errors.',
+      '<span class="eyebrow">' + (info.saved ? 'custom' : 'default') + '</span>');
     h += '<div class="body">';
     h += '<div class="grid-2"><div class="panel"><div class="panel-head"><h3>Policies</h3>' +
       infoBtn('Each policy scores every candidate; the policy on top weighs most. Order is weight — first counts most.') + '</div>' +
@@ -17303,23 +17869,20 @@ var CLIENT = String.raw`
       return !pickQuery || (o.label + ' ' + o.value).toLowerCase().indexOf(pickQuery) !== -1;
     });
 
-    var h = pageHead('Playground',
-      'A real conversation through this gateway: the same router, the same keys and the same failover a client gets. Nothing here is metered against a customer.',
-      '<button class="secondary" id="btnPlayNew" type="button"' + (msgs.length ? '' : ' disabled') + '>New chat</button>');
-
-    h += '<div class="chat">';
+    var h = '<div class="chat">';
     if (!ready.length) {
-      h += '<div class="notice">' + svg('warn', 17) +
-        '<div><strong>No service can answer yet.</strong> Add a key under Services — or use a keyless endpoint such as Ollama or LM Studio, which needs none.</div></div>';
+      h += '<div class="notice chat-notice">' + svg('warn', 17) +
+        '<div><strong>No service can answer yet.</strong> Add a key under Providers — or use a keyless endpoint such as Ollama or LM Studio, which needs none.</div></div>';
     }
 
-    // Header: who answers, and the knobs, folded away so the conversation owns
-    // the screen. Kept in one row so nothing below it moves when it opens.
+    // Minimal ChatGPT/Claude-style top bar: model picker on the left, live
+    // readiness + Options + New chat on the right. No chunky banner above.
     h += '<div class="chat-head">' +
-      '<label class="chat-model"><span>Model</span><div class="chat-picker' + (p.pickerOpen ? ' open' : '') + '" id="playPicker">' +
+      '<div class="chat-model"><div class="chat-picker' + (p.pickerOpen ? ' open' : '') + '" id="playPicker">' +
       '<button type="button" class="chat-model-btn" id="playModelBtn" aria-haspopup="listbox" aria-expanded="' + (p.pickerOpen ? 'true' : 'false') + '">' +
+      '<span class="chat-model-dot" aria-hidden="true"></span>' +
       '<span class="chat-model-label">' + esc(playLabel) + '</span><span class="chat-chev">' + svg('down', 14) + '</span></button>' +
-      '<button class="ghost tiny" id="btnPlayRandom" type="button" title="Pick a random one of your models">random</button>' +
+      '<button class="ghost tiny" id="btnPlayRandom" type="button" title="Pick a random one of your models">Random</button>' +
       (p.pickerOpen ?
         '<div class="chat-menu" id="playMenu" role="listbox">' +
         '<input id="playSearch" type="search" placeholder="Search your models…" autocomplete="off" value="' + esc(p.pickerQuery || '') + '">' +
@@ -17331,14 +17894,16 @@ var CLIENT = String.raw`
           return '<button type="button" class="chat-opt' + (sel ? ' selected' : '') + '" data-playmodel="' + esc(o.value) + '" data-search="' + esc((o.label + ' ' + o.value).toLowerCase()) + '">' +
             '<span>' + esc(o.label) + '</span>' + (sel ? '<span class="chat-opt-check">✓</span>' : '') + '</button>';
         }).join('') +
-        (!own.length ? '<div class="chat-menu-empty">No models yet — add one under My models.</div>' :
+        (!own.length ? '<div class="chat-menu-empty">No models yet — add one under Models.</div>' :
           (!pickList.length ? '<div class="chat-menu-empty">No model matches “' + esc(p.pickerQuery) + '”.</div>' : '')) +
         '<div class="chat-menu-empty q" style="display:none">No model matches.</div>' +
         '</div></div>' : '') +
-      '</div></label>' +
-      '<button class="ghost" id="btnPlayOpts" type="button" aria-expanded="' + (p.showOpts ? 'true' : 'false') + '">' + svg('settings', 14) + 'Options</button>' +
-      '<span class="eyebrow">' + ready.length + ' of ' + d.providers.length + ' services can answer</span>' +
-      '</div>';
+      '</div></div>' +
+      '<div class="chat-head-right">' +
+      '<span class="chat-ready" title="' + ready.length + ' of ' + d.providers.length + ' providers can answer"><span class="chat-ready-dot' + (ready.length ? ' ok' : '') + '"></span>' + ready.length + ' ready</span>' +
+      '<button class="ghost" id="btnPlayOpts" type="button" aria-expanded="' + (p.showOpts ? 'true' : 'false') + '">' + svg('settings', 14) + ' Options</button>' +
+      '<button class="secondary chat-new-btn" id="btnPlayNew" type="button"' + (msgs.length ? '' : ' disabled') + '>+ New chat</button>' +
+      '</div></div>';
 
     if (p.showOpts) {
       h += '<div class="chat-opts">' +
@@ -17359,37 +17924,38 @@ var CLIENT = String.raw`
       '<div class="chat-scroll" id="chatScroll">';
     if (!msgs.length) {
       h += '<div class="chat-welcome">' +
-        '<span class="chat-mark">' + svg('bolt', 22) + '</span>' +
-        '<h3>Ask this gateway anything</h3>' +
-        '<p>' + esc(p.model === 'prism' ? 'prism picks the service and moves on when one is busy.' : playLabel + ' answers — or 404s, if nothing behind it can serve.') + '</p>' +
+        '<span class="chat-mark">P</span>' +
+        '<h3>What can Prism help you with?</h3>' +
+        '<p>' + esc(p.model === 'prism' ? 'Smart-routed across your healthy providers with automatic failover. Nothing here is metered.' : 'Chatting directly with ' + playLabel + ' through your gateway.') + '</p>' +
         '<div class="chat-suggests">' + [
-          'Say hello in one sentence.',
-          'What model are you?',
-          'Write a Python one-liner that reverses a string.',
-          'Explain streaming vs non-streaming in one paragraph.'
-        ].map(function (t) { return '<button type="button" data-suggest="' + esc(t) + '">' + esc(t) + '</button>'; }).join('') + '</div>' +
+          ['Quick check', 'Say hello in one sentence.'],
+          ['Model identity', 'What model are you?'],
+          ['Coding test', 'Write a Python one-liner that reverses a string.'],
+          ['Streaming test', 'Explain streaming vs non-streaming in one paragraph.']
+        ].map(function (s) {
+          return '<button type="button" class="chat-suggest-card" data-suggest="' + esc(s[1]) + '">' +
+            '<strong>' + esc(s[0]) + '</strong><span>' + esc(s[1]) + '</span></button>';
+        }).join('') + '</div>' +
         '</div>';
     }
     if (msgs.length) h += '<div class="chat-thread">';
     msgs.forEach(function (m, i) {
       var err = !!m.error;
-      var meta = statsHtml(m.stats);
-      var reasoning = (!err && m.reasoning && String(m.reasoning).trim())
-        ? '<details class="msg-reason"><summary>Reasoning' +
-          (m.stats && m.stats.reasonTok != null ? ' · ' + (m.stats.estimated ? '≈ ' : '') + fmt(m.stats.reasonTok) + ' tokens' : '') +
-          '</summary><p>' + esc(m.reasoning) + '</p></details>' : '';
-      var attempts = attemptsHtml(m.attempts, !err);
-      var sse = sseHtml(m);
+      var body = err
+        ? esc(m.content)
+        : thinkingHtml(m, !!m.live) + '<div class="msg-answer md">' + mdHtml(m.content || '') + (m.live && m.content ? '<span class="stream-cursor" aria-hidden="true"></span>' : '') + '</div>';
+      var footer = err ? traceHtml(m, false) : metaRowHtml(m);
       h += '<div class="msg ' + (m.role === 'user' ? 'user' : (err ? 'bot err' : 'bot')) + '">' +
-        '<div class="msg-avatar">' + (m.role === 'user' ? 'You' : (err ? '!' : svg('bolt', 13))) + '</div>' +
-        '<div class="msg-body"' + (m.role === 'assistant' && !err ? ' data-play-msg="' + i + '"' : '') + '><div class="msg-text">' + reasoning + esc(m.content) + attempts + sse + meta + '</div>' +
+        '<div class="msg-avatar">' + (m.role === 'user' ? 'You' : (err ? '!' : 'P')) + '</div>' +
+        '<div class="msg-body"' + (m.role === 'assistant' && !err ? ' data-play-msg="' + i + '"' : '') + '><div class="msg-text">' + body + '</div>' +
+        footer +
         '<div class="msg-tools">' +
         (err ? '' : '<button type="button" class="ghost tiny" data-copy-msg="' + i + '">Copy</button>') +
         '<button type="button" class="ghost tiny" data-del-msg="' + i + '" title="Remove this message">Delete</button>' +
         '</div></div></div>';
     });
     if (p.busy && !p.streaming) {
-      h += '<div class="msg bot"><div class="msg-avatar">' + svg('bolt', 13) + '</div>' +
+      h += '<div class="msg bot"><div class="msg-avatar">P</div>' +
         '<div class="msg-body"><div class="msg-text typing"><span></span><span></span><span></span></div></div></div>';
     }
     if (msgs.length) h += '</div>';
@@ -17397,12 +17963,14 @@ var CLIENT = String.raw`
       '<button type="button" class="chat-pill" id="btnScrollBottom">' + svg('down', 13) +
       '<span data-pill-label>Latest</span></button></div>';
 
-    // The composer. Enter sends, Shift+Enter is a newline — the ChatGPT habit.
-    h += '<div class="chat-composer">' +
-      '<textarea id="playPrompt" rows="1" placeholder="Message ' + esc(playLabel) + '…" autocomplete="off">' + esc(p.prompt) + '</textarea>' +
+    // Floating pill composer dock. Enter sends, Shift+Enter adds a newline.
+    h += '<div class="chat-composer-wrap">' +
+      '<div class="chat-composer">' +
+      '<textarea id="playPrompt" rows="1" placeholder="Message ' + esc(p.model === 'prism' ? 'Prism' : playLabel) + '…" autocomplete="off">' + esc(p.prompt) + '</textarea>' +
       '<button class="primary send" id="btnPlaySend" type="button"' + (p.busy ? ' disabled' : '') + ' aria-label="Send">' +
       (p.busy ? '…' : svg('send', 16)) + '</button></div>' +
-      '<p class="chat-hint">Enter sends · Shift+Enter for a new line · failures list every service tried</p>';
+      '<p class="chat-hint">Enter to send · Shift+Enter for new line · live failover traces shown under each reply</p>' +
+      '</div>';
     h += '</div>';
     return h;
   }
@@ -17426,7 +17994,7 @@ var CLIENT = String.raw`
   // unreadable ("23,339 ms · 663 in · 74 out · failover 8" says nothing about
   // which number is which), so each becomes its own labelled chip.
   function fmtMs(ms) {
-    return ms >= 1000 ? (Math.round(ms / 100) / 10) + ' s' : Math.round(ms) + ' ms';
+    return ms >= 1000 ? (Math.round(ms / 100) / 10) + 's' : Math.round(ms) + 'ms';
   }
   function makeStats(pg, usage, ms, reasoningLen) {
     var d = (usage && usage.completion_tokens_details) || {};
@@ -17444,56 +18012,163 @@ var CLIENT = String.raw`
       reasonTok: rTok, estimated: (rTok != null && (d.reasoning_tokens == null && !(usage && usage.reasoning_tokens != null)))
     };
   }
-  function statsHtml(s) {
-    if (!s) return '';
-    var parts = [];
-    function item(label, value) {
-      parts.push('<span class="msg-stat"><em>' + esc(label) + '</em><b>' + esc(value) + '</b></span>');
+  // ChatGPT / Claude-style collapsible thinking card: open with a pulsing dot
+  // while reasoning tokens are arriving over SSE, then neatly collapsed once
+  // the final answer begins.
+  function thinkingHtml(m, isLive) {
+    if (!m || !m.reasoning || !String(m.reasoning).trim()) return '';
+    var activelyThinking = isLive && !String(m.content || '').trim();
+    var label;
+    if (activelyThinking) {
+      label = '<span class="think-dot"></span><span>Thinking…</span>';
+    } else if (m.thinkMs != null && m.thinkMs >= 100) {
+      label = '<span>Thought for ' + esc(fmtMs(m.thinkMs)) + '</span>';
+    } else {
+      label = '<span>Reasoning</span>';
     }
-    if (s.model || s.provider) item('Served by', [s.provider, s.model].filter(Boolean).join(' / '));
-    if (s.ms != null) item('Time', fmtMs(s.ms));
-    if (s.ttft != null) item('First token', fmtMs(s.ttft));
-    var tok = [];
-    if (s.inTok != null) tok.push(fmt(s.inTok) + ' in');
-    if (s.outTok != null) tok.push(fmt(s.outTok) + ' out');
-    if (tok.length) item('Tokens', tok.join(' · '));
-    if (s.reasonTok != null) item('Reasoning', (s.estimated ? '≈ ' : '') + fmt(s.reasonTok) + ' tok');
-    if (s.attempt > 1) item('Failover', s.attempt + ' attempts');
-    if (s.streamed) item('Transport', 'SSE stream');
-    if (s.profile) item('Profile', s.profile);
-    return '<div class="msg-stats">' + parts.join('') + '</div>';
+    var tokMeta = (m.stats && m.stats.reasonTok > 0)
+      ? '<span class="think-meta">' + (m.stats.estimated ? '≈ ' : '') + fmt(m.stats.reasonTok) + ' tok</span>'
+      : '';
+    return '<details class="msg-think' + (activelyThinking ? ' live' : '') + '"' + (activelyThinking ? ' open' : '') + '>' +
+      '<summary>' + label + tokMeta + '</summary>' +
+      '<div class="msg-think-body">' + esc(m.reasoning) + '</div></details>';
   }
 
-  // Every service the router tried, including the ones that failed before the
-  // winner answered. Shown for successes too: "failover 3" without names is not
-  // something an operator can act on.
-  function attemptsHtml(list, won) {
-    if (!list || !list.length) return '';
-    return '<div class="chat-attempts">' + list.map(function (a, i) {
-      var ok = won && i === list.length - 1;
-      return '<div' + (ok ? ' class="att-ok"' : '') + '><span class="mono">' + esc(a.provider || '—') + '</span>' +
-        '<span class="mono muted">' + esc(a.model || '—') + '</span>' +
-        '<span class="muted">' + esc(a.reason || (a.status ? 'HTTP ' + a.status : '—')) +
-        (a.ms != null ? ' · ' + fmtMs(a.ms) : '') + (ok ? ' · answered' : '') + '</span></div>';
-    }).join('') + '</div>';
+  // Compact single-line meta bar under an assistant reply:
+  //   kilo / upstage/solar-mini-4-5-free · 5.1s · TTFT 1.3s · 54→23 tok · 2 tries
+  function statsHtml(s) {
+    if (!s) return '';
+    var chips = [];
+    if (s.model || s.provider) chips.push('<span class="mc mc-model">' + esc([s.provider, s.model].filter(Boolean).join(' / ')) + '</span>');
+    if (s.ms != null) chips.push('<span class="mc">' + esc(fmtMs(s.ms)) + '</span>');
+    if (s.ttft != null) chips.push('<span class="mc">TTFT ' + esc(fmtMs(s.ttft)) + '</span>');
+    if (s.inTok != null || s.outTok != null) chips.push('<span class="mc">' + esc((s.inTok != null ? fmt(s.inTok) : '?') + '→' + (s.outTok != null ? fmt(s.outTok) : '?') + ' tok') + '</span>');
+    if (s.reasonTok > 0) chips.push('<span class="mc">' + (s.estimated ? '≈' : '') + fmt(s.reasonTok) + ' think</span>');
+    if (s.attempt > 1) chips.push('<span class="mc mc-warn">' + s.attempt + ' tries</span>');
+    return '<div class="msg-meta-bar">' + chips.join('<span class="mc-sep">·</span>') + '</div>';
   }
-  function sseHtml(m) {
-    if (!m || !m.sse || !m.sse.length) return '';
-    return '<details class="msg-reason msg-sse"><summary>SSE events · ' + m.sse.length + '</summary><pre>' +
-      esc(m.sse.join('\n')) + '</pre></details>';
+
+  // Failover attempts and raw SSE frames folded into one compact toggle.
+  function traceHtml(m, won) {
+    var att = (m && Array.isArray(m.attempts)) ? m.attempts : [];
+    var sse = (m && Array.isArray(m.sse)) ? m.sse : [];
+    if (!att.length && !sse.length) return '';
+    var labelParts = [];
+    if (att.length) labelParts.push(att.length + (att.length === 1 ? ' try' : ' tries'));
+    if (sse.length) labelParts.push(sse.length + ' SSE');
+    var attRows = att.length
+      ? '<div class="trace-attempts">' + att.map(function (a, i) {
+          var ok = won && i === att.length - 1;
+          return '<div class="trace-row' + (ok ? ' ok' : ' fail') + '">' +
+            '<span class="trace-dot"></span>' +
+            '<span class="mono">' + esc(a.provider || '—') + '</span>' +
+            '<span class="mono muted">' + esc(a.model || '—') + '</span>' +
+            '<span class="trace-reason">' + esc(a.reason || (a.status ? 'HTTP ' + a.status : '—')) +
+            (a.ms != null ? ' · ' + fmtMs(a.ms) : '') + (ok ? ' · ok' : '') + '</span></div>';
+        }).join('') + '</div>'
+      : '';
+    var sseBlock = sse.length
+      ? '<details class="trace-sse"><summary>Raw SSE (' + sse.length + ')</summary><pre>' + esc(sse.join('\n')) + '</pre></details>'
+      : '';
+    return '<details class="msg-trace"><summary>Trace · ' + esc(labelParts.join(' · ')) + '</summary>' + attRows + sseBlock + '</details>';
+  }
+
+  function metaRowHtml(m) {
+    var st = statsHtml(m.stats);
+    var tr = traceHtml(m, !m.error);
+    if (!st && !tr) return '';
+    return '<div class="msg-footer">' + st + tr + '</div>';
+  }
+
+  // Lightweight, XSS-safe Markdown renderer for assistant replies: fenced code
+  // blocks (with language header + Copy button, including unclosed blocks mid-
+  // stream), inline code, bold/italic, headings and clean paragraph breaks.
+  function mdInline(raw) {
+    var parts = String(raw || '').split(/(\\x60[^\\x60\\n]+\\x60)/g);
+    return parts.map(function (seg) {
+      if (seg.length >= 2 && seg.charAt(0) === '\\x60' && seg.charAt(seg.length - 1) === '\\x60') {
+        return '<code class="md-inline">' + esc(seg.slice(1, -1)) + '</code>';
+      }
+      var s = esc(seg);
+      s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
+      s = s.replace(/(^|[\\s(])\\*([^*\\n]+)\\*(?=[\\s).,!?:;]|$)/g, '$1<em>$2</em>');
+      return s;
+    }).join('');
+  }
+  function mdTextBlock(block) {
+    if (!block) return '';
+    var lines = block.replace(/^\\n+|\\n+$/g, '').split('\\n');
+    var out = [];
+    var i = 0;
+    while (i < lines.length) {
+      var line = lines[i];
+      if (!line.trim()) { i++; continue; }
+      var h = line.match(/^(#{1,3})\\s+(.*)$/);
+      if (h) {
+        var lvl = h[1].length + 2; // h3..h5 inside chat bubble
+        out.push('<h' + lvl + ' class="md-h">' + mdInline(h[2]) + '</h' + lvl + '>');
+        i++; continue;
+      }
+      if (/^\\s*[-*]\\s+/.test(line)) {
+        var items = [];
+        while (i < lines.length && /^\\s*[-*]\\s+/.test(lines[i])) {
+          items.push('<li>' + mdInline(lines[i].replace(/^\\s*[-*]\\s+/, '')) + '</li>');
+          i++;
+        }
+        out.push('<ul class="md-list">' + items.join('') + '</ul>');
+        continue;
+      }
+      var para = [];
+      while (i < lines.length && lines[i].trim() && !/^(#{1,3})\\s+/.test(lines[i]) && !/^\\s*[-*]\\s+/.test(lines[i])) {
+        para.push(mdInline(lines[i]));
+        i++;
+      }
+      out.push('<p class="md-p">' + para.join('<br>') + '</p>');
+    }
+    return out.join('');
+  }
+  function mdHtml(text) {
+    var src = String(text || '');
+    if (!src) return '';
+    // Split out fenced code blocks; also supports a trailing unclosed fence while streaming.
+    var re = /\\x60\\x60\\x60([a-zA-Z0-9_+-]*)[ \\t]*\\r?\\n([\\s\\S]*?)(?:\\x60\\x60\\x60|$)/g;
+    var out = [], last = 0, m;
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > last) out.push(mdTextBlock(src.slice(last, m.index)));
+      var lang = m[1] || 'code';
+      var code = m[2].replace(/\\r?\\n$/, '');
+      out.push(
+        '<div class="md-code">' +
+        '<div class="md-code-head"><span class="md-lang">' + esc(lang) + '</span>' +
+        '<button type="button" class="md-copy" data-copy-code="1">Copy</button></div>' +
+        '<pre><code>' + esc(code) + '</code></pre></div>'
+      );
+      last = re.lastIndex;
+    }
+    if (last < src.length) out.push(mdTextBlock(src.slice(last)));
+    return out.join('');
   }
 
   // While a streamed answer is arriving, repaint just its bubble in place --
   // a full render per token would rebuild the composer around the typist.
   function paintMsg(idx, m) {
-    var textEl = document.querySelector('[data-play-msg="' + idx + '"] .msg-text');
-    if (!textEl) { render(); return; }
-    var reasoning = (m.reasoning && String(m.reasoning).trim())
-      ? '<details class="msg-reason"' + (m.stats ? '' : ' open') + '><summary>Reasoning' +
-        (m.stats && m.stats.reasonTok != null ? ' · ' + (m.stats.estimated ? '≈ ' : '') + fmt(m.stats.reasonTok) + ' tokens' : '') +
-        '</summary><p>' + esc(m.reasoning) + '</p></details>' : '';
-    textEl.innerHTML = reasoning + esc(m.content || '') + attemptsHtml(m.attempts, !m.error) +
-      sseHtml(m) + statsHtml(m.stats);
+    var bodyEl = document.querySelector('[data-play-msg="' + idx + '"]');
+    if (!bodyEl) { render(); return; }
+    var textEl = bodyEl.querySelector('.msg-text');
+    if (textEl) {
+      textEl.innerHTML = thinkingHtml(m, !!m.live) +
+        '<div class="msg-answer md">' + mdHtml(m.content || '') + (m.live && m.content ? '<span class="stream-cursor" aria-hidden="true"></span>' : '') + '</div>';
+    }
+    var oldFoot = bodyEl.querySelector('.msg-footer');
+    var footHtml = metaRowHtml(m);
+    if (oldFoot) {
+      if (footHtml) oldFoot.outerHTML = footHtml;
+      else oldFoot.remove();
+    } else if (footHtml) {
+      var tools = bodyEl.querySelector('.msg-tools');
+      if (tools) tools.insertAdjacentHTML('beforebegin', footHtml);
+      else bodyEl.insertAdjacentHTML('beforeend', footHtml);
+    }
   }
 
   function playSend() {
@@ -17570,7 +18245,7 @@ var CLIENT = String.raw`
         // Streamed: an assistant bubble goes up now and tokens paint into it
         // as they land — the answer starts in a second instead of arriving
         // whole at the end of a slow generation.
-        var msg = { role: 'assistant', content: '', reasoning: '', stats: null };
+        var msg = { role: 'assistant', content: '', reasoning: '', stats: null, live: true, thinkStart: null, thinkMs: null };
         p.messages.push(msg);
         var idx = p.messages.length - 1;
         p.streaming = true;
@@ -17580,14 +18255,15 @@ var CLIENT = String.raw`
         var reader = res.body.getReader();
         var dec = new TextDecoder();
         var buf = '', pg = null, usage = null, lastPaint = 0;
-        // The same frames the browser received, kept for the "SSE events" fold:
-        // an operator debugging a streamed answer should not need devtools.
+        // The same frames the browser received, kept for the Trace -> Raw SSE fold.
         var sseLog = [];
         msg.sse = sseLog;
         msg.streamed = true;
         function pump() {
           return reader.read().then(function (r) {
             if (r.done) {
+              msg.live = false;
+              if (msg.thinkStart != null && msg.thinkMs == null) msg.thinkMs = Date.now() - msg.thinkStart;
               msg.content = String(msg.content || '').trim() || '(the model returned an empty answer)';
               msg.stats = playStats(pg, usage, (msg.reasoning || '').length, null, true);
               afterMsg();
@@ -17612,9 +18288,15 @@ var CLIENT = String.raw`
               if (j.usage) usage = j.usage;
               var d = j.choices && j.choices[0] && j.choices[0].delta;
               if (!d) return;
-              if (d.content) msg.content += d.content;
               var rt = d.reasoning_content || d.reasoning || '';
-              if (rt) msg.reasoning = (msg.reasoning || '') + rt;
+              if (rt) {
+                if (msg.thinkStart == null) msg.thinkStart = Date.now();
+                msg.reasoning = (msg.reasoning || '') + rt;
+              }
+              if (d.content) {
+                if (msg.thinkStart != null && msg.thinkMs == null) msg.thinkMs = Date.now() - msg.thinkStart;
+                msg.content += d.content;
+              }
             });
             var now = Date.now();
             if (now - lastPaint > 90) {
@@ -17700,10 +18382,10 @@ var CLIENT = String.raw`
     var total = d.users_total || users.length;
 
     var h = pageHead('Users',
-      'Everyone who signed up for a key. Their usage is summed across every key on the account, because a per-key budget is resettable in ten seconds by minting another key.',
+      'Accounts that signed up for API keys and their usage.',
       '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end">' +
       '<span class="eyebrow">' + fmt(total) + ' account' + (total === 1 ? '' : 's') + (total > users.length ? ' · newest ' + users.length + ' shown' : '') + '</span>' +
-      '<a class="button secondary" href="/" target="_blank" rel="noopener">Open the site</a></div>');
+      '<a class="button secondary" href="/" target="_blank" rel="noopener">Open site</a></div>');
 
     h += '<div class="body">';
 
@@ -17779,7 +18461,7 @@ var CLIENT = String.raw`
   // payload the rest of the panel renders.
   function viewSettings(d) {
     var b = d.behavior || {};
-    var h = pageHead('Settings', 'The provider list and every model live in this deployment. The catalog reference is refreshed on the schedule you set under General — manual-only if you switch it off. No telemetry, no heartbeat and no usage reporting.');
+    var h = pageHead('Settings', 'Prism mode, catalog auto-sync, privacy, and admin password.');
     h += '<div class="body">';
 
     var st = state.settingsTab || 'general';
@@ -18287,6 +18969,19 @@ var CLIENT = String.raw`
         render();
       });
     });
+    if (!state._copyCodeBound) {
+      state._copyCodeBound = true;
+      document.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-copy-code]') : null;
+        if (!btn) return;
+        var wrap = btn.closest('.md-code');
+        var codeEl = wrap && wrap.querySelector('pre code');
+        if (!codeEl) return;
+        copy(codeEl.textContent || '', 'Code copied');
+        btn.textContent = 'Copied!';
+        setTimeout(function () { btn.textContent = 'Copy'; }, 1200);
+      });
+    }
     // The thread's own scroll memory. This replaces the old unconditional
     // scrollChat() at the end of wire(), which sent the reader to the bottom
     // on every background refresh — the visible 'ping' every 10 seconds.
@@ -19620,22 +20315,49 @@ function loginPage(error3, next) {
 </div>`, THEME_TOGGLE);
 }
 __name(loginPage, "loginPage");
-var NAV = [
-  ["overview", "Overview", '<rect x="2" y="2" width="6" height="6" rx="1.2"/><rect x="10" y="2" width="6" height="6" rx="1.2"/><rect x="2" y="10" width="6" height="6" rx="1.2"/><rect x="10" y="10" width="6" height="6" rx="1.2"/>'],
-  ["services", "Services", '<rect x="2" y="2.5" width="14" height="5.5" rx="1.4"/><rect x="2" y="10" width="14" height="5.5" rx="1.4"/><circle cx="5" cy="5.25" r=".9" fill="currentColor" stroke="none"/><circle cx="5" cy="12.75" r=".9" fill="currentColor" stroke="none"/>'],
-  ["models", "Models", '<path d="M9 2 2 5.5v7L9 16l7-3.5v-7L9 2Z"/><path d="M2 5.5 9 9l7-3.5"/><path d="M9 9v7"/>'],
-  ["router", "Router", '<circle cx="9" cy="9" r="2.4"/><circle cx="3" cy="4" r="1.5"/><circle cx="15" cy="4" r="1.5"/><circle cx="3" cy="14" r="1.5"/><circle cx="15" cy="14" r="1.5"/><path d="M4.2 5.1 7.2 7.5M13.8 5.1 10.8 7.5M4.2 12.9 7.2 10.5M13.8 12.9 10.8 10.5"/>'],
-  ["playground", "Playground", '<path d="M7 2.5 3.5 10h3.6L6 15.5 12.5 7.5H9L10.2 2.5Z"/>'],
-  ["connect", "Connect", '<path d="M7.5 10.5 4.8 13.2a2.6 2.6 0 0 1-3.7-3.7l2.7-2.7"/><path d="M10.5 7.5l2.7-2.7a2.6 2.6 0 0 1 3.7 3.7l-2.7 2.7"/><path d="M6.8 11.2l4.4-4.4"/>'],
-  ["users", "Users", '<circle cx="6.8" cy="6" r="2.5"/><path d="M2.2 15.2c.5-2.6 2.3-4 4.6-4s4.1 1.4 4.6 4"/><circle cx="13.4" cy="6.6" r="2"/><path d="M13.6 11.2c1.9.2 3.2 1.5 3.6 3.7"/>'],
-  ["activity", "Activity", '<path d="M2 10h3l2.2-5.5L10.8 13 13 10h3"/>'],
-  ["reports", "Reports", '<path d="M3 3v14h14"/><path d="m6 12 3-3 3 2 4-6"/>'],
-  ["settings", "Settings", '<line x1="2" y1="5" x2="16" y2="5"/><circle cx="6" cy="5" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="9" x2="16" y2="9"/><circle cx="12" cy="9" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="13" x2="16" y2="13"/><circle cx="8" cy="13" r="1.6" fill="currentColor" stroke="none"/>']
+var NAV_GROUPS = [
+  {
+    label: "",
+    items: [
+      ["overview", "Dashboard", '<rect x="2" y="2" width="6" height="6" rx="1.2"/><rect x="10" y="2" width="6" height="6" rx="1.2"/><rect x="2" y="10" width="6" height="6" rx="1.2"/><rect x="10" y="10" width="6" height="6" rx="1.2"/>']
+    ]
+  },
+  {
+    label: "Prism Router",
+    items: [
+      ["services", "Providers", '<rect x="2" y="2.5" width="14" height="5.5" rx="1.4"/><rect x="2" y="10" width="14" height="5.5" rx="1.4"/><circle cx="5" cy="5.25" r=".9" fill="currentColor" stroke="none"/><circle cx="5" cy="12.75" r=".9" fill="currentColor" stroke="none"/>'],
+      ["models", "Models", '<path d="M9 2 2 5.5v7L9 16l7-3.5v-7L9 2Z"/><path d="M2 5.5 9 9l7-3.5"/><path d="M9 9v7"/>'],
+      ["router", "Routing", '<circle cx="9" cy="9" r="2.4"/><circle cx="3" cy="4" r="1.5"/><circle cx="15" cy="4" r="1.5"/><circle cx="3" cy="14" r="1.5"/><circle cx="15" cy="14" r="1.5"/><path d="M4.2 5.1 7.2 7.5M13.8 5.1 10.8 7.5M4.2 12.9 7.2 10.5M13.8 12.9 10.8 10.5"/>']
+    ]
+  },
+  {
+    label: "Access",
+    items: [
+      ["connect", "API Keys", '<circle cx="6.2" cy="11.8" r="3.4"/><path d="M8.7 9.3 15.5 2.5"/><path d="M12.5 5.5 14.8 7.8"/>'],
+      ["users", "Users", '<circle cx="6.8" cy="6" r="2.5"/><path d="M2.2 15.2c.5-2.6 2.3-4 4.6-4s4.1 1.4 4.6 4"/><circle cx="13.4" cy="6.6" r="2"/><path d="M13.6 11.2c1.9.2 3.2 1.5 3.6 3.7"/>'],
+      ["playground", "Playground", '<path d="M7 2.5 3.5 10h3.6L6 15.5 12.5 7.5H9L10.2 2.5Z"/>']
+    ]
+  },
+  {
+    label: "System",
+    items: [
+      ["activity", "Logs", '<path d="M2 10h3l2.2-5.5L10.8 13 13 10h3"/>'],
+      ["reports", "Reports", '<path d="M3 3v14h14"/><path d="m6 12 3-3 3 2 4-6"/>'],
+      ["settings", "Settings", '<line x1="2" y1="5" x2="16" y2="5"/><circle cx="6" cy="5" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="9" x2="16" y2="9"/><circle cx="12" cy="9" r="1.6" fill="currentColor" stroke="none"/><line x1="2" y1="13" x2="16" y2="13"/><circle cx="8" cy="13" r="1.6" fill="currentColor" stroke="none"/>']
+    ]
+  }
 ];
 function navButtons() {
-  return NAV.map(
-    ([tab, label, path], i) => `<button data-tab="${tab}"${i === 0 ? ' class="active"' : ""}><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${path}</svg><span>${label}</span><span class="tally"></span></button>`
-  ).join("");
+  let first = true;
+  return NAV_GROUPS.map(({ label, items }) => {
+    const head = label ? `<div class="nav-group">${label}</div>` : "";
+    const btns = items.map(([tab, name, path]) => {
+      const cls = first ? ' class="active"' : "";
+      first = false;
+      return `<button data-tab="${tab}"${cls}><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${path}</svg><span>${name}</span><span class="tally"></span></button>`;
+    }).join("");
+    return `<div class="nav-section">${head}${btns}</div>`;
+  }).join("");
 }
 __name(navButtons, "navButtons");
 function dashboardPage() {
@@ -19644,8 +20366,11 @@ function dashboardPage() {
   <div class="backdrop" id="backdrop"></div>
   <aside class="rail" id="rail">
     <div class="brand">
-      <div class="brand-eyebrow">TIERMUX</div>
-      <div class="brand-name">Gateway</div>
+      <div class="brand-mark" aria-hidden="true">P</div>
+      <div class="brand-copy">
+        <div class="brand-eyebrow">PRISM ROUTER</div>
+        <div class="brand-name">TierMux</div>
+      </div>
     </div>
     <nav class="nav">${navButtons()}</nav>
     <div class="rail-foot">
@@ -19663,7 +20388,7 @@ function dashboardPage() {
   <div class="content">
     <div class="topbar">
       <button class="ghost icon-btn" id="btnMenu" type="button" aria-label="Toggle menu">&#9776;</button>
-      <span class="topbar-title">TierMux Gateway</span>
+      <span class="topbar-title">TierMux</span>
     </div>
     <div id="view"></div>
   </div>
@@ -21456,9 +22181,9 @@ async function handleWebhook(store, access, rawBody, signature) {
 __name(handleWebhook, "handleWebhook");
 
 // src/build-info.js
-var BUILD_HASH = "c9069ca35032256f";
-var BUILD_COMMIT = "bb21e8e";
-var BUILT_AT = "2026-12-31T11:14:45.445Z";
+var BUILD_HASH = "7a5efb7fad7d8b0f";
+var BUILD_COMMIT = "3d0e437";
+var BUILT_AT = "2027-01-01T10:33:17.617Z";
 
 // src/app.js
 var VERSION = "0.2.0";
@@ -21635,7 +22360,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
         requestedModel: body.model,
         stream: !!body.stream,
         hasToolHistory: hasOpenAIToolHistory(body.messages),
-        sessionKey: sessionKey("openai", body, { apiKeyId: apiKey.id }),
+        sessionKey: sessionKey("openai", body, { apiKeyId: apiKey.id }, c.req.raw.headers),
         buildBody: /* @__PURE__ */ __name((modelId) => sanitizeOpenAIBody(body, modelId), "buildBody"),
         chainOnly: cfg.localNames.has(String(body.model || "").trim()),
         routeOpts: {
@@ -21703,7 +22428,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
         requestedModel: body.model,
         stream: !!body.stream,
         hasToolHistory: hasAnthropicToolHistory(body.messages),
-        sessionKey: sessionKey("anthropic", body, { apiKeyId: apiKey.id }),
+        sessionKey: sessionKey("anthropic", body, { apiKeyId: apiKey.id }, c.req.raw.headers),
         buildBody: /* @__PURE__ */ __name((modelId) => toOpenAIRequest2(body, modelId), "buildBody"),
         // A native Anthropic upstream (provider.api === 'anthropic') is served
         // from the caller's own body with only the model rewritten: thinking
@@ -21942,7 +22667,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
         requestedModel: body.model,
         stream: !!body.stream,
         hasToolHistory: hasToolHistory(body.input),
-        sessionKey: sessionKey("responses", body, { apiKeyId: apiKey.id }),
+        sessionKey: sessionKey("responses", body, { apiKeyId: apiKey.id }, c.req.raw.headers),
         buildBody: /* @__PURE__ */ __name((modelId) => toOpenAIRequest(body, modelId), "buildBody"),
         chainOnly: cfg.localNames.has(String(body.model || "").trim()),
         routeOpts: {
@@ -22015,7 +22740,7 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
         requestedModel,
         stream: wantStream,
         hasToolHistory: hasToolHistory2(body.contents),
-        sessionKey: sessionKey("gemini", body, { apiKeyId: apiKey.id }),
+        sessionKey: sessionKey("gemini", body, { apiKeyId: apiKey.id }, c.req.raw.headers),
         buildBody: /* @__PURE__ */ __name((modelId) => toOpenAIRequest3(body, modelId), "buildBody"),
         chainOnly: cfg.localNames.has(String(body.model || "").trim()),
         routeOpts: {
