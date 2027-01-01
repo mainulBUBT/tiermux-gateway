@@ -34,7 +34,7 @@ import {
   MODEL_OPEN_MS, MODEL_OPEN_MAX_MS, PROBE_MS, TOOL_DEMOTION_MS
 } from './state.js';
 import { checkRateLimit } from './lib/ratelimit.js';
-import { probeOpenCircuits, recheckSwitchedOffKeys, recheckSidelinedPairs, nextRecheckAt, RECHECK_BACKOFF_MS, SIDELINED_RECHECKS_PER_RUN } from './probe.js';
+import { probeOpenCircuits, recheckSwitchedOffKeys, recheckSidelinedPairs, nextRecheckAt, RECHECK_BACKOFF_MS, SIDELINED_RECHECKS_PER_RUN, testProviderKey } from './probe.js';
 import { callUpstream, classify, VERDICT } from './providers/openai.js';
 import { pickKey, applyKeyPools } from './keypool.js';
 import { nextKeyHop, chainDeadlineMs, MAX_ATTEMPTS, MAX_ATTEMPTS_AUTO, HEDGE_DEFAULT_MS, HEDGE_MIN_MS, HEDGE_MAX_MS, HEDGE_FACTOR, HEDGE_BUDGET_RATIO, HEDGE_BUDGET_FLOOR, HEDGE_MIN_HEADROOM, discardBody } from './inference.js';
@@ -2533,6 +2533,17 @@ export function createApp({ createStore, deferTo, paidAuthorizer }) {
     if (!ok) return c.json({ error: 'no key with that id on this service' }, 404);
     bump('providers');
     return c.json({ ok: true });
+  });
+
+  app.post('/panel/api/provider-keys/test', async (c) => {
+    const store = c.get('store');
+    const body = await c.req.json().catch(() => ({}));
+    const providerId = String(body.provider_id || '').trim();
+    if (!providerId) return c.json({ error: 'provider_id is required' }, 400);
+    const id = body.id ? String(body.id).trim() : '';
+    const index = Number.isInteger(body.index) ? body.index : (body.index != null && String(body.index).trim() !== '' ? Number(body.index) : -1);
+    const result = await testProviderKey(store, providerId, { id, index });
+    return c.json(result);
   });
 
   app.post('/panel/api/keys', async (c) => {

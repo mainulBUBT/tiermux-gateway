@@ -12372,6 +12372,68 @@ async function probeConfig(store) {
   return merged;
 }
 __name(probeConfig, "probeConfig");
+async function testProviderKey(store, providerId, { id: id12 = "", index = -1 } = {}) {
+  const cfg = await probeConfig(store);
+  if (!cfg) return { ok: false, status: 0, error: "gateway config not loaded" };
+  const provider = cfg.providers.find((p) => p.provider_id === providerId);
+  if (!provider) return { ok: false, status: 0, error: "provider not found" };
+  const model = cheapestModel(provider);
+  if (!model) return { ok: false, status: 0, error: "no model on this provider" };
+  const keyRows = await listProviderKeys(store).catch(() => []);
+  const row = keyRows.find((r) => r.provider_id === providerId);
+  if (!row || !Array.isArray(row.keys) || !row.keys.length) {
+    return { ok: false, status: 0, error: "no keys stored for this provider" };
+  }
+  let idx = -1;
+  if (id12 && Array.isArray(row.meta)) {
+    idx = row.meta.findIndex((m) => m && m.id === id12);
+  }
+  if (idx < 0 && Number.isInteger(index) && index >= 0 && index < row.keys.length) {
+    idx = index;
+  }
+  if (idx < 0 || !row.keys[idx]) {
+    return { ok: false, status: 0, error: "key not found in pool" };
+  }
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
+  const started = clockNow();
+  try {
+    const res = await sendPing(provider, row.keys[idx], model.model_id, ac.signal);
+    const ms = clockNow() - started;
+    const status = res.status;
+    const kind = classify(status);
+    let bodyText = "";
+    try {
+      bodyText = await res.text();
+    } catch (_) {
+    }
+    let detail = "";
+    try {
+      const j = JSON.parse(bodyText);
+      detail = j && j.error && (j.error.message || j.error) || "";
+    } catch (_) {
+      detail = bodyText.trim().slice(0, 140);
+    }
+    if (status >= 200 && status < 300) {
+      return { ok: true, status, kind, latency_ms: ms, model_id: model.model_id };
+    }
+    const msg = status === 429 ? "Rate limited (429) \u2014 key accepted" : status === 401 || status === 403 ? "Auth refused (HTTP " + status + ")" + (detail ? ": " + String(detail).slice(0, 100) : "") : "HTTP " + status + (detail ? ": " + String(detail).slice(0, 100) : "");
+    return { ok: false, status, kind, latency_ms: ms, model_id: model.model_id, rate_limited: status === 429, error: msg };
+  } catch (err) {
+    const ms = clockNow() - started;
+    return {
+      ok: false,
+      status: 0,
+      kind: "transport",
+      latency_ms: ms,
+      model_id: model.model_id,
+      error: err && err.name === "AbortError" ? "Request timed out" : String(err && err.message || err || "Network error").slice(0, 120)
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+__name(testProviderKey, "testProviderKey");
 
 // src/lib/dedup.js
 var TTL_MS = 8e3;
@@ -14367,6 +14429,18 @@ label.field { gap:6px; }
 .chip-toggle .chip-dot { width:6px; height:6px; border-radius:50%; background:var(--ok); flex:0 0 6px; }
 .chip-toggle.off { opacity:.52; text-decoration:line-through; }
 .chip-toggle.off .chip-dot { background:var(--text-faint); }
+
+.keypool-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.keytest {
+  font-family:var(--mono); font-size:10.5px; font-weight:600;
+  padding:1px 6px; border-radius:999px; white-space:nowrap;
+}
+.keytest.pending { color:var(--text-muted); background:var(--surface-2); border:1px solid var(--border); }
+.keytest.ok { color:var(--ok); background:var(--ok-soft); border:1px solid color-mix(in srgb, var(--ok) 35%, transparent); }
+.keytest.warn { color:var(--warn); background:var(--warn-soft); border:1px solid color-mix(in srgb, var(--warn) 35%, transparent); }
+.keytest.bad { color:var(--danger-text); background:var(--danger-soft); border:1px solid color-mix(in srgb, var(--danger) 35%, transparent); }
+.keytest-btn { color:var(--accent-text); }
+.keytest-btn:disabled { opacity:.5; cursor:wait; }
 .status-banner { border-radius:var(--radius-lg); }
 .chip, .quota-badge, .act-chip { border-radius:8px; }
 .chip { padding:5px 10px; }
@@ -15106,16 +15180,13 @@ var CLIENT = String.raw`
     // and Remove, and the catalog is the long tail to search when you need one
     // more. Filtered views stay flat too -- ordering is the only thing the old
     // two-group split added, and it made the same point twice.
+    // Always order strictly by live usability: Operational/Working -> Degraded ->
+    // Circuit open -> Needs key -> Switched off.
+    var ordered = list;
     var grouped = !q && !sf;
-    var ordered = grouped
-      ? list.filter(function (p) { return p.custom; }).concat(list.filter(function (p) { return !p.custom; }))
-      : list;
     if (grouped) {
-      h += '<div class="svc-group"><span class="eyebrow">Services</span>' +
-        '<span class="tally">' + list.length + '</span></div>' +
-        '<p class="hint tight" style="margin:-2px 2px 10px">Each card is one service: status and the on/off switch on the right, ' +
-        'its facts underneath. <strong>Refresh</strong>, <strong>Edit</strong> and <strong>Remove</strong> belong to services you added; ' +
-        'catalog rows are read-only, and adding one with the same id overrides it.</p>';
+      h += '<div class="svc-group"><span class="eyebrow">Providers · working first</span>' +
+        '<span class="tally">' + list.length + '</span></div>';
     }
     ordered.forEach(function (p) {
       var open = !!state.openSvc[p.provider_id];
@@ -15158,24 +15229,23 @@ var CLIENT = String.raw`
 
       h += '<div class="svc-strip"><div class="svc-facts">' + facts + qb +
         (st.detail ? '<span class="svc-err" title="' + esc(st.detail) + '">' + esc(st.detail) + '</span>' : '') + '</div>' +
-        (p.custom ? '<div class="svc-actions">' +
-          // Refetch sits on the card, not behind the caret: a provider that adds
-          // or renames a model is the one thing that silently stops working
-          // here, and the fix should not need the row opened first. An account
-          // service has no /models endpoint, so there is nothing to re-read.
+        '<div class="svc-actions">' +
+        ((p.keys && p.keys.length) ? '<button type="button" class="svc-act keytest-btn" data-test-all-keys="' + esc(p.provider_id) + '" title="Test every key on this provider">' + svg('bolt', 13) + (p.keys.length > 1 ? 'Test keys' : 'Test key') + '</button>' : '') +
+        (p.custom ?
           (p.api !== 'kiro' && p.api !== 'qoder' ? '<button class="svc-act" data-refresh-custom="' + esc(p.provider_id) + '" title="Re-read this endpoint\'s model list with the stored key">' + svg('refresh', 13) + 'Refresh</button>' : '') +
           '<button class="svc-act" data-edit-custom="' + esc(p.provider_id) + '" title="Edit this service">' + svg('edit', 13) + 'Edit</button>' +
-          '<button class="svc-act del" data-del-custom="' + esc(p.provider_id) + '" title="Remove this service">' + svg('trash', 13) + 'Remove</button>' +
-          '</div>' : '') +
-        '</div>';
+          '<button class="svc-act del" data-del-custom="' + esc(p.provider_id) + '" title="Remove this service">' + svg('trash', 13) + 'Remove</button>' : '') +
+        '</div></div>';
 
       if (open) {
         h += '<div class="svc-body">';
         var offCount = (p.keys || []).filter(function (k) { return k.off; }).length;
         var rot = (state.data.settings && state.data.settings.key_rotation) || 'round_robin';
         var rotLabel = rot === 'least_used' ? 'least used first' : rot === 'shuffle' ? 'shuffled' : 'round robin';
-        h += '<div><div class="eyebrow" style="margin-bottom:10px">Key pool — rotated ' + rotLabel +
-          (offCount ? ' · <span class="keyoff">' + offCount + ' switched off</span>' : '') + '</div>';
+        h += '<div><div class="eyebrow keypool-head" style="margin-bottom:10px"><span>Key pool — rotated ' + rotLabel +
+          (offCount ? ' · <span class="keyoff">' + offCount + ' switched off</span>' : '') + '</span>' +
+          ((p.keys || []).length > 1 ? '<button type="button" class="svc-act" data-test-all-keys="' + esc(p.provider_id) + '">Test all keys</button>' : '') +
+          '</div>';
         if (p.keyless) {
           h += '<p class="hint">This service needs no key — it is open.</p>';
         } else {
@@ -15185,13 +15255,25 @@ var CLIENT = String.raw`
               // Parked and switched-off are different sentences: one expires on
               // its own, the other waits for the installer here.
               var cls = 'keychip' + (k.off ? ' off' : (k.parked_until ? ' parked' : ''));
-              h += '<span class="' + cls + '" title="' + esc(k.why || '') + '">' +
+              var testKey = p.provider_id + ':' + (k.id || k.index);
+              var tr = (state.keyTests && state.keyTests[testKey]) || null;
+              var testBadge = '';
+              if (tr) {
+                if (tr.pending) testBadge = '<span class="keytest pending">testing…</span>';
+                else if (tr.ok) testBadge = '<span class="keytest ok" title="' + esc('Model: ' + (tr.model_id || '')) + '">✓ ' + esc(tr.status) + ' · ' + esc(tr.latency_ms) + 'ms</span>';
+                else if (tr.rate_limited) testBadge = '<span class="keytest warn" title="' + esc(tr.error || '') + '">429 valid</span>';
+                else testBadge = '<span class="keytest bad" title="' + esc(tr.error || '') + '">✗ ' + esc(tr.status || 'err') + '</span>';
+              }
+              h += '<span class="' + cls + '" title="' + esc((tr && tr.error) || k.why || '') + '">' +
                 '<input class="keylabel" data-keylabel="' + esc(p.provider_id) + '" data-idx="' + k.index +
                 '" value="' + esc(k.label || '') + '" placeholder="name" autocomplete="off" aria-label="Name for key ' + esc(k.masked) + '">' +
                 '<span class="keymask">' + esc(k.account || k.masked) + '</span>' +
                 (k.off ? '<span class="keystate">off' + (k.auto ? ' · recheck ' + esc(untilTime(k.retry_at)) : '') + '</span>'
                   : k.parked_until ? '<span class="keystate">parked ' + esc(relTime(k.parked_until).replace(' ago', '')) + '</span>'
                   : k.expires_at ? '<span class="keystate">til ' + esc(untilTime(k.expires_at)) + '</span>' : '') +
+                testBadge +
+                '<button type="button" class="keytoggle keytest-btn" data-test-key="' + esc(p.provider_id) + '" data-idx="' + k.index +
+                '" data-key-id="' + esc(k.id || '') + '"' + (tr && tr.pending ? ' disabled' : '') + ' title="Test this key against the provider">Test</button>' +
                 '<button class="keytoggle" data-toggle-key="' + esc(p.provider_id) + '" data-idx="' + k.index +
                 '" data-off="' + (k.off ? '0' : '1') + '">' + (k.off ? 'on' : 'off') + '</button>' +
                 '<button data-drop-key="' + esc(p.provider_id) + '" data-idx="' + k.index +
@@ -15253,15 +15335,17 @@ var CLIENT = String.raw`
   function servicesOrder(d) {
     var rank = function (p) {
       if (!p.enabled) return 5;
-      if (p.circuit === 'OPEN') return 2;
+      if (!p.keyless && !p.key_count) return 4;
+      if (p.circuit === 'OPEN') return 3;
+      var parked = (p.keys || []).some(function (k) { return k.parked_until; });
+      if (parked || p.last_error) return 2;
       if (p.circuit === 'HALF-OPEN') return 1;
-      if (!p.keyless && !p.key_count) return 3;
       return 0;
     };
     return d.providers.slice().sort(function (a, b) {
       var r = rank(a) - rank(b);
       if (r !== 0) return r;
-      // Among working services, the ones with your own keys lead the open ones.
+      // Among services in the same status, keyed ones lead keyless ones.
       if (!!a.key_count !== !!b.key_count) return a.key_count ? -1 : 1;
       return b.model_count - a.model_count;
     });
@@ -18969,6 +19053,44 @@ var CLIENT = String.raw`
         render();
       });
     });
+    if (!state._keyTestBound) {
+      state._keyTestBound = true;
+      function runKeyTest(providerId, idx, keyId) {
+        if (!state.keyTests) state.keyTests = {};
+        var tk = providerId + ':' + (keyId || idx);
+        state.keyTests[tk] = { pending: true };
+        render();
+        return api('/panel/api/provider-keys/test', {
+          method: 'POST',
+          body: { provider_id: providerId, index: Number(idx), id: keyId || undefined }
+        }).then(function (r) {
+          state.keyTests[tk] = r;
+          render();
+          if (r.ok) toast(providerId + ' key OK (' + r.status + ' · ' + r.latency_ms + 'ms)');
+          else if (r.rate_limited) toast(providerId + ' key valid (rate-limited 429)');
+          else toast(providerId + ' key failed: ' + (r.error || 'HTTP ' + r.status), true);
+        }).catch(function (e) {
+          state.keyTests[tk] = { ok: false, status: 0, error: e.message || 'test failed' };
+          render();
+          toast(providerId + ' test error: ' + (e.message || 'failed'), true);
+        });
+      }
+      document.addEventListener('click', function (ev) {
+        var one = ev.target && ev.target.closest ? ev.target.closest('[data-test-key]') : null;
+        if (one) {
+          runKeyTest(one.getAttribute('data-test-key'), one.getAttribute('data-idx'), one.getAttribute('data-key-id'));
+          return;
+        }
+        var allBtn = ev.target && ev.target.closest ? ev.target.closest('[data-test-all-keys]') : null;
+        if (allBtn) {
+          var pid = allBtn.getAttribute('data-test-all-keys');
+          var prov = (state.data && state.data.providers || []).filter(function (x) { return x.provider_id === pid; })[0];
+          if (!prov || !prov.keys || !prov.keys.length) return;
+          if (state.openSvc) state.openSvc[pid] = true;
+          prov.keys.forEach(function (k) { runKeyTest(pid, k.index, k.id || ''); });
+        }
+      });
+    }
     if (!state._copyCodeBound) {
       state._copyCodeBound = true;
       document.addEventListener('click', function (ev) {
@@ -22181,9 +22303,9 @@ async function handleWebhook(store, access, rawBody, signature) {
 __name(handleWebhook, "handleWebhook");
 
 // src/build-info.js
-var BUILD_HASH = "7a5efb7fad7d8b0f";
-var BUILD_COMMIT = "3d0e437";
-var BUILT_AT = "2027-01-01T10:33:17.617Z";
+var BUILD_HASH = "41a47e04a049dd41";
+var BUILD_COMMIT = "44fc0e6";
+var BUILT_AT = "2027-01-01T18:26:45.175Z";
 
 // src/app.js
 var VERSION = "0.2.0";
@@ -24301,6 +24423,16 @@ function createApp({ createStore, deferTo, paidAuthorizer }) {
     if (!ok) return c.json({ error: "no key with that id on this service" }, 404);
     bump("providers");
     return c.json({ ok: true });
+  });
+  app2.post("/panel/api/provider-keys/test", async (c) => {
+    const store = c.get("store");
+    const body = await c.req.json().catch(() => ({}));
+    const providerId = String(body.provider_id || "").trim();
+    if (!providerId) return c.json({ error: "provider_id is required" }, 400);
+    const id12 = body.id ? String(body.id).trim() : "";
+    const index = Number.isInteger(body.index) ? body.index : body.index != null && String(body.index).trim() !== "" ? Number(body.index) : -1;
+    const result = await testProviderKey(store, providerId, { id: id12, index });
+    return c.json(result);
   });
   app2.post("/panel/api/keys", async (c) => {
     const store = c.get("store");

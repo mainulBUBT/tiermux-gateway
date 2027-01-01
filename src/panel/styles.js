@@ -1579,6 +1579,18 @@ label.field { gap:6px; }
 .chip-toggle .chip-dot { width:6px; height:6px; border-radius:50%; background:var(--ok); flex:0 0 6px; }
 .chip-toggle.off { opacity:.52; text-decoration:line-through; }
 .chip-toggle.off .chip-dot { background:var(--text-faint); }
+
+.keypool-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.keytest {
+  font-family:var(--mono); font-size:10.5px; font-weight:600;
+  padding:1px 6px; border-radius:999px; white-space:nowrap;
+}
+.keytest.pending { color:var(--text-muted); background:var(--surface-2); border:1px solid var(--border); }
+.keytest.ok { color:var(--ok); background:var(--ok-soft); border:1px solid color-mix(in srgb, var(--ok) 35%, transparent); }
+.keytest.warn { color:var(--warn); background:var(--warn-soft); border:1px solid color-mix(in srgb, var(--warn) 35%, transparent); }
+.keytest.bad { color:var(--danger-text); background:var(--danger-soft); border:1px solid color-mix(in srgb, var(--danger) 35%, transparent); }
+.keytest-btn { color:var(--accent-text); }
+.keytest-btn:disabled { opacity:.5; cursor:wait; }
 .status-banner { border-radius:var(--radius-lg); }
 .chip, .quota-badge, .act-chip { border-radius:8px; }
 .chip { padding:5px 10px; }

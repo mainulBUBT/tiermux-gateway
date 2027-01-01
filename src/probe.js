@@ -359,3 +359,67 @@ async function probeConfig(store) {
   merged.providers = merged.providers.filter((p) => p.api !== 'kiro' && p.api !== 'qoder');
   return merged;
 }
+
+// Tests ONE specific credential in a provider's key pool (by stable id or
+// index) without exposing the secret. Reuses sendPing so OpenAI, Anthropic,
+// and Gemini-shaped providers are all tested in their native protocol.
+export async function testProviderKey(store, providerId, { id = '', index = -1 } = {}) {
+  const cfg = await probeConfig(store);
+  if (!cfg) return { ok: false, status: 0, error: 'gateway config not loaded' };
+  const provider = cfg.providers.find((p) => p.provider_id === providerId);
+  if (!provider) return { ok: false, status: 0, error: 'provider not found' };
+  const model = cheapestModel(provider);
+  if (!model) return { ok: false, status: 0, error: 'no model on this provider' };
+
+  const keyRows = await repo.listProviderKeys(store).catch(() => []);
+  const row = keyRows.find((r) => r.provider_id === providerId);
+  if (!row || !Array.isArray(row.keys) || !row.keys.length) {
+    return { ok: false, status: 0, error: 'no keys stored for this provider' };
+  }
+  let idx = -1;
+  if (id && Array.isArray(row.meta)) {
+    idx = row.meta.findIndex((m) => m && m.id === id);
+  }
+  if (idx < 0 && Number.isInteger(index) && index >= 0 && index < row.keys.length) {
+    idx = index;
+  }
+  if (idx < 0 || !row.keys[idx]) {
+    return { ok: false, status: 0, error: 'key not found in pool' };
+  }
+
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
+  const started = clockNow();
+  try {
+    const res = await sendPing(provider, row.keys[idx], model.model_id, ac.signal);
+    const ms = clockNow() - started;
+    const status = res.status;
+    const kind = classify(status);
+    let bodyText = '';
+    try { bodyText = await res.text(); } catch (_) {}
+    let detail = '';
+    try {
+      const j = JSON.parse(bodyText);
+      detail = (j && j.error && (j.error.message || j.error)) || '';
+    } catch (_) {
+      detail = bodyText.trim().slice(0, 140);
+    }
+    if (status >= 200 && status < 300) {
+      return { ok: true, status, kind, latency_ms: ms, model_id: model.model_id };
+    }
+    const msg = status === 429
+      ? 'Rate limited (429) — key accepted'
+      : status === 401 || status === 403
+        ? 'Auth refused (HTTP ' + status + ')' + (detail ? ': ' + String(detail).slice(0, 100) : '')
+        : 'HTTP ' + status + (detail ? ': ' + String(detail).slice(0, 100) : '');
+    return { ok: false, status, kind, latency_ms: ms, model_id: model.model_id, rate_limited: status === 429, error: msg };
+  } catch (err) {
+    const ms = clockNow() - started;
+    return {
+      ok: false, status: 0, kind: 'transport', latency_ms: ms, model_id: model.model_id,
+      error: (err && err.name === 'AbortError') ? 'Request timed out' : String((err && err.message) || err || 'Network error').slice(0, 120)
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
